@@ -46,10 +46,18 @@ func (s *Service) insertKeyTx(tx *sql.Tx, in CreateInput, now time.Time) (string
 		pStart = now
 		pEnd = nil
 	}
+	allowed, err := NormalizeAllowedModels(in.AllowedModels)
+	if err != nil {
+		return "", "", err
+	}
+	meta, err := withAllowedModels("", allowed)
+	if err != nil {
+		return "", "", err
+	}
 
-	_, err := tx.Exec(`INSERT INTO api_keys(id,name,secret_digest,key_prefix,key_last4,enabled,migrated,created_at,updated_at,expires_at)
-		VALUES(?,?,?,?,?,?,0,?,?,?)`,
-		id, strings.TrimSpace(in.Name), digest, prefix, last4, boolInt(in.Enabled), now.Unix(), now.Unix(), unixOrZero(in.ExpiresAt))
+	_, err = tx.Exec(`INSERT INTO api_keys(id,name,secret_digest,key_prefix,key_last4,enabled,migrated,created_at,updated_at,expires_at,metadata)
+		VALUES(?,?,?,?,?,?,0,?,?,?,?)`,
+		id, strings.TrimSpace(in.Name), digest, prefix, last4, boolInt(in.Enabled), now.Unix(), now.Unix(), unixOrZero(in.ExpiresAt), meta)
 	if err != nil {
 		if isUniqueErr(err) {
 			return "", "", ErrDuplicate
@@ -189,6 +197,12 @@ func (s *Service) Update(id string, in UpdateInput) (Record, error) {
 	if in.EnforcementMode != nil {
 		q.EnforcementMode = normalizeEnforcement(*in.EnforcementMode)
 	}
+	var allowed []string
+	if in.AllowedModels != nil {
+		if allowed, err = NormalizeAllowedModels(*in.AllowedModels); err != nil {
+			return Record{}, err
+		}
+	}
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -199,6 +213,20 @@ func (s *Service) Update(id string, in UpdateInput) (Record, error) {
 		name, boolInt(enabled), now.Unix(), unixOrZero(expires), id)
 	if err != nil {
 		return Record{}, err
+	}
+	if in.AllowedModels != nil {
+		// Read-modify-write inside the transaction so other metadata fields survive.
+		var raw string
+		if err := tx.QueryRow(`SELECT metadata FROM api_keys WHERE id=?`, id).Scan(&raw); err != nil {
+			return Record{}, err
+		}
+		meta, err := withAllowedModels(raw, allowed)
+		if err != nil {
+			return Record{}, fmt.Errorf("metadata: %w", err)
+		}
+		if _, err := tx.Exec(`UPDATE api_keys SET metadata=? WHERE id=?`, meta, id); err != nil {
+			return Record{}, err
+		}
 	}
 	_, err = tx.Exec(`UPDATE api_key_quotas SET token_limit=?, credit_limit=?, request_limit=?, reset_policy=?, period_start=?, period_end=?, enforcement_mode=? WHERE key_id=?`,
 		q.TokenLimit, q.CreditLimit, q.RequestLimit, q.ResetPolicy, q.PeriodStart.Unix(), unixOrZero(q.PeriodEnd), q.EnforcementMode, id)
@@ -497,15 +525,19 @@ func (s *Service) loadRecord(id string) (Record, error) {
 	var lastUsed, expires sql.NullInt64
 	var enabled, migrated int
 	var created, updated int64
-	err := s.db.QueryRow(`SELECT id,name,key_prefix,key_last4,enabled,migrated,created_at,updated_at,last_used_at,expires_at
+	var meta string
+	err := s.db.QueryRow(`SELECT id,name,key_prefix,key_last4,enabled,migrated,created_at,updated_at,last_used_at,expires_at,metadata
 		FROM api_keys WHERE id=?`, id).Scan(
 		&rec.Key.ID, &rec.Key.Name, &rec.Key.KeyPrefix, &rec.Key.KeyLast4,
-		&enabled, &migrated, &created, &updated, &lastUsed, &expires)
+		&enabled, &migrated, &created, &updated, &lastUsed, &expires, &meta)
 	if err == sql.ErrNoRows {
 		return Record{}, ErrNotFound
 	}
 	if err != nil {
 		return Record{}, err
+	}
+	if rec.Key.AllowedModels, err = allowedModelsFromMetadata(meta); err != nil {
+		return Record{}, fmt.Errorf("metadata: %w", err)
 	}
 	rec.Key.Enabled = enabled == 1
 	rec.Key.Migrated = migrated == 1

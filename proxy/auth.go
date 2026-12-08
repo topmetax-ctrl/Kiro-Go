@@ -26,6 +26,10 @@ type clientIPContextKey struct{}
 
 type requestIDContextKey struct{}
 
+// apiKeyAllowedModelsContextKey carries the matched key's model list. Absent or
+// empty means the key may call every model.
+type apiKeyAllowedModelsContextKey struct{}
+
 // authError describes why authentication failed. status is the HTTP status code to send.
 type authError struct {
 	status  int
@@ -74,6 +78,7 @@ func apiKeyRecordToEntry(rec apikey.Record) *config.ApiKeyEntry {
 		TokensUsed:    rec.Usage.TotalTokens,
 		CreditsUsed:   rec.Usage.Credits,
 		RequestsCount: rec.Usage.RequestsTotal,
+		AllowedModels: rec.Key.AllowedModels,
 	}
 	if rec.Key.LastUsedAt != nil {
 		e.LastUsedAt = rec.Key.LastUsedAt.Unix()
@@ -195,7 +200,38 @@ func withApiKeyContext(r *http.Request, entry *config.ApiKeyEntry) *http.Request
 	// Carry the human label alongside the id so event recording can denormalize
 	// it (like ProviderName) without a second key lookup in the hot path.
 	ctx = context.WithValue(ctx, apiKeyNameContextKey{}, entry.Name)
+	if len(entry.AllowedModels) > 0 {
+		ctx = context.WithValue(ctx, apiKeyAllowedModelsContextKey{}, entry.AllowedModels)
+	}
 	return r.WithContext(ctx)
+}
+
+func apiKeyAllowedModelsFromContext(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	v, _ := ctx.Value(apiKeyAllowedModelsContextKey{}).([]string)
+	return v
+}
+
+// rejectModelNotAllowed answers 403 when the caller's key is limited to a model
+// list that does not include model. It runs before any routing, so a denied
+// request never reaches a provider or the Kiro pool. /v1/models is deliberately
+// not filtered: a key sees every model and learns from this error that access
+// is the administrator's call.
+func (h *Handler) rejectModelNotAllowed(w http.ResponseWriter, r *http.Request, endpoint, model string, stream bool) bool {
+	allowed := apiKeyAllowedModelsFromContext(r.Context())
+	if apikey.ModelAllowed(allowed, model) {
+		return false
+	}
+	noteAPIKeyMeta(r.Context(), endpoint, model, "", stream)
+	msg := apikey.ModelNotAllowedMessage(model)
+	if endpoint == "claude" {
+		h.sendClaudeError(w, http.StatusForbidden, "permission_error", msg)
+	} else {
+		h.sendOpenAIError(w, http.StatusForbidden, "permission_error", msg)
+	}
+	return true
 }
 
 func apiKeyIDFromContext(ctx context.Context) string {

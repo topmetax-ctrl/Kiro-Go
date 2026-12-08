@@ -37,6 +37,9 @@ func (h *Handler) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) 
 	if strings.TrimSpace(req.Model) == "" {
 		req.Model = defaultResponsesModel
 	}
+	if h.rejectModelNotAllowed(w, r, "responses", req.Model, req.Stream) {
+		return
+	}
 	clientModel := req.Model
 	noteAPIKeyMeta(r.Context(), "responses", clientModel, "", req.Stream)
 

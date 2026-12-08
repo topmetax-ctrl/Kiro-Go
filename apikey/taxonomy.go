@@ -9,6 +9,7 @@ const (
 	ErrorAuthenticationFailed = "authentication_failed"
 	ErrorAPIKeyDisabled       = "api_key_disabled"
 	ErrorAPIKeyExpired        = "api_key_expired"
+	ErrorModelNotAllowed      = "model_not_allowed"
 	ErrorRequestQuota         = "request_quota_exceeded"
 	ErrorTokenQuota           = "token_quota_exceeded"
 	ErrorCreditQuota          = "credit_quota_exceeded"
@@ -29,6 +30,7 @@ var knownErrorCodes = map[string]struct{}{
 	ErrorAuthenticationFailed: {},
 	ErrorAPIKeyDisabled:       {},
 	ErrorAPIKeyExpired:        {},
+	ErrorModelNotAllowed:      {},
 	ErrorRequestQuota:         {},
 	ErrorTokenQuota:           {},
 	ErrorCreditQuota:          {},
@@ -44,6 +46,18 @@ var knownErrorCodes = map[string]struct{}{
 	ErrorUnsettledReservation: {},
 }
 
+// ModelNotAllowedPhrase is the fixed, lower-cased part of the client message for
+// a model the key may not call. ClassifyPublicError keys on it, so the proxy
+// must build its message with ModelNotAllowedMessage.
+const ModelNotAllowedPhrase = "is not enabled for this api key"
+
+// ModelNotAllowedMessage is the client-facing text for a model outside the key's
+// list. It tells the caller the fix is on the administrator's side.
+func ModelNotAllowedMessage(model string) string {
+	return "Model \"" + strings.TrimSpace(model) + "\" is not enabled for this API key. " +
+		"Ask the administrator to grant this key access to it."
+}
+
 func KnownErrorCode(code string) bool {
 	_, ok := knownErrorCodes[code]
 	return ok
@@ -56,6 +70,10 @@ func ClassifyPublicError(status int, errType, message string) string {
 	typ := strings.ToLower(strings.TrimSpace(errType))
 
 	switch {
+	// First: the message quotes the model name, which may itself contain a word
+	// the cases below look for ("disabled", "expired").
+	case strings.Contains(msg, ModelNotAllowedPhrase):
+		return ErrorModelNotAllowed
 	case strings.Contains(msg, "no available account"):
 		return ErrorNoAvailableAccounts
 	case strings.Contains(msg, "token limit"):

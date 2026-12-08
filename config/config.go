@@ -444,6 +444,10 @@ type ApiKeyEntry struct {
 	TokensUsed    int64   `json:"tokensUsed,omitempty"`
 	CreditsUsed   float64 `json:"creditsUsed,omitempty"`
 	RequestsCount int64   `json:"requestsCount,omitempty"`
+
+	// AllowedModels limits which client model names the key may call; empty
+	// allows every model. /v1/models still lists everything.
+	AllowedModels []string `json:"allowedModels,omitempty"`
 }
 
 // Config represents the global application configuration.

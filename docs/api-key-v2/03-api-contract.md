@@ -183,7 +183,7 @@ Portal JSON errors: `{error,code}` with codes `invalid_api_key`,
 ```
 
 Public `errorCode` taxonomy: `validation_error`, `authentication_failed`,
-`api_key_disabled`, `api_key_expired`, `request_quota_exceeded`,
+`api_key_disabled`, `api_key_expired`, `model_not_allowed`, `request_quota_exceeded`,
 `token_quota_exceeded`, `credit_quota_exceeded`, `no_available_accounts`,
 `provider_rate_limited`, `provider_error`, `provider_timeout`,
 `client_cancelled`, `server_timeout`, `internal_error`,

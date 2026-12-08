@@ -44,6 +44,10 @@ type Key struct {
 	UpdatedAt  time.Time
 	LastUsedAt *time.Time
 	ExpiresAt  *time.Time
+
+	// AllowedModels limits which client model names this key may call. Empty
+	// means every model. Listing (/v1/models) is not filtered; only use is.
+	AllowedModels []string
 }
 
 // Quota is the current limit set and reset window for a key.
@@ -178,6 +182,7 @@ type CreateInput struct {
 	ExpiresAt       *time.Time
 	ResetPolicy     string
 	EnforcementMode string
+	AllowedModels   []string
 }
 
 // UpdateInput is a sparse admin patch. Nil pointer means "leave unchanged".
@@ -191,6 +196,9 @@ type UpdateInput struct {
 	ClearExpires    bool
 	ResetPolicy     *string
 	EnforcementMode *string
+	// AllowedModels replaces the model list when non-nil; an empty list lifts
+	// the restriction.
+	AllowedModels *[]string
 }
 
 // ListQuery filters and pages the admin key list.

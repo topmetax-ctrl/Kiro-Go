@@ -36,7 +36,7 @@ Chosen from SQLite documentation for a single-writer process:
 | updated_at | INTEGER | |
 | last_used_at | INTEGER | nullable |
 | expires_at | INTEGER | nullable; 0/NULL = none |
-| metadata | TEXT | JSON object, default `{}` |
+| metadata | TEXT | JSON object, default `{}`; `allowedModels` holds the key's model list (absent = every model) |
 
 ### api_key_quotas
 

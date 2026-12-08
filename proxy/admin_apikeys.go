@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"encoding/json"
+	"errors"
 	"kiro-go/apikey"
 	"kiro-go/config"
 	"net/http"
@@ -43,6 +44,8 @@ type apiKeyView struct {
 	CreditsRemaining      *float64 `json:"creditsRemaining,omitempty"`
 	RequestsRemaining     *int64   `json:"requestsRemaining,omitempty"`
 	HasPortalToken        bool     `json:"hasPortalToken,omitempty"`
+	// AllowedModels is empty when the key may call every model.
+	AllowedModels []string `json:"allowedModels,omitempty"`
 }
 
 func toApiKeyView(e config.ApiKeyEntry) apiKeyView {
@@ -59,6 +62,7 @@ func toApiKeyView(e config.ApiKeyEntry) apiKeyView {
 		TokensUsed:    e.TokensUsed,
 		CreditsUsed:   e.CreditsUsed,
 		RequestsCount: e.RequestsCount,
+		AllowedModels: e.AllowedModels,
 	}
 }
 
@@ -92,6 +96,7 @@ func toApiKeyViewRecord(rec apikey.Record, hasPortal bool) apiKeyView {
 		CreditsRemaining:      rec.RemainingCredits(),
 		RequestsRemaining:     rec.RemainingRequests(),
 		HasPortalToken:        hasPortal,
+		AllowedModels:         rec.Key.AllowedModels,
 	}
 	if rec.Key.LastUsedAt != nil {
 		v.LastUsedAt = rec.Key.LastUsedAt.Unix()
@@ -172,6 +177,9 @@ type apiKeyCreateRequest struct {
 	ExpiresAt       *int64  `json:"expiresAt,omitempty"`
 	ResetPolicy     string  `json:"resetPolicy,omitempty"`
 	EnforcementMode string  `json:"enforcementMode,omitempty"`
+	// AllowedModels limits the key to these client model names; empty or
+	// absent allows every model.
+	AllowedModels []string `json:"allowedModels,omitempty"`
 }
 
 func (h *Handler) apiCreateApiKey(w http.ResponseWriter, r *http.Request) {
@@ -187,11 +195,19 @@ func (h *Handler) apiCreateApiKey(w http.ResponseWriter, r *http.Request) {
 		enabled = *req.Enabled
 	}
 
+	allowed, err := apikey.NormalizeAllowedModels(req.AllowedModels)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+
 	if h.keys != nil {
 		in := apikey.CreateInput{
 			Name: req.Name, Key: req.Key, Enabled: enabled,
 			TokenLimit: req.TokenLimit, CreditLimit: req.CreditLimit, RequestLimit: req.RequestLimit,
 			ResetPolicy: req.ResetPolicy, EnforcementMode: req.EnforcementMode,
+			AllowedModels: allowed,
 		}
 		if req.ExpiresAt != nil && *req.ExpiresAt > 0 {
 			t := time.Unix(*req.ExpiresAt, 0).UTC()
@@ -223,6 +239,7 @@ func (h *Handler) apiCreateApiKey(w http.ResponseWriter, r *http.Request) {
 	entry, err := config.AddApiKey(config.ApiKeyEntry{
 		Name: req.Name, Key: keyValue, Enabled: enabled,
 		TokenLimit: req.TokenLimit, CreditLimit: req.CreditLimit,
+		AllowedModels: allowed,
 	})
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
@@ -259,12 +276,19 @@ func (h *Handler) apiCreateApiKeyBatch(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
+	allowed, err := apikey.NormalizeAllowedModels(req.AllowedModels)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
 
 	if h.keys != nil {
 		in := apikey.CreateInput{
 			Name: req.Name, Enabled: enabled,
 			TokenLimit: req.TokenLimit, CreditLimit: req.CreditLimit, RequestLimit: req.RequestLimit,
 			ResetPolicy: req.ResetPolicy, EnforcementMode: req.EnforcementMode,
+			AllowedModels: allowed,
 		}
 		if req.ExpiresAt != nil && *req.ExpiresAt > 0 {
 			t := time.Unix(*req.ExpiresAt, 0).UTC()
@@ -273,7 +297,7 @@ func (h *Handler) apiCreateApiKeyBatch(w http.ResponseWriter, r *http.Request) {
 		issued, err := h.keys.CreateBatch(req.Count, in)
 		if err != nil {
 			status := http.StatusBadRequest
-			if err != apikey.ErrBatchCount && err != apikey.ErrDuplicate && err != apikey.ErrEmptySecret && err != apikey.ErrInvalidInput {
+			if err != apikey.ErrBatchCount && err != apikey.ErrDuplicate && err != apikey.ErrEmptySecret && !errors.Is(err, apikey.ErrInvalidInput) {
 				status = http.StatusInternalServerError
 			}
 			w.WriteHeader(status)
@@ -304,6 +328,7 @@ func (h *Handler) apiCreateApiKeyBatch(w http.ResponseWriter, r *http.Request) {
 			Name: apikey.FormatBatchName(req.Name, i, req.Count),
 			Key:  keyValue, Enabled: enabled,
 			TokenLimit: req.TokenLimit, CreditLimit: req.CreditLimit,
+			AllowedModels: allowed,
 		})
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -334,6 +359,8 @@ type apiKeyUpdateRequest struct {
 	ExpiresAt       *int64   `json:"expiresAt,omitempty"`
 	ResetPolicy     *string  `json:"resetPolicy,omitempty"`
 	EnforcementMode *string  `json:"enforcementMode,omitempty"`
+	// AllowedModels replaces the list when present; [] allows every model.
+	AllowedModels *[]string `json:"allowedModels,omitempty"`
 }
 
 func (h *Handler) apiUpdateApiKey(w http.ResponseWriter, r *http.Request, id string) {
@@ -349,6 +376,7 @@ func (h *Handler) apiUpdateApiKey(w http.ResponseWriter, r *http.Request, id str
 			Name: req.Name, Enabled: req.Enabled,
 			TokenLimit: req.TokenLimit, CreditLimit: req.CreditLimit, RequestLimit: req.RequestLimit,
 			ResetPolicy: req.ResetPolicy, EnforcementMode: req.EnforcementMode,
+			AllowedModels: req.AllowedModels,
 		}
 		if req.ExpiresAt != nil {
 			if *req.ExpiresAt <= 0 {
@@ -397,6 +425,15 @@ func (h *Handler) apiUpdateApiKey(w http.ResponseWriter, r *http.Request, id str
 	}
 	if req.CreditLimit != nil {
 		patch.CreditLimit = *req.CreditLimit
+	}
+	if req.AllowedModels != nil {
+		allowed, err := apikey.NormalizeAllowedModels(*req.AllowedModels)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		patch.AllowedModels = allowed
 	}
 	if err := config.UpdateApiKey(id, patch); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
@@ -500,4 +537,34 @@ func (h *Handler) apiDeletePortalToken(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	json.NewEncoder(w).Encode(map[string]bool{"success": true})
+}
+
+// apiApiKeyModelOptions GET /admin/api/api-keys/model-options lists the model
+// names the key editor offers: what /v1/models shows, then any configured route
+// that is not listed right now (disabled, or no usable target) so access can be
+// granted before the route is switched on.
+func (h *Handler) apiApiKeyModelOptions(w http.ResponseWriter, r *http.Request) {
+	seen := map[string]bool{}
+	names := []string{}
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	for _, m := range h.publicCatalogModels() {
+		id, _ := m["id"].(string)
+		add(id)
+	}
+	listed := len(names)
+	_, routes := config.GetUpstreamConfig()
+	for _, route := range routes {
+		add(route.Model)
+	}
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"models":   names,
+		"unlisted": names[listed:],
+	})
 }

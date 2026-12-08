@@ -785,21 +785,24 @@ func (h *Handler) handleStats(w http.ResponseWriter, r *http.Request) {
 // handleModels lists the public model catalog. The operator picks the source
 // in Settings: forwarding routes only, the Kiro account catalog, or both.
 func (h *Handler) handleModels(w http.ResponseWriter, r *http.Request) {
-	var models []map[string]interface{}
-	switch config.GetPublicModelCatalog() {
-	case config.PublicModelCatalogKiro:
-		models = h.kiroCatalogModels()
-	case config.PublicModelCatalogBoth:
-		models = mergeModelListings(forwardingCatalogModels(), h.kiroCatalogModels())
-	default:
-		models = forwardingCatalogModels()
-	}
-
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"object": "list",
-		"data":   models,
+		"data":   h.publicCatalogModels(),
 	})
+}
+
+// publicCatalogModels is the list GET /v1/models serves, for the catalog source
+// picked in Settings.
+func (h *Handler) publicCatalogModels() []map[string]interface{} {
+	switch config.GetPublicModelCatalog() {
+	case config.PublicModelCatalogKiro:
+		return h.kiroCatalogModels()
+	case config.PublicModelCatalogBoth:
+		return mergeModelListings(forwardingCatalogModels(), h.kiroCatalogModels())
+	default:
+		return forwardingCatalogModels()
+	}
 }
 
 func forwardingCatalogModels() []map[string]interface{} {
@@ -1015,6 +1018,9 @@ func (h *Handler) handleClaudeMessagesInternal(w http.ResponseWriter, r *http.Re
 	body = dropThinkingDisplayUpdates(r, body, &req)
 	if msg := validateClaudeRequestShape(&req); msg != "" {
 		h.sendClaudeError(w, 400, "invalid_request_error", msg)
+		return
+	}
+	if h.rejectModelNotAllowed(w, r, "claude", req.Model, req.Stream) {
 		return
 	}
 	// Token Optimization, input compression: may replace large tool results in the
@@ -2569,6 +2575,9 @@ func (h *Handler) handleOpenAIChat(w http.ResponseWriter, r *http.Request) {
 		h.sendOpenAIError(w, 400, "invalid_request_error", msg)
 		return
 	}
+	if h.rejectModelNotAllowed(w, r, "openai", req.Model, req.Stream) {
+		return
+	}
 	// Token Optimization: see handleClaudeMessagesInternal.
 	run := h.tokenOptBegin()
 	if res := run.input(r.Context(), tokenopt.ProtocolOpenAI, body, req.Model); res.Changed {
@@ -3562,6 +3571,8 @@ func (h *Handler) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 		h.apiListApiKeys(w, r)
 	case path == "/api-keys" && r.Method == "POST":
 		h.apiCreateApiKey(w, r)
+	case path == "/api-keys/model-options" && r.Method == "GET":
+		h.apiApiKeyModelOptions(w, r)
 	case path == "/api-keys/batch" && r.Method == "POST":
 		h.apiCreateApiKeyBatch(w, r)
 	case strings.HasPrefix(path, "/api-keys/") && strings.HasSuffix(path, "/reset-usage") && r.Method == "POST":

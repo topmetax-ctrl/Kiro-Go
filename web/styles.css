@@ -5755,6 +5755,74 @@ body.modal-open .scroll-nav {
   color: var(--background);
   border-color: var(--foreground);
 }
+.ak-models-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  margin-bottom: 0.75rem;
+}
+.ak-models-toolbar input[type="search"] {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+.ak-model-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: 0.15rem 0.75rem;
+  max-height: 15rem;
+  overflow-y: auto;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--card);
+}
+.ak-model-list .ak-model-option {
+  display: flex !important;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  margin: 0 !important;
+  padding: 0.3rem 0.2rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 400;
+  cursor: pointer;
+}
+.ak-model-option input {
+  flex: none;
+  width: auto;
+  height: auto;
+  margin: 0;
+}
+.ak-model-option .ak-model-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ak-model-option .ak-model-tag {
+  flex: none;
+  font-family: var(--font-sans, inherit);
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+}
+.ak-model-list .ak-model-empty {
+  grid-column: 1 / -1;
+  padding: 0.3rem 0.2rem;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+.ak-model-badge {
+  display: inline-block;
+  margin-left: 0.4rem;
+  padding: 0 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  vertical-align: middle;
+}
 .api-key-advanced {
   margin: 0;
   padding: 0.15rem 0 0;

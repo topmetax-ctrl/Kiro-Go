@@ -1531,6 +1531,27 @@
           <label for="apiKeyForm_expires" data-i18n="apiKeys.expiration"></label>
           <input type="datetime-local" id="apiKeyForm_expires" />
         </div>
+        <div class="ak-panel">
+          <div class="form-group">
+            <label for="apiKeyForm_modelScope" data-i18n="apiKeys.modelScope"></label>
+            <select id="apiKeyForm_modelScope">
+              <option value="all" data-i18n="apiKeys.modelScopeAll"></option>
+              <option value="selected" data-i18n="apiKeys.modelScopeSelected"></option>
+            </select>
+            <small data-i18n="apiKeys.modelScopeHint"></small>
+          </div>
+          <div class="form-group hidden" id="apiKeyForm_modelsGroup">
+            <div class="ak-models-toolbar">
+              <input type="search" id="apiKeyForm_modelFilter" spellcheck="false" autocomplete="off" aria-label=""
+                data-i18n-aria-label="apiKeys.modelFilter" data-i18n-placeholder="apiKeys.modelFilter" />
+              <button type="button" class="ak-preset" id="apiKeyForm_modelsAll" data-i18n="apiKeys.modelsSelectAll"></button>
+              <button type="button" class="ak-preset" id="apiKeyForm_modelsNone" data-i18n="apiKeys.modelsClear"></button>
+            </div>
+            <div class="ak-model-list" id="apiKeyForm_modelList" role="group" aria-label=""
+              data-i18n-aria-label="apiKeys.modelScopeSelected"></div>
+            <small id="apiKeyForm_modelCount" aria-live="polite"></small>
+          </div>
+        </div>
         <details id="apiKeyForm_advanced" class="api-key-advanced">
           <summary data-i18n="apiKeys.advanced"></summary>
           <div class="ak-advanced-body">
