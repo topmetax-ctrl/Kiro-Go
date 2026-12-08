@@ -1384,15 +1384,17 @@
           </div>
           <p class="muted-text text-xs" data-i18n="stats.topIpsIntro"></p>
           <div class="toolbar">
+            <!-- Opens on the last 24 hours: "who is calling now" is the question this
+                 tab answers, and all-time ranks callers that stopped months ago. -->
             <select id="topIpsRangeSelect" class="w-32!" data-i18n-aria-label="stats.rangeLabel">
-              <option value="" selected data-i18n="forward.allTime"></option>
+              <option value="" data-i18n="forward.allTime"></option>
               <option value="1" data-i18n="stats.range1h"></option>
               <option value="6" data-i18n="stats.range6h"></option>
-              <option value="24" data-i18n="stats.range24h"></option>
+              <option value="24" selected data-i18n="stats.range24h"></option>
               <option value="168" data-i18n="stats.range7d"></option>
               <option value="720" data-i18n="stats.range30d"></option>
             </select>
-            <input type="text" id="topIpsFilterIp" class="w-48!" data-i18n-placeholder="stats.topIpsFilter" />
+            <input type="text" id="topIpsFilterIp" class="w-64!" data-i18n-placeholder="stats.topIpsFilter" />
             <div class="toolbar-spacer"></div>
             <span class="text-xs muted-text" id="topIpsCount"></span>
           </div>
@@ -1401,6 +1403,8 @@
               <thead>
                 <tr>
                   <th data-i18n="stats.colIp"></th>
+                  <!-- Shown only once the server reports agents (renderTopIps). -->
+                  <th class="top-ips-ua-col" data-i18n="stats.colUserAgent" hidden></th>
                   <th class="num" data-i18n="stats.colRequests"></th>
                   <th class="num" data-i18n="stats.colOkPct"></th>
                   <th class="num" data-i18n="stats.colTokens"></th>

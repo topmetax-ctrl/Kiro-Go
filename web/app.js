@@ -3350,9 +3350,9 @@
           '<span class="font-semibold">' + name + '</span>' +
           disabled +
           hiddenBadge +
-          '<span class="text-xs muted-text font-mono">' + baseUrl + '</span>' +
+          '<span class="text-xs muted-text font-mono card-row-url">' + baseUrl + '</span>' +
         '</div>' +
-        '<div class="flex items-center gap-2">' +
+        '<div class="flex items-center gap-2 card-row-actions">' +
           '<label class="switch" title="' + escapeAttr(item.enabled ? t('accounts.disable') : t('accounts.enable')) + '">' +
             '<input type="checkbox" data-upstream-action="toggle" data-id="' + id + '"' + (item.enabled ? ' checked' : '') + ' />' +
             '<span class="slider"></span>' +
@@ -4027,7 +4027,7 @@
           count +
           disabled +
         '</div>' +
-        '<div class="flex items-center gap-2">' +
+        '<div class="flex items-center gap-2 card-row-actions">' +
           '<label class="switch" title="' + escapeAttr(item.enabled ? t('accounts.disable') : t('accounts.enable')) + '">' +
             '<input type="checkbox" data-route-action="toggle" data-id="' + id + '"' + (item.enabled ? ' checked' : '') + ' />' +
             '<span class="slider"></span>' +
@@ -8191,7 +8191,8 @@
 
   // Callers-by-IP tab state. The fetched leaderboard is cached so the IP text
   // filter re-renders client-side without refetching; 0 means all-time.
-  let topIpsHours = 0;
+  // 24 h by default, matching the selected option in the markup.
+  let topIpsHours = 24;
   let topIpsQuery = '';
   let topIpsCache = [];
   let topIpsTrustProxy = false;
@@ -8999,7 +9000,16 @@
     const note = $('statsTopIpsNote');
     if (note) note.textContent = topIpsTrustProxy ? t('stats.topIpsProxyOn') : '';
     const q = topIpsQuery.trim().toLowerCase();
-    const ips = q ? topIpsCache.filter(ip => (ip.ip || '').toLowerCase().includes(q)) : topIpsCache;
+    // The filter matches the agent too: "which IPs run curl" is as common a
+    // question as "what is 1.2.3.4".
+    const ips = q ? topIpsCache.filter(ip => (ip.ip || '').toLowerCase().includes(q) ||
+      (ip.agents || []).some(a => (a.ua || '').toLowerCase().includes(q))) : topIpsCache;
+    // A server that predates agent tracking sends no `agents` key at all; the
+    // column stays hidden there rather than showing a row of dashes that reads
+    // as "these callers sent no User-Agent".
+    const showUa = topIpsCache.some(ip => Array.isArray(ip.agents));
+    qsa('#topIpsTable .top-ips-ua-col').forEach(th => { th.hidden = !showUa; });
+    const cols = showUa ? 7 : 6;
     const countEl = $('topIpsCount');
     if (countEl) {
       countEl.textContent = q
@@ -9007,7 +9017,7 @@
         : t('stats.topIpsCount', String(ips.length));
     }
     if (!ips.length) {
-      body.innerHTML = '<tr><td colspan="6" class="muted-text" style="padding:1rem;text-align:center;">' +
+      body.innerHTML = '<tr><td colspan="' + cols + '" class="muted-text" style="padding:1rem;text-align:center;">' +
         escapeHtml(q ? t('stats.topIpsNoMatch') : t('stats.topIpsEmpty')) + '</td></tr>';
       return;
     }
@@ -9015,6 +9025,7 @@
       const ok = ip.requests ? (100 * (ip.success || 0) / ip.requests) : -1;
       return '<tr>' +
         '<td><span class="stats-name font-mono">' + escapeHtml(ip.ip || '—') + '</span></td>' +
+        (showUa ? '<td class="top-ips-ua">' + topIpAgentsHtml(ip.agents || []) + '</td>' : '') +
         '<td class="num">' + escapeHtml(formatNum(ip.requests || 0)) + '</td>' +
         '<td class="num">' + escapeHtml(fwdFmtPct(ok)) + '</td>' +
         '<td class="num">' + escapeHtml(ip.totalTokens ? formatNum(ip.totalTokens) : '—') + '</td>' +
@@ -9022,6 +9033,24 @@
         '<td class="num">' + escapeHtml(ip.lastUsed ? fwdFmtWhen(ip.lastUsed) : '—') + '</td>' +
         '</tr>';
     }).join('');
+  }
+
+  // topIpAgentsHtml renders the agents one IP presented: the most recently seen
+  // one in full (it is what the caller runs today), the rest behind a "+N" chip.
+  // The tooltip lists every agent with its count, labelled all-time, because the
+  // server keeps agent counts per IP, not per time bucket.
+  function uaLabel(ua) {
+    return ua ? ua : t('stats.uaNone');
+  }
+  function topIpAgentsHtml(agents) {
+    if (!agents.length) return '<span class="muted-text">—</span>';
+    const tip = agents.map(a => uaLabel(a.ua) + ' — ' +
+      t('stats.uaSeen', formatInt(a.requests || 0), a.lastUsed ? fwdFmtWhen(a.lastUsed) : '—')).join('\n');
+    const first = agents[0];
+    return '<span class="top-ips-ua-cell" title="' + escapeAttr(tip) + '">' +
+      '<span class="top-ips-ua-main font-mono' + (first.ua ? '' : ' muted-text') + '">' + escapeHtml(uaLabel(first.ua)) + '</span>' +
+      (agents.length > 1 ? '<span class="fwd-chip">+' + (agents.length - 1) + '</span>' : '') +
+      '</span>';
   }
 
   function openTopIps() {
@@ -9645,6 +9674,11 @@
     if (e.connectionName) overview.add(t('forward.detailConnection'), escapeHtml(e.connectionName));
     if (e.accountLabel || e.accountId) overview.add(t('forward.detailAccount'), escapeHtml(e.accountLabel || e.accountId));
     if (e.apiKeyName || e.apiKeyId) overview.add(t('forward.detailApiKey'), escapeHtml(e.apiKeyName || e.apiKeyId));
+    // Who called: the source IP and the User-Agent. The server omits an empty
+    // agent, and events recorded before agents were tracked have none either, so
+    // the row appears only when there is an agent to show.
+    if (e.clientIp) overview.add(t('forward.detailClientIp'), mono(e.clientIp));
+    if (e.userAgent) overview.add(t('stats.colUserAgent'), mono(e.userAgent));
     overview.add(t('forward.detailEndpoint'), escapeHtml(e.endpoint || '—'));
     overview.add(t('forward.detailCost'), fwdCostHtml(e.costUsd, isPool, isPool ? null : fwdProviderPriced(e.providerId)));
 
