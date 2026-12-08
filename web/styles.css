@@ -479,7 +479,8 @@ select.custom-select-native {
   min-width: 0;
 }
 .toolbar .custom-select,
-.card-actions .custom-select {
+.card-actions .custom-select,
+.top-tabs-bar .custom-select {
   flex: 0 0 auto;
   /* At least the width the select's w-N class asks for (enhanceCustomSelect),
      growing for a longer label (other languages) instead of cutting it off. */
@@ -2992,10 +2993,107 @@ img.brand-icon {
   outline-offset: 1px;
 }
 /* Sortable headers are focusable (Enter sorts), so they need a visible focus. */
+#topKeysTable th[data-keys-sort]:focus-visible,
 #topIpsTable th[data-ips-sort]:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
   color: var(--foreground);
+}
+/* Top page: one tab per leaderboard, the shared range select at the right of
+   the tab row. Underlined tabs rather than the segmented control, because they
+   switch the whole panel below and not a setting. */
+.top-tabs-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  margin-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+.top-tabs-bar > .custom-select,
+.top-tabs-bar > select {
+  margin-bottom: 0.375rem;
+}
+.subtabs {
+  display: flex;
+  gap: 0.25rem;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  margin-bottom: -1px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.subtab:hover {
+  color: var(--foreground);
+}
+.subtab[aria-selected="true"] {
+  color: var(--foreground);
+  border-bottom-color: var(--primary);
+}
+.subtab:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+.subtab .fa-solid {
+  font-size: 0.75rem;
+}
+/* Top Keys: the key's name with the masked key under it, and an edit button
+   that opens the key on the API Keys page. */
+.top-keys-name {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  white-space: nowrap;
+}
+.top-keys-masked {
+  margin-top: 0.125rem;
+  white-space: nowrap;
+}
+#topKeysTable td.top-keys-act,
+#topKeysTable th.top-keys-act {
+  width: 1%;
+  text-align: right;
+}
+/* Contains the header's visually hidden label: absolutely positioned, it would
+   otherwise sit outside the table's scroller and widen the page on a phone. */
+#topKeysTable th.top-keys-act {
+  position: relative;
+}
+/* An address in a key's IP list: a link-styled button that opens it in Top IPs. */
+.ua-pop-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 0.8125rem;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.ua-pop-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ua-pop-link:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+  border-radius: var(--radius-sm);
 }
 /* The agent list for one IP. Fixed to the viewport (the table scrolls sideways
    and would clip it) and placed by placeTopIpAgents. Same surface as the other

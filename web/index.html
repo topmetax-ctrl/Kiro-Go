@@ -1367,13 +1367,14 @@
         </div>
       </div>
 
-      <!-- Top callers by source IP: its own tab rather than a second card on
-           the Stats tab, so the leaderboard gets the same toolbar treatment
-           (range filter, text filter, refresh) as every other view. -->
+      <!-- Top: caller leaderboards, one tab per dimension (source IP, API key, and
+           whatever comes next). They share the range and the refresh button; each
+           tab keeps its own text filter, header sort and pager, client-side over
+           the rows its endpoint returned. -->
       <div id="tabTopIps" class="tab-content hidden">
         <div class="card">
           <div class="card-header">
-            <span class="card-title" data-i18n="stats.topIpsTitle"></span>
+            <span class="card-title" data-i18n="top.title"></span>
             <div class="card-actions">
               <span class="text-xs muted-text" id="statsTopIpsNote"></span>
               <button class="btn btn-outline btn-sm" id="topIpsRefreshBtn" type="button">
@@ -1382,10 +1383,19 @@
               </button>
             </div>
           </div>
-          <p class="muted-text text-xs" data-i18n="stats.topIpsIntro"></p>
-          <div class="toolbar">
-            <!-- Opens on the last 24 hours: "who is calling now" is the question this
-                 tab answers, and all-time ranks callers that stopped months ago. -->
+          <div class="top-tabs-bar">
+            <div class="subtabs" role="tablist" id="topTabs" data-i18n-aria-label="top.views">
+              <button type="button" class="subtab" role="tab" id="topTabIps" data-top-tab="ips"
+                aria-controls="topPaneIps" aria-selected="true">
+                <i class="fa-solid fa-network-wired" aria-hidden="true"></i><span data-i18n="top.tabIps"></span>
+              </button>
+              <button type="button" class="subtab" role="tab" id="topTabKeys" data-top-tab="keys"
+                aria-controls="topPaneKeys" aria-selected="false" tabindex="-1">
+                <i class="fa-solid fa-key" aria-hidden="true"></i><span data-i18n="top.tabKeys"></span>
+              </button>
+            </div>
+            <!-- Opens on the last 24 hours: "who is calling now" is the question these
+                 leaderboards answer, and all-time ranks callers that stopped months ago. -->
             <select id="topIpsRangeSelect" class="w-32!" data-i18n-aria-label="stats.rangeLabel">
               <option value="" data-i18n="forward.allTime"></option>
               <option value="1" data-i18n="stats.range1h"></option>
@@ -1394,52 +1404,112 @@
               <option value="168" data-i18n="stats.range7d"></option>
               <option value="720" data-i18n="stats.range30d"></option>
             </select>
-            <input type="text" id="topIpsFilterIp" class="w-64!" data-i18n-placeholder="stats.topIpsFilter" />
-            <div class="toolbar-spacer"></div>
-            <span class="text-xs muted-text" id="topIpsCount"></span>
           </div>
-          <div class="stats-table-scroll">
-            <table class="stats-table" id="topIpsTable">
-              <thead>
-                <!-- Column headers sort, as on the Stats table: click (or Enter) once for
-                     the natural direction, again to reverse. -->
-                <tr>
-                  <th data-ips-sort="ip" tabindex="0" data-i18n="stats.colIp"></th>
-                  <!-- Shown only when the server has geo databases (renderTopIps). -->
-                  <th class="top-ips-geo-col" data-ips-sort="network" tabindex="0" data-i18n="stats.colNetwork"
-                    data-i18n-title="stats.colNetworkHint" hidden></th>
-                  <!-- Shown only once the server reports agents (renderTopIps). -->
-                  <th class="top-ips-ua-col" data-ips-sort="ua" tabindex="0" data-i18n="stats.colUserAgent" hidden></th>
-                  <th class="num" data-ips-sort="requests" tabindex="0" data-i18n="stats.colRequests"></th>
-                  <th class="num" data-ips-sort="okPct" tabindex="0" data-i18n="stats.colOkPct"></th>
-                  <th class="num" data-ips-sort="tokens" tabindex="0" data-i18n="stats.colTokens"></th>
-                  <th class="num" data-ips-sort="avg" tabindex="0" data-i18n="stats.colAvg"></th>
-                  <th class="num" data-ips-sort="lastUsed" tabindex="0" data-i18n="stats.colLastUsed"></th>
-                </tr>
-              </thead>
-              <tbody id="topIpsBody"></tbody>
-            </table>
+
+          <div id="topPaneIps" role="tabpanel" aria-labelledby="topTabIps">
+            <p class="muted-text text-xs" data-i18n="stats.topIpsIntro"></p>
+            <div class="toolbar">
+              <input type="text" id="topIpsFilterIp" class="w-64!" data-i18n-placeholder="stats.topIpsFilter" />
+              <div class="toolbar-spacer"></div>
+              <span class="text-xs muted-text" id="topIpsCount"></span>
+            </div>
+            <div class="stats-table-scroll">
+              <table class="stats-table" id="topIpsTable">
+                <thead>
+                  <!-- Column headers sort, as on the Stats table: click (or Enter) once for
+                       the natural direction, again to reverse. -->
+                  <tr>
+                    <th data-ips-sort="ip" tabindex="0" data-i18n="stats.colIp"></th>
+                    <!-- Shown only when the server has geo databases (renderTopIps). -->
+                    <th class="top-ips-geo-col" data-ips-sort="network" tabindex="0" data-i18n="stats.colNetwork"
+                      data-i18n-title="stats.colNetworkHint" hidden></th>
+                    <!-- Shown only once the server reports agents (renderTopIps). -->
+                    <th class="top-ips-ua-col" data-ips-sort="ua" tabindex="0" data-i18n="stats.colUserAgent" hidden></th>
+                    <th class="num" data-ips-sort="requests" tabindex="0" data-i18n="stats.colRequests"></th>
+                    <th class="num" data-ips-sort="okPct" tabindex="0" data-i18n="stats.colOkPct"></th>
+                    <th class="num" data-ips-sort="tokens" tabindex="0" data-i18n="stats.colTokens"></th>
+                    <th class="num" data-ips-sort="avg" tabindex="0" data-i18n="stats.colAvg"></th>
+                    <th class="num" data-ips-sort="lastUsed" tabindex="0" data-i18n="stats.colLastUsed"></th>
+                  </tr>
+                </thead>
+                <tbody id="topIpsBody"></tbody>
+              </table>
+            </div>
+            <!-- Same pager as the provider and route lists; static for the same reason
+                 (the page-size select is enhanced once). -->
+            <div class="list-pager" id="topIpsPager" hidden>
+              <button class="btn btn-outline btn-sm" type="button" data-list-page="prev"
+                data-i18n-aria-label="apiKeys.prev" data-i18n-title="apiKeys.prev"><i
+                  class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
+              <span class="text-xs muted-text" id="topIpsPageInfo" aria-live="polite"></span>
+              <button class="btn btn-outline btn-sm" type="button" data-list-page="next"
+                data-i18n-aria-label="apiKeys.next" data-i18n-title="apiKeys.next"><i
+                  class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+              <span class="text-xs muted-text" data-i18n="upstreams.pageSize"></span>
+              <select id="topIpsPageSize" class="w-20!" data-i18n-aria-label="upstreams.pageSize">
+                <option value="10">10</option>
+                <option value="20">20</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+            </div>
+            <!-- Credit line for the geo data, required by its licence (renderTopIpsGeoCredit). -->
+            <p class="top-ips-geo-credit text-xs muted-text" id="topIpsGeoCredit" hidden></p>
           </div>
-          <!-- Same pager as the provider and route lists; static for the same reason
-               (the page-size select is enhanced once). -->
-          <div class="list-pager" id="topIpsPager" hidden>
-            <button class="btn btn-outline btn-sm" type="button" data-list-page="prev"
-              data-i18n-aria-label="apiKeys.prev" data-i18n-title="apiKeys.prev"><i
-                class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
-            <span class="text-xs muted-text" id="topIpsPageInfo" aria-live="polite"></span>
-            <button class="btn btn-outline btn-sm" type="button" data-list-page="next"
-              data-i18n-aria-label="apiKeys.next" data-i18n-title="apiKeys.next"><i
-                class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
-            <span class="text-xs muted-text" data-i18n="upstreams.pageSize"></span>
-            <select id="topIpsPageSize" class="w-20!" data-i18n-aria-label="upstreams.pageSize">
-              <option value="10">10</option>
-              <option value="20">20</option>
-              <option value="50">50</option>
-              <option value="100">100</option>
-            </select>
+
+          <!-- Top Keys: the same counters per API key, joined with the API Keys list
+               for each key's current name and status (renderTopKeys). -->
+          <div id="topPaneKeys" role="tabpanel" aria-labelledby="topTabKeys" hidden>
+            <p class="muted-text text-xs" data-i18n="top.keysIntro"></p>
+            <div class="toolbar">
+              <input type="text" id="topKeysFilter" class="w-64!" data-i18n-placeholder="top.keysFilter" />
+              <select id="topKeysStatus" class="w-36!" data-i18n-aria-label="apiKeys.colStatus">
+                <option value="" data-i18n="filter.all"></option>
+                <option value="active" data-i18n="apiKeys.statusActive"></option>
+                <option value="disabled" data-i18n="apiKeys.statusDisabled"></option>
+                <option value="expired" data-i18n="apiKeys.statusExpired"></option>
+                <option value="exhausted" data-i18n="apiKeys.statusExhausted"></option>
+                <option value="deleted" data-i18n="top.keyDeleted"></option>
+                <option value="unkeyed" data-i18n="top.keyUnkeyed"></option>
+              </select>
+              <div class="toolbar-spacer"></div>
+              <span class="text-xs muted-text" id="topKeysCount"></span>
+            </div>
+            <div class="stats-table-scroll">
+              <table class="stats-table" id="topKeysTable">
+                <thead>
+                  <tr>
+                    <th data-keys-sort="name" tabindex="0" data-i18n="top.colKey"></th>
+                    <th data-keys-sort="status" tabindex="0" data-i18n="apiKeys.colStatus"></th>
+                    <th data-keys-sort="ips" tabindex="0" data-i18n="top.colIps"></th>
+                    <th class="num" data-keys-sort="requests" tabindex="0" data-i18n="stats.colRequests"></th>
+                    <th class="num" data-keys-sort="okPct" tabindex="0" data-i18n="stats.colOkPct"></th>
+                    <th class="num" data-keys-sort="tokens" tabindex="0" data-i18n="stats.colTokens"></th>
+                    <th class="num" data-keys-sort="avg" tabindex="0" data-i18n="stats.colAvg"></th>
+                    <th class="num" data-keys-sort="lastUsed" tabindex="0" data-i18n="stats.colLastUsed"></th>
+                    <th class="top-keys-act"><span class="sr-only" data-i18n="apiKeys.colActions"></span></th>
+                  </tr>
+                </thead>
+                <tbody id="topKeysBody"></tbody>
+              </table>
+            </div>
+            <div class="list-pager" id="topKeysPager" hidden>
+              <button class="btn btn-outline btn-sm" type="button" data-list-page="prev"
+                data-i18n-aria-label="apiKeys.prev" data-i18n-title="apiKeys.prev"><i
+                  class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
+              <span class="text-xs muted-text" id="topKeysPageInfo" aria-live="polite"></span>
+              <button class="btn btn-outline btn-sm" type="button" data-list-page="next"
+                data-i18n-aria-label="apiKeys.next" data-i18n-title="apiKeys.next"><i
+                  class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+              <span class="text-xs muted-text" data-i18n="upstreams.pageSize"></span>
+              <select id="topKeysPageSize" class="w-20!" data-i18n-aria-label="upstreams.pageSize">
+                <option value="10">10</option>
+                <option value="20">20</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+            </div>
           </div>
-          <!-- Credit line for the geo data, required by its licence (renderTopIpsGeoCredit). -->
-          <p class="top-ips-geo-credit text-xs muted-text" id="topIpsGeoCredit" hidden></p>
         </div>
       </div>
 
