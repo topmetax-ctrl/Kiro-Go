@@ -65,6 +65,13 @@ type forwardLocalConsumption struct {
 	// reading the flag off a round would report every request as non-streamed.
 	stream bool
 
+	// compat names the adjustments made so the request fits the pinned target's
+	// model; recorded on the loop's single Event like the normal forward path.
+	compat []string
+	// reasoning is the effort and thinking mode every round sent, read from the
+	// working request after compat, since rounds re-serialize that request.
+	reasoning *metrics.EventReasoning
+
 	// sess is the ONE effective session identity every round of this loop
 	// presented to the pinned provider. Carried here so the single Event this
 	// loop files can explain the identity (source/scope/mapped) exactly as the
@@ -213,8 +220,21 @@ func (h *Handler) forwardLocalWebSearch(r *http.Request, w http.ResponseWriter, 
 		func() *http.Client { return GetForwardClientForProxy(config.GetProxyURL()) },
 	))
 
+	// Reconcile the request with the pinned target's model once, before the
+	// synthetic rewrite hides the server tool (see request_compat.go). Round 0
+	// sends origBody; later rounds re-serialize working, so both carry it.
+	targetModel := effectiveTargetModel(*pinned, clientModel)
+	origBody, compat := adaptClaudeRequestForTarget(origBody, pinned.Provider, targetModel)
+	if len(compat) > 0 {
+		logger.Infof("[ForwardLocal] %s -> %s via %s: adjusted request for the target model (%s) request=%s",
+			clientModel, targetModel, pinned.Provider.Name, strings.Join(compat, ","), requestID)
+	}
+
 	// Working request we mutate with tool results; origReq is the template.
 	working := origReq
+	if len(compat) > 0 {
+		syncCompatFields(&working, origBody)
+	}
 	// Deep copy messages so appends do not alias.
 	working.Messages = append([]ClaudeMessage(nil), origReq.Messages...)
 	// Rewrite native web_search in the working tool list ONCE (struct level), so
@@ -228,7 +248,8 @@ func (h *Handler) forwardLocalWebSearch(r *http.Request, w http.ResponseWriter, 
 	sourcesByQuery := map[string][]SearchSource{}
 	// Provider consumption across every round of this ONE logical request. Filed
 	// as a single metrics.Event at whichever terminal point ends the loop.
-	consumed := forwardLocalConsumption{stream: origReq.Stream, sess: sess}
+	consumed := forwardLocalConsumption{stream: origReq.Stream, sess: sess, compat: compat,
+		reasoning: claudeEventReasoning(working.Thinking, working.OutputConfig)}
 
 	// fail closes out the request on any non-success exit: one failure Event
 	// carrying the consumption incurred so far, plus the tool usage already
@@ -815,6 +836,7 @@ func (h *Handler) finishForwardLocalFailure(ctx context.Context, consumed forwar
 		ProviderName: provider.Name,
 		Endpoint:     "claude",
 		ClientIP:     clientIPFromContext(ctx),
+		UserAgent:    userAgentFromContext(ctx),
 		ApiKeyID:     apiKeyID,
 		ApiKeyName:   apiKeyNameFromContext(ctx),
 		RequestID:    requestIDFromContext(ctx),
@@ -824,6 +846,8 @@ func (h *Handler) finishForwardLocalFailure(ctx context.Context, consumed forwar
 		OutputTokens: consumed.outputTokens,
 		CostUSD:      consumed.costUSD,
 		ModelRounds:  consumed.rounds,
+		Compat:       consumed.compat,
+		Reasoning:    consumed.reasoning,
 		Stream:       consumed.stream,
 		Canceled:     canceled,
 		Ok:           false,
@@ -1095,6 +1119,7 @@ func (h *Handler) recordForwardLocalRequest(ctx context.Context, consumed forwar
 		ProviderName: provider.Name,
 		Endpoint:     "claude",
 		ClientIP:     clientIPFromContext(ctx),
+		UserAgent:    userAgentFromContext(ctx),
 		ApiKeyID:     apiKeyID,
 		ApiKeyName:   apiKeyNameFromContext(ctx),
 		RequestID:    requestIDFromContext(ctx),
@@ -1104,6 +1129,8 @@ func (h *Handler) recordForwardLocalRequest(ctx context.Context, consumed forwar
 		OutputTokens: consumed.outputTokens,
 		CostUSD:      consumed.costUSD,
 		ModelRounds:  consumed.rounds,
+		Compat:       consumed.compat,
+		Reasoning:    consumed.reasoning,
 		Stream:       consumed.stream,
 		Ok:           true,
 		Usage:        consumed.usage(),

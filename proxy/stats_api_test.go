@@ -490,6 +490,8 @@ func TestForwardStatsRejectsBadWindow(t *testing.T) {
 		"/admin/api/forward-stats?from=500&to=100",
 		"/admin/api/forward-history?from=abc",
 		"/admin/api/top-ips?from=abc",
+		"/admin/api/top-keys?from=abc",
+		"/admin/api/top-models?from=abc",
 		"/admin/api/provider-stats?id=up-1&from=abc",
 	}
 	for _, target := range targets {
@@ -502,6 +504,10 @@ func TestForwardStatsRejectsBadWindow(t *testing.T) {
 			(&Handler{}).apiGetForwardHistory(rec, req)
 		case strings.HasPrefix(target, "/admin/api/top-ips"):
 			(&Handler{}).apiGetTopIPs(rec, req)
+		case strings.HasPrefix(target, "/admin/api/top-keys"):
+			(&Handler{}).apiGetTopKeys(rec, req)
+		case strings.HasPrefix(target, "/admin/api/top-models"):
+			(&Handler{}).apiGetTopModels(rec, req)
 		case strings.HasPrefix(target, "/admin/api/forward-stats"):
 			(&Handler{}).apiGetForwardStats(rec, req)
 		}
@@ -682,5 +688,64 @@ func TestForwardEventsMinCacheWriteFilter(t *testing.T) {
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Total != 1 {
 		t.Fatalf("minCacheWrite=1000: total %d err %v body %s", out.Total, err, rec.Body.String())
+	}
+}
+
+func TestEventFilterFromQueryModelExact(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/x?model=glm-5&modelExact=1", nil)
+	if f := eventFilterFromQuery(r.URL.Query(), 0, 50); f.Model != "glm-5" || !f.ModelExact {
+		t.Fatalf("exact pick = %+v", f)
+	}
+	r = httptest.NewRequest(http.MethodGet, "/x?model=glm", nil)
+	if f := eventFilterFromQuery(r.URL.Query(), 0, 50); f.ModelExact {
+		t.Fatalf("typed text must stay a substring match: %+v", f)
+	}
+}
+
+func TestForwardEventsListsLogModels(t *testing.T) {
+	metrics.Reset()
+	for _, m := range []string{"glm-5", "glm-5", "claude-haiku-5-5"} {
+		metrics.Record(metrics.Event{ProviderID: "p", ClientModel: m, Ok: true, Status: 200, LatencyMs: 10})
+	}
+	rec := httptest.NewRecorder()
+	// The list ignores the query's own filters: it is what the filter can offer.
+	(&Handler{}).apiGetForwardEvents(rec, httptest.NewRequest(http.MethodGet, "/admin/api/forward-events?model=haiku", nil))
+	var out struct {
+		Total  int                  `json:"total"`
+		Models []metrics.ModelCount `json:"models"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if out.Total != 1 || len(out.Models) != 2 || out.Models[0].Model != "glm-5" || out.Models[0].Count != 2 {
+		t.Fatalf("total=%d models=%+v", out.Total, out.Models)
+	}
+}
+
+func TestForwardStatsWindowPercentilesFollowMinutes(t *testing.T) {
+	metrics.Reset()
+	initStatsConfig(t)
+	old := metrics.Event{ProviderID: "p", Ok: true, Status: 200, LatencyMs: 9000,
+		TimeMs: time.Now().Add(-90 * time.Minute).UnixMilli()}
+	metrics.Record(old)
+	metrics.Record(metrics.Event{ProviderID: "p", Ok: true, Status: 200, LatencyMs: 100})
+
+	count := func(path string) float64 {
+		pct, _ := getJSON(t, &Handler{}, path)["windowPercentiles"].(map[string]interface{})
+		return pct["count"].(float64)
+	}
+	if got := count("/admin/api/forward-stats"); got != 1 {
+		t.Fatalf("default 60-minute window counted %v events, want 1", got)
+	}
+	if got := count("/admin/api/forward-stats?minutes=120"); got != 2 {
+		t.Fatalf("120-minute window counted %v events, want 2", got)
+	}
+	// Out-of-range minutes fall back to the series' own 60-minute default, and
+	// the percentiles follow the series rather than the raw parameter.
+	if got := count("/admin/api/forward-stats?minutes=121"); got != 1 {
+		t.Fatalf("clamped window counted %v events, want 1", got)
+	}
+	if got := count("/admin/api/forward-stats?minutes=9223372036"); got != 1 {
+		t.Fatalf("huge minutes counted %v events, want 1", got)
 	}
 }

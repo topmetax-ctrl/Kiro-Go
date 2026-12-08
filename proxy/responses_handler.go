@@ -55,6 +55,8 @@ func (h *Handler) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	fwdBody, kiroBehavior := run.applyBehavior(tokenopt.ProtocolResponses, req.Model, fwdBody)
+	// What a relayed body asks for; the Kiro path replaces it below.
+	r = withEventReasoning(r, openAIEventReasoning(req.reasoningEffort()))
 
 	// Forward to an external upstream when the client model matches an enabled
 	// route. Uses the raw client body (passthrough), bypassing the Kiro pool.
@@ -156,6 +158,9 @@ func (h *Handler) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) 
 	actualModel, thinking, nameEffort := ParseModelThinkingAndEffort(req.Model, thinkingCfg.Suffix)
 	openaiReq.Model = actualModel
 	applyOpenAIModelNameEffort(openaiReq, nameEffort)
+	// The level OpenAIToKiro turns into the prompt hint. Only the model name
+	// sets it here: this path does not read the body's reasoning.effort.
+	r = withEventReasoning(r, kiroEventReasoning(resolveEffortForPayload(thinking, openAIRequestEffort(openaiReq))))
 	noteAPIKeyMeta(r.Context(), "responses", clientModel, actualModel, req.Stream)
 
 	estimatedInputTokens := estimateOpenAIRequestInputTokens(openaiReq) + behaviorTokens(openaiReq.behavior)
@@ -290,6 +295,10 @@ func (h *Handler) handleResponsesNonStream(
 			Ok:           true,
 			RouteID:      poolRouteIDFromContext(ctx),
 			ClientIP:     clientIPFromContext(ctx),
+			UserAgent:    userAgentFromContext(ctx),
+			ApiKeyID:     apiKeyIDFromContext(ctx),
+			ApiKeyName:   apiKeyNameFromContext(ctx),
+			Reasoning:    eventReasoningFromContext(ctx),
 			InputTokens:  accountedInput,
 			OutputTokens: accountedOutput,
 			Credits:      credits,
@@ -687,6 +696,10 @@ func (h *Handler) handleResponsesStream(
 			Ok:           true,
 			RouteID:      poolRouteIDFromContext(ctx),
 			ClientIP:     clientIPFromContext(ctx),
+			UserAgent:    userAgentFromContext(ctx),
+			ApiKeyID:     apiKeyIDFromContext(ctx),
+			ApiKeyName:   apiKeyNameFromContext(ctx),
+			Reasoning:    eventReasoningFromContext(ctx),
 			InputTokens:  accountedInput,
 			OutputTokens: accountedOutput,
 			Credits:      credits,

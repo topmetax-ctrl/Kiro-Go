@@ -68,6 +68,9 @@ func (h *Handler) tryForwardUpstream(r *http.Request, w http.ResponseWriter, bod
 	// failover safely, and unsupported-primary routes with a capable backup not be
 	// rejected at the handler level.
 	hasNativeWS := bytes.Contains(body, []byte(`"type":"web_search_`)) || bytes.Contains(body, []byte(`"type": "web_search_`))
+	// The client body's reasoning settings, as the handler parsed them. A target
+	// whose compat rule rewrote thinking records its own (see below).
+	clientReasoning := eventReasoningFromContext(r.Context())
 	var last forwardOutcome
 	for i, rt := range targets {
 		// The Kiro Pool sentinel is a special target that signals "fall through to
@@ -78,26 +81,40 @@ func (h *Handler) tryForwardUpstream(r *http.Request, w http.ResponseWriter, bod
 		if rt.Provider.ID == metrics.KiroPoolID {
 			return false
 		}
-		// Per-target web_search strategy: skip or rewrite per this target's capability.
+		// Per-target web_search strategy: an "unsupported" target cannot handle a
+		// native web_search body; skip it rather than send a request that would 400
+		// non-retryably (killing failover).
+		strategy := rt.Provider.WebSearchStrategyResolved()
+		if hasNativeWS && strategy == config.ProviderWebSearchStrategyUnsupported {
+			logger.Infof("[Forward] %s: skipping target %s (unsupported web_search strategy)", model, rt.Provider.Name)
+			continue
+		}
+		// Reconcile the Claude body with what THIS target's model accepts (see
+		// request_compat.go). Built from the client's body for every target, so a
+		// failover target never inherits another target's adjustments. It runs
+		// before the local web_search rewrite below, which turns the server tool
+		// into a client tool and would hide what the forced choice pointed at.
 		targetBody := body
-		if hasNativeWS {
-			switch rt.Provider.WebSearchStrategyResolved() {
-			case config.ProviderWebSearchStrategyUnsupported:
-				// This target cannot handle native web_search; skip rather than
-				// send a body that would 400 non-retryably (killing failover).
-				logger.Infof("[Forward] %s: skipping target %s (unsupported web_search strategy)", model, rt.Provider.Name)
-				continue
-			case config.ProviderWebSearchStrategyLocal:
-				// Rewrite native → synthetic client tool for this target so the
-				// single-shot forward doesn't stall on an unresolved tool_use.
-				rb, rwErr := rewriteNativeWebSearchToSynthetic(body)
-				if rwErr == nil {
-					targetBody = rb
-				}
+		var compat []string
+		reasoning := clientReasoning
+		if isClaudeRoute {
+			targetModel := effectiveTargetModel(rt, model)
+			targetBody, compat = adaptClaudeRequestForTarget(body, rt.Provider, targetModel)
+			if len(compat) > 0 {
+				logger.Infof("[Forward] %s -> %s via %s: adjusted request for the target model (%s) request=%s",
+					model, targetModel, rt.Provider.Name, strings.Join(compat, ","), requestIDFromContext(r.Context()))
+			}
+			reasoning = eventReasoningForTarget(clientReasoning, compat, targetBody)
+		}
+		if hasNativeWS && strategy == config.ProviderWebSearchStrategyLocal {
+			// Rewrite native → synthetic client tool for this target so the
+			// single-shot forward doesn't stall on an unresolved tool_use.
+			if rb, rwErr := rewriteNativeWebSearchToSynthetic(targetBody); rwErr == nil {
+				targetBody = rb
 			}
 		}
 		moreTargets := i+1 < len(targets)
-		outcome := h.forwardToTarget(r, w, targetBody, model, stream, subPath, isClaudeRoute, captureUserText, route, rt, i, moreTargets)
+		outcome := h.forwardToTarget(r, w, targetBody, model, stream, subPath, isClaudeRoute, captureUserText, route, rt, i, moreTargets, compat, reasoning)
 		last = outcome
 		if outcome.committed {
 			// The client has its answer (success, or an error we chose to surface).
@@ -195,7 +212,7 @@ func retryableUpstreamStatus(status int) bool {
 // retryable non-2xx handling: with a backup left the error is withheld so the
 // next target inherits an unwritten ResponseWriter; without one the client
 // receives a public provider error, never the raw upstream body.
-func (h *Handler) forwardToTarget(r *http.Request, w http.ResponseWriter, body []byte, model string, stream bool, subPath string, isClaudeRoute bool, captureUserText string, route *config.ModelRoute, rt config.ResolvedTarget, attempt int, moreTargets bool) forwardOutcome {
+func (h *Handler) forwardToTarget(r *http.Request, w http.ResponseWriter, body []byte, model string, stream bool, subPath string, isClaudeRoute bool, captureUserText string, route *config.ModelRoute, rt config.ResolvedTarget, attempt int, moreTargets bool, compat []string, reasoning *metrics.EventReasoning) forwardOutcome {
 	up := rt.Provider
 	apiKeyID := apiKeyIDFromContext(r.Context())
 	begin := time.Now()
@@ -218,13 +235,17 @@ func (h *Handler) forwardToTarget(r *http.Request, w http.ResponseWriter, body [
 			ProviderName: up.Name,
 			Endpoint:     forwardEndpointKind(isClaudeRoute),
 			ClientIP:     clientIPFromContext(r.Context()),
+			UserAgent:    userAgentFromContext(r.Context()),
 			ApiKeyID:     apiKeyID,
+			ApiKeyName:   apiKeyNameFromContext(r.Context()),
 			RequestID:    requestIDFromContext(r.Context()),
 			Status:       status,
 			LatencyMs:    time.Since(begin).Milliseconds(),
 			Canceled:     status == 499,
 			ErrorMsg:     errMsg,
 			Attempt:      attempt,
+			Compat:       compat,
+			Reasoning:    reasoning,
 		})
 	}
 
@@ -269,7 +290,7 @@ func (h *Handler) forwardToTarget(r *http.Request, w http.ResponseWriter, body [
 	var sawProviderRetryable bool
 	for i, conn := range conns {
 		moreConns := i+1 < len(conns)
-		outcome := h.forwardOneConnection(r, w, payload, model, stream, subPath, isClaudeRoute, captureUserText, route, rt, attempt, moreTargets, moreConns, conn, apiKeyID)
+		outcome := h.forwardOneConnection(r, w, payload, model, stream, subPath, isClaudeRoute, captureUserText, route, rt, attempt, moreTargets, moreConns, conn, apiKeyID, compat, reasoning)
 		last = outcome
 		if outcome.committed || outcome.canceled {
 			return outcome
@@ -299,7 +320,7 @@ func (h *Handler) forwardToTarget(r *http.Request, w http.ResponseWriter, body [
 	return last
 }
 
-func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, payload []byte, model string, stream bool, subPath string, isClaudeRoute bool, captureUserText string, route *config.ModelRoute, rt config.ResolvedTarget, attempt int, moreTargets, moreConns bool, conn config.UpstreamConnection, apiKeyID string) forwardOutcome {
+func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, payload []byte, model string, stream bool, subPath string, isClaudeRoute bool, captureUserText string, route *config.ModelRoute, rt config.ResolvedTarget, attempt int, moreTargets, moreConns bool, conn config.UpstreamConnection, apiKeyID string, compat []string, reasoning *metrics.EventReasoning) forwardOutcome {
 	up := rt.Provider
 	start := time.Now()
 
@@ -351,6 +372,7 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 			ConnectionName: config.SafeConnectionLabel(conn),
 			Endpoint:       forwardEndpointKind(isClaudeRoute),
 			ClientIP:       clientIPFromContext(r.Context()),
+			UserAgent:      userAgentFromContext(r.Context()),
 			ApiKeyID:       apiKeyID,
 			ApiKeyName:     apiKeyNameFromContext(r.Context()),
 			RequestID:      requestIDFromContext(r.Context()),
@@ -371,6 +393,8 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 			SessionMapped:  sessionMappedUpstream(sess, up),
 			UpstreamModel:  usage.Model,
 			Cache:          cacheTrace(),
+			Compat:         compat,
+			Reasoning:      reasoning,
 		}
 		if usage.known() || usage.cacheKnown() || usage.ReasoningOutputTokens != nil {
 			ev.Usage = &metrics.EventUsage{

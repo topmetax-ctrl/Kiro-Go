@@ -20,6 +20,9 @@ type ipAgg struct {
 	counter
 	minutes map[int64]*Bucket
 	hours   map[int64]*Bucket
+	// agents is the User-Agent table for this IP (see ip_agents.go): lifetime
+	// counts per agent, bounded to maxAgentsPerIP entries.
+	agents map[string]*agentSeen
 }
 
 func newIPAgg() *ipAgg {
@@ -43,6 +46,11 @@ type IPStat struct {
 	CostUSD      float64 `json:"costUsd"`
 	AvgLatencyMs int64   `json:"avgLatencyMs"`
 	LastUsed     int64   `json:"lastUsed"`
+	// Agents are the User-Agent strings this IP presented, busiest first; in a
+	// windowed view, only those seen inside the window. Never
+	// omitted (an empty list is "no agent recorded yet"), so a client can tell
+	// a server that tracks agents from one that predates the field.
+	Agents []AgentStat `json:"agents"`
 }
 
 // TopIPs returns the callers with the most requests, highest first. A limit of
@@ -63,6 +71,7 @@ func TopIPs(limit int) []IPStat {
 			CostUSD:      c.costUSD,
 			AvgLatencyMs: c.avg(),
 			LastUsed:     c.lastUsed,
+			Agents:       c.agentStats(0),
 		})
 	}
 	s.mu.Unlock()
@@ -109,6 +118,11 @@ func TopIPsWindow(hours, limit int) []IPStat {
 		}
 		cutoff = now/3600000 - int64(hours) + 1
 	}
+	// The window's start in ms, for the agent list: the first bucket's start.
+	sinceMs := cutoff * 60000
+	if !useMinutes {
+		sinceMs = cutoff * 3600000
+	}
 
 	s.mu.Lock()
 	out := make([]IPStat, 0, len(s.byIP))
@@ -153,6 +167,7 @@ func TopIPsWindow(hours, limit int) []IPStat {
 			st.LastUsed = lastBucket * 3600000
 		}
 		st.AvgLatencyMs = agg.SumLatencyMs / agg.Requests
+		st.Agents = c.agentStats(sinceMs)
 		out = append(out, st)
 	}
 	s.mu.Unlock()
@@ -178,6 +193,10 @@ func TopIPsWindow(hours, limit int) []IPStat {
 // bucket unit; the all-time view keeps the exact stamp.
 func TopIPsRange(fromMs, toMs int64, limit int) []IPStat {
 	useMinutes, lo, hi, _ := rangeBucketBounds(fromMs, toMs)
+	sinceMs := lo * 60000
+	if !useMinutes {
+		sinceMs = lo * 3600000
+	}
 
 	s.mu.Lock()
 	out := make([]IPStat, 0, len(s.byIP))
@@ -222,6 +241,7 @@ func TopIPsRange(fromMs, toMs int64, limit int) []IPStat {
 			st.LastUsed = lastBucket * 3600000
 		}
 		st.AvgLatencyMs = agg.SumLatencyMs / agg.Requests
+		st.Agents = c.agentStats(sinceMs)
 		out = append(out, st)
 	}
 	s.mu.Unlock()

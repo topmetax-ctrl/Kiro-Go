@@ -1339,3 +1339,93 @@ func TestMinuteSinceIsBoundedByTheRollingWindow(t *testing.T) {
 		t.Fatalf("retention: %+v", r)
 	}
 }
+
+func TestEventsModelExactMatchesWholeName(t *testing.T) {
+	reset(t)
+	for _, m := range [][2]string{{"glm-5", ""}, {"glm-5.1", ""}, {"claude-opus-5-thinking", "claude-opus-5-5"}} {
+		e := ev("p1", true, 200, 10)
+		e.ClientModel, e.TargetModel = m[0], m[1]
+		Record(e)
+	}
+	if _, n := Events(EventFilter{Model: "glm-5"}); n != 2 {
+		t.Fatalf("substring glm-5 matched %d, want 2", n)
+	}
+	if _, n := Events(EventFilter{Model: "glm-5", ModelExact: true}); n != 1 {
+		t.Fatalf("exact glm-5 matched %d, want 1 (glm-5.1 must not match)", n)
+	}
+	// An exact pick also finds requests rewritten to that name upstream, and is
+	// case-insensitive like the substring match.
+	if _, n := Events(EventFilter{Model: "Claude-Opus-5-5", ModelExact: true}); n != 1 {
+		t.Fatalf("exact target match = %d, want 1", n)
+	}
+}
+
+func TestEventModelsCountsAndUsualTarget(t *testing.T) {
+	reset(t)
+	add := func(client, target string, n int) {
+		for i := 0; i < n; i++ {
+			e := ev("p1", true, 200, 10)
+			e.ClientModel, e.TargetModel = client, target
+			Record(e)
+		}
+	}
+	add("claude-opus-5-thinking", "claude-opus-5-5", 3)
+	add("claude-haiku-5-5", "", 5)
+	// One rewrite among three requests is not the model's usual target.
+	add("glm-5", "", 2)
+	add("glm-5", "glm-5-air", 1)
+
+	got := EventModels()
+	want := []ModelCount{
+		{Model: "claude-haiku-5-5", Count: 5},
+		{Model: "claude-opus-5-thinking", Target: "claude-opus-5-5", Count: 3},
+		{Model: "glm-5", Count: 3},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("models = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("models[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestLatencyPercentilesSinceUsesOnlyTheWindow(t *testing.T) {
+	reset(t)
+	now := nowMs()
+	old := ev("p1", true, 200, 90000)
+	old.TimeMs = now - 2*60*60*1000
+	Record(old)
+	for _, ms := range []int64{100, 200, 300} {
+		e := ev("p1", true, 200, ms)
+		e.TimeMs = now - 60*1000
+		Record(e)
+	}
+	failed := ev("p1", false, 500, 50000)
+	failed.TimeMs = now - 60*1000
+	Record(failed)
+
+	p := LatencyPercentilesSince(now - 60*60*1000)
+	if p.Count != 3 {
+		t.Fatalf("count = %d, want 3 (older and failed events excluded)", p.Count)
+	}
+	if p.P50 != 200 || p.P99 > 300 {
+		t.Fatalf("p50/p99 = %d/%d, want 200 and at most 300", p.P50, p.P99)
+	}
+	if all := LatencyPercentilesSince(0); all.Count != 4 {
+		t.Fatalf("whole-ring count = %d, want 4", all.Count)
+	}
+}
+
+func TestEventModelsIsCapped(t *testing.T) {
+	reset(t)
+	for i := 0; i < eventModelsLimit+5; i++ {
+		e := ev("p1", true, 200, 10)
+		e.ClientModel = fmt.Sprintf("junk-%03d", i)
+		Record(e)
+	}
+	if got := len(EventModels()); got != eventModelsLimit {
+		t.Fatalf("models = %d, want the cap %d", got, eventModelsLimit)
+	}
+}

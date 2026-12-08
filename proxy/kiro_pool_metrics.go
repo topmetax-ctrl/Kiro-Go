@@ -39,7 +39,9 @@ type kiroMetric struct {
 	ErrorMsg     string
 	ErrorType    string
 	ClientIP     string
+	UserAgent    string
 	ApiKeyID     string
+	ApiKeyName   string
 	RequestID    string
 
 	// RouteID attributes this outcome to a forwarding route whose chain ended at
@@ -48,6 +50,10 @@ type kiroMetric struct {
 	// leaving it unset is free. See pool_route_context.go for why it must be
 	// captured from the raw client model rather than resolved here.
 	RouteID string
+
+	// Reasoning is the effort level the request ran with, from the request
+	// context (see event_reasoning.go). Nil when thinking was off.
+	Reasoning *metrics.EventReasoning
 }
 
 // kiroStatusFor maps a pool outcome onto an HTTP-ish status code so the pool
@@ -108,7 +114,9 @@ func recordKiroMetric(m kiroMetric) {
 		AccountLabel: kiroAccountLabel(m.AccountID),
 		Endpoint:     m.Endpoint,
 		ClientIP:     m.ClientIP,
+		UserAgent:    m.UserAgent,
 		ApiKeyID:     m.ApiKeyID,
+		ApiKeyName:   m.ApiKeyName,
 		RequestID:    m.RequestID,
 		Status:       kiroStatusFor(m),
 		LatencyMs:    m.DurationMs,
@@ -117,6 +125,7 @@ func recordKiroMetric(m kiroMetric) {
 		CostUSD:      m.Credits,
 		Ok:           m.Ok,
 		ErrorMsg:     m.ErrorMsg,
+		Reasoning:    m.Reasoning,
 	}
 	metrics.Record(ev)
 }

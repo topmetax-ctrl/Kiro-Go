@@ -46,6 +46,9 @@ func (h *Handler) serveInference(
 	if ar == nil {
 		return
 	}
+	// Authenticated: allow a slow body upload. Done before wrapLeaseWriter so the
+	// controller reaches the server's own ResponseWriter.
+	extendBodyReadDeadline(w, inferenceBodyReadTimeout)
 	// This is the logical request boundary, shared by all three inference
 	// endpoints, so it is where the one generated session identity a request may
 	// use is attached. Attaching is free: the value is minted only if managed

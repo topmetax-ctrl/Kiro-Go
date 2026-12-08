@@ -13,6 +13,7 @@ import (
 	"kiro-go/auth"
 	"kiro-go/cachetrace"
 	"kiro-go/config"
+	"kiro-go/geoip"
 	"kiro-go/logger"
 	"kiro-go/metrics"
 	"kiro-go/pool"
@@ -373,6 +374,9 @@ func NewHandler() *Handler {
 	h.attachKeyStore()
 	// 清理过期的 stored responses（>30 天）
 	go purgeExpiredResponses(responsesDefaultTTL)
+	// Keep installed IP geo databases on DB-IP's monthly release. It never
+	// downloads anything until the operator installs them (Top IPs button).
+	go topIPGeo().RunMonthly(context.Background())
 	return h
 }
 
@@ -530,7 +534,7 @@ func (h *Handler) validateApiKey(r *http.Request) bool {
 // authenticateForClaude runs authenticate and writes a Claude-style error on failure.
 // Returns the request with the matched API key injected into context, or nil if auth failed.
 func (h *Handler) authenticateForClaude(w http.ResponseWriter, r *http.Request) *http.Request {
-	r = withRequestIDContext(withClientIPContext(r, clientIP(r)), requestIDFromRequest(r))
+	r = withRequestIDContext(withCallerContext(r), requestIDFromRequest(r))
 	entry, err := h.authenticate(r)
 	if err != nil {
 		ae, _ := err.(*authError)
@@ -545,7 +549,7 @@ func (h *Handler) authenticateForClaude(w http.ResponseWriter, r *http.Request) 
 
 // authenticateForOpenAI runs authenticate and writes an OpenAI-style error on failure.
 func (h *Handler) authenticateForOpenAI(w http.ResponseWriter, r *http.Request) *http.Request {
-	r = withRequestIDContext(withClientIPContext(r, clientIP(r)), requestIDFromRequest(r))
+	r = withRequestIDContext(withCallerContext(r), requestIDFromRequest(r))
 	entry, err := h.authenticate(r)
 	if err != nil {
 		ae, _ := err.(*authError)
@@ -629,6 +633,25 @@ const (
 	maxAdminBodyBytes     = 4 << 20  // 4 MiB: admin/config/import/token-count/other
 )
 
+// inferenceBodyReadTimeout is how long an authenticated inference request may
+// take to upload its body. The server-wide ReadTimeout (main.go) is 60 s, which
+// a multi-MB agent conversation cannot meet through the Cloudflare tunnel: remote
+// clients upload at tens of KB/s there, and an over-deadline body fails as
+// 400 "Failed to read request body". Ten minutes matches the usual client-side
+// API timeout; body size stays capped by maxInferenceBodyBytes.
+const inferenceBodyReadTimeout = 10 * time.Minute
+
+// extendBodyReadDeadline replaces the server-wide read deadline for this request
+// with now+d. Call it only after authentication succeeds, so unauthenticated
+// clients keep the short server deadline, and with the ResponseWriter the server
+// passed in (or a wrapper implementing Unwrap); otherwise the controller cannot
+// reach the connection and the server deadline stays in force.
+func extendBodyReadDeadline(w http.ResponseWriter, d time.Duration) {
+	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(d)); err != nil {
+		logger.Warnf("[HTTP] cannot extend request body read deadline: %v", err)
+	}
+}
+
 // bodyLimitForPath returns the max request body size for a path's endpoint class.
 func bodyLimitForPath(path string) int64 {
 	switch path {
@@ -682,6 +705,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if ar == nil {
 			return
 		}
+		extendBodyReadDeadline(w, inferenceBodyReadTimeout)
 		h.handleCountTokens(w, ar)
 	case path == "/v1/chat/completions" || path == "/chat/completions":
 		h.serveInference(w, r, "openai", h.authenticateForOpenAI, h.handleOpenAIChat)
@@ -1077,6 +1101,11 @@ func (h *Handler) handleClaudeMessagesInternal(w http.ResponseWriter, r *http.Re
 	// request that is relayed and then falls through to the pool is never doubled.
 	body, req.behavior = run.applyBehavior(tokenopt.ProtocolClaude, req.Model, body)
 
+	// What a relayed body asks for. Nothing above changes thinking or
+	// output_config, so req describes body here; the Kiro path replaces this
+	// with the level it applies.
+	r = withEventReasoning(r, claudeEventReasoning(req.Thinking, req.OutputConfig))
+
 	// Capability-aware forwarding for web_search: resolve the model route
 	// and the provider's web_search execution strategy BEFORE the forwarding
 	// fork. This is the sole place the handler decides "passthrough vs
@@ -1148,6 +1177,9 @@ func (h *Handler) handleClaudeMessagesInternal(w http.ResponseWriter, r *http.Re
 	actualModel, thinking, nameEffort := resolveClaudeThinkingModeAndEffort(req.Model, req.Thinking, thinkingCfg.Suffix)
 	req.Model = actualModel
 	applyModelNameEffort(&req, nameEffort)
+	// Kiro gets the level only as a prompt hint: record the one the translator
+	// will inject, which may come from the model name or the admin default.
+	r = withEventReasoning(r, kiroEventReasoning(resolveEffortForPayload(thinking, claudeRequestEffort(&req))))
 	noteAPIKeyMeta(r.Context(), "claude", clientModel, req.Model, req.Stream)
 	effectiveReq := cloneClaudeRequestForThinking(&req, thinking)
 	thinkingResponseOpts := resolveClaudeThinkingResponseOptions(req.Thinking, thinkingCfg.ClaudeFormat)
@@ -1166,7 +1198,8 @@ func (h *Handler) handleClaudeMessagesInternal(w http.ResponseWriter, r *http.Re
 	// still works when SearXNG is misconfigured or unreachable.
 	if config.WebSearchToggledOn() && config.WebSearchMCPFallback() {
 		if hasWebSearchTool(&req) {
-			h.handleWebSearchRequest(r.Context(), w, &req, estimatedInputTokens, apiKeyID)
+			// A direct MCP search runs no model turn, so no reasoning level applies.
+			h.handleWebSearchRequest(contextWithEventReasoning(r.Context(), nil), w, &req, estimatedInputTokens, apiKeyID)
 			return
 		}
 		if hasWebSearchAmongTools(&req) {
@@ -2120,15 +2153,18 @@ func (h *Handler) recordFailureWithDetails(ctx context.Context, endpoint, model,
 
 	h.appendRequestLog(entry)
 	recordKiroMetric(kiroMetric{
-		Endpoint:  endpoint,
-		Model:     model,
-		AccountID: accountID,
-		ErrorMsg:  errMsg,
-		ErrorType: errType,
-		RouteID:   poolRouteIDFromContext(ctx),
-		ClientIP:  clientIPFromContext(ctx),
-		ApiKeyID:  apiKeyIDFromContext(ctx),
-		RequestID: requestIDFromContext(ctx),
+		Endpoint:   endpoint,
+		Model:      model,
+		AccountID:  accountID,
+		ErrorMsg:   errMsg,
+		ErrorType:  errType,
+		RouteID:    poolRouteIDFromContext(ctx),
+		ClientIP:   clientIPFromContext(ctx),
+		UserAgent:  userAgentFromContext(ctx),
+		ApiKeyID:   apiKeyIDFromContext(ctx),
+		ApiKeyName: apiKeyNameFromContext(ctx),
+		RequestID:  requestIDFromContext(ctx),
+		Reasoning:  eventReasoningFromContext(ctx),
 	})
 	pub := in.Public()
 	h.commitAPIKeyOutcome(ctx, apikey.OutcomeFailed, endpoint, model, pub.Code, pub.Message, pub.HTTPStatus, 0, 0, 0, 0, 0, false, false)
@@ -2207,8 +2243,11 @@ func (h *Handler) recordSuccessLogSplit(ctx context.Context, endpoint, model, ac
 		DurationMs:   durationMs,
 		RouteID:      poolRouteIDFromContext(ctx),
 		ClientIP:     clientIPFromContext(ctx),
+		UserAgent:    userAgentFromContext(ctx),
 		ApiKeyID:     apiKeyIDFromContext(ctx),
+		ApiKeyName:   apiKeyNameFromContext(ctx),
 		RequestID:    requestIDFromContext(ctx),
+		Reasoning:    eventReasoningFromContext(ctx),
 	})
 }
 
@@ -2591,6 +2630,8 @@ func (h *Handler) handleOpenAIChat(w http.ResponseWriter, r *http.Request) {
 	body, req.behavior = run.applyBehavior(tokenopt.ProtocolOpenAI, req.Model, body)
 	clientModel := req.Model
 	noteAPIKeyMeta(r.Context(), "openai", clientModel, "", req.Stream)
+	// What a relayed body asks for; the Kiro path replaces it below.
+	r = withEventReasoning(r, openAIEventReasoning(req.ReasoningEffort))
 
 	// Forward to an external upstream when the (raw, un-normalized) client model
 	// matches an enabled route. Passthrough bypasses the Kiro pool entirely.
@@ -2610,6 +2651,8 @@ func (h *Handler) handleOpenAIChat(w http.ResponseWriter, r *http.Request) {
 	actualModel, thinking, nameEffort := ParseModelThinkingAndEffort(req.Model, thinkingCfg.Suffix)
 	req.Model = actualModel
 	applyOpenAIModelNameEffort(&req, nameEffort)
+	// The level OpenAIToKiro turns into the prompt hint (see the Claude path).
+	r = withEventReasoning(r, kiroEventReasoning(resolveEffortForPayload(thinking, openAIRequestEffort(&req))))
 	noteAPIKeyMeta(r.Context(), "openai", clientModel, req.Model, req.Stream)
 	estimatedInputTokens := estimateOpenAIRequestInputTokens(&req) + behaviorTokens(req.behavior)
 
@@ -3531,6 +3574,14 @@ func (h *Handler) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 		h.apiGetForwardStats(w, r)
 	case path == "/top-ips" && r.Method == "GET":
 		h.apiGetTopIPs(w, r)
+	case path == "/top-keys" && r.Method == "GET":
+		h.apiGetTopKeys(w, r)
+	case path == "/top-models" && r.Method == "GET":
+		h.apiGetTopModels(w, r)
+	case path == "/geoip/status" && r.Method == "GET":
+		h.apiGetGeoStatus(w, r)
+	case path == "/geoip/update" && r.Method == "POST":
+		h.apiStartGeoUpdate(w, r)
 	case path == "/provider-stats" && r.Method == "GET":
 		h.apiGetProviderDetail(w, r)
 	case path == "/forward-history" && r.Method == "GET":
@@ -5695,6 +5746,13 @@ func (h *Handler) apiUpdateUpstreams(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 			return
 		}
+		// Same rule for the capability catalog: an unknown name would be stored
+		// and then silently ignored at request time.
+		if err := p.ValidateCapabilityCatalog(); err != nil {
+			w.WriteHeader(400)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
 	}
 
 	if err := config.UpdateUpstreamConfig(req.Providers, req.Routes); err != nil {
@@ -6272,8 +6330,8 @@ func windowQuery(r *http.Request) (fromMs, toMs int64, ok bool, err error) {
 // An `hours` query restricts the per-provider figures to that window, which is
 // what the Stats tab's range selector sends; a `from`/`to` pair carries the
 // custom range instead. overall stays all-time: it feeds the Forwarding tab's
-// KPI cards, which are not range-scoped. percentiles come from the in-memory
-// event ring (successful requests since the last restart), and retention says
+// KPI cards, which are not range-scoped. windowPercentiles come from the
+// in-memory event ring over the same minutes as timeseries, and retention says
 // how far back that ring and the per-minute series actually reach.
 func (h *Handler) apiGetForwardStats(w http.ResponseWriter, r *http.Request) {
 	minutes := 60
@@ -6304,21 +6362,49 @@ func (h *Handler) apiGetForwardStats(w http.ResponseWriter, r *http.Request) {
 		windowFrom, windowTo = fromMs, toMs
 	}
 
+	// The percentiles start where the series' first bucket starts, so request
+	// counts and latency describe one period; TimeSeries also owns the clamping
+	// of out-of-range minutes.
+	series := metrics.TimeSeries(minutes)
+	var pctSince int64
+	if len(series) > 0 {
+		pctSince = series[0].Minute * 60_000
+	}
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"overall":     metrics.Overall(),
-		"providers":   providers,
-		"routes":      metrics.RouteStats(),
-		"timeseries":  metrics.TimeSeries(minutes),
-		"percentiles": metrics.LatencyPercentiles(),
-		"retention":   metrics.Retention(),
-		"windowHours": windowHours,
-		"windowFrom":  windowFrom,
-		"windowTo":    windowTo,
+		"overall":           metrics.Overall(),
+		"providers":         providers,
+		"routes":            metrics.RouteStats(),
+		"timeseries":        series,
+		"windowPercentiles": metrics.LatencyPercentilesSince(pctSince),
+		"retention":         metrics.Retention(),
+		"windowHours":       windowHours,
+		"windowFrom":        windowFrom,
+		"windowTo":          windowTo,
 	})
+}
+
+// topIPGeo resolves caller addresses against the databases in <data>/geoip.
+// Built on first use, once the config dir is known; a variable so tests can
+// point it at a fixture directory.
+var topIPGeo = sync.OnceValue(func() *geoip.Resolver {
+	return geoip.New(filepath.Join(config.GetConfigDir(), "geoip"))
+})
+
+// topIPRow is one caller row plus what its address resolves to: owner network,
+// rough location, hosting flag. Geo is omitted when nothing is known.
+type topIPRow struct {
+	metrics.IPStat
+	Geo *geoip.Info `json:"geo,omitempty"`
 }
 
 // apiGetTopIPs returns the source IPs that have generated the most requests.
 // The optional ?limit= caps the list (default 50); limit<=0 returns all.
+//
+// With geo databases present, each row carries `geo` and the response names
+// the data source under a top-level `geo` (the attribution its licence
+// requires). Without them both are absent, so the client hides the column
+// instead of showing every caller as unknown. `geoUpdate` is always present:
+// it tells the page this server can download the data, and how that went.
 func (h *Handler) apiGetTopIPs(w http.ResponseWriter, r *http.Request) {
 	limit := 50
 	if v := strings.TrimSpace(r.URL.Query().Get("limit")); v != "" {
@@ -6347,9 +6433,49 @@ func (h *Handler) apiGetTopIPs(w http.ResponseWriter, r *http.Request) {
 	} else {
 		ips = metrics.TopIPsWindow(hours, limit)
 	}
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"ips":        ips,
+	// Lookups run here, per admin request, never on the proxy path: a few
+	// microseconds per row against memory-mapped files.
+	resolver := topIPGeo()
+	src := resolver.Refresh()
+	rows := make([]topIPRow, len(ips))
+	for i, ip := range ips {
+		rows[i].IPStat = ip
+		if src != nil {
+			rows[i].Geo = resolver.Lookup(ip.IP)
+		}
+	}
+	resp := map[string]interface{}{
+		"ips":        rows,
 		"trustProxy": config.GetTrustProxy(),
+		"geoUpdate":  resolver.UpdateStatus(),
+	}
+	if src != nil {
+		resp["geo"] = src
+	}
+	json.NewEncoder(w).Encode(resp)
+}
+
+// apiGetGeoStatus is what the Top IPs page polls while a download runs: the
+// updater state and, once installed, the data source.
+func (h *Handler) apiGetGeoStatus(w http.ResponseWriter, r *http.Request) {
+	resolver := topIPGeo()
+	resp := map[string]interface{}{"status": resolver.UpdateStatus()}
+	if src := resolver.Refresh(); src != nil {
+		resp["geo"] = src
+	}
+	json.NewEncoder(w).Encode(resp)
+}
+
+// apiStartGeoUpdate starts downloading the IP geo databases (DB-IP Lite and
+// the hosting-ASN lists) from fixed public URLs. It returns at once; started
+// is false when a download is already running.
+func (h *Handler) apiStartGeoUpdate(w http.ResponseWriter, r *http.Request) {
+	resolver := topIPGeo()
+	started := resolver.StartUpdate()
+	w.WriteHeader(http.StatusAccepted)
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"started": started,
+		"status":  resolver.UpdateStatus(),
 	})
 }
 
@@ -6722,8 +6848,11 @@ func eventFilterFromQuery(q url.Values, offset, limit int) metrics.EventFilter {
 		Status:      strings.TrimSpace(q.Get("status")),
 		StatusCode:  code,
 		Model:       strings.TrimSpace(q.Get("model")),
-		SinceMs:     atoi64(q.Get("since")),
-		UntilMs:     atoi64(q.Get("until")),
+		// modelExact=1 matches the whole model name (a pick from the model list)
+		// instead of a substring (text the user typed).
+		ModelExact: q.Get("modelExact") == "1",
+		SinceMs:    atoi64(q.Get("since")),
+		UntilMs:    atoi64(q.Get("until")),
 		// minCacheWrite narrows the log to requests that wrote at least this many
 		// tokens to the upstream cache; the cache analytics drill-down uses it.
 		MinCacheWrite: atoi64(q.Get("minCacheWrite")),
@@ -6762,6 +6891,9 @@ func (h *Handler) apiGetForwardEvents(w http.ResponseWriter, r *http.Request) {
 		"total":  total,
 		"offset": offset,
 		"limit":  limit,
+		// models is the whole log's model list (not narrowed by this query's
+		// filters), so the model filter can offer every name it can find.
+		"models": metrics.EventModels(),
 	})
 }
 

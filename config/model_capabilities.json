@@ -1,0 +1,31 @@
+{
+  "source": [
+    "https://platform.claude.com/docs/en/build-with-claude/thinking",
+    "https://platform.claude.com/docs/en/models/opus-5-5/whats-new-opus-5-5"
+  ],
+  "reviewed": "2026-11-05",
+  "catalogs": {
+    "anthropic": {
+      "serverToolTypePrefixes": ["web_search_", "web_fetch_"],
+      "models": {
+        "claude-opus-5-5":       { "forcedToolChoice": false, "rejectedThinkingTypes": ["enabled", "between_tools", "disabled"] },
+        "claude-sonnet-5-5":     { "forcedToolChoice": false, "rejectedThinkingTypes": ["enabled", "disabled"] },
+        "claude-fable-5-1":      { "forcedToolChoice": false, "rejectedThinkingTypes": ["enabled", "between_tools", "disabled"] },
+        "claude-mythos-5-1":     { "forcedToolChoice": false, "rejectedThinkingTypes": ["enabled", "between_tools", "disabled"] },
+        "claude-haiku-5-5":      { "rejectedThinkingTypes": ["enabled", "between_tools"] },
+        "claude-fable-5":        { "rejectedThinkingTypes": ["enabled", "between_tools", "disabled"] },
+        "claude-mythos-5":       { "rejectedThinkingTypes": ["enabled", "between_tools", "disabled"] },
+        "claude-opus-5":         { "rejectedThinkingTypes": ["enabled", "between_tools"] },
+        "claude-sonnet-5":       { "rejectedThinkingTypes": ["enabled", "between_tools"] },
+        "claude-opus-4-8":       { "rejectedThinkingTypes": ["enabled", "between_tools"] },
+        "claude-opus-4-7":       { "rejectedThinkingTypes": ["enabled", "between_tools"] },
+        "claude-mythos-preview": { "rejectedThinkingTypes": ["between_tools", "disabled"] },
+        "claude-opus-4-6":       { "rejectedThinkingTypes": ["between_tools"] },
+        "claude-sonnet-4-6":     { "rejectedThinkingTypes": ["between_tools"] },
+        "claude-opus-4-5":       { "rejectedThinkingTypes": ["adaptive", "between_tools"] },
+        "claude-sonnet-4-5":     { "rejectedThinkingTypes": ["adaptive", "between_tools"] },
+        "claude-haiku-4-5":      { "rejectedThinkingTypes": ["adaptive", "between_tools"] }
+      }
+    }
+  }
+}

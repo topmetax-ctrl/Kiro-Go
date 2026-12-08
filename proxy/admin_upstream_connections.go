@@ -89,6 +89,9 @@ func publicProvider(p config.UpstreamProvider) map[string]interface{} {
 		// provider must not silently drop another provider's session mapping.
 		"sessionHeader":        p.SessionHeader,
 		"sessionMissingPolicy": p.SessionMissingPolicy,
+		// Same round-trip rule: saving any provider must keep every other
+		// provider's capability catalog.
+		"capabilityCatalog": p.CapabilityCatalog,
 	}
 	return out
 }

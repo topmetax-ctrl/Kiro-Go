@@ -49,6 +49,16 @@ func main() {
 	// Initialize log level: LOG_LEVEL env var takes priority over config, defaulting to "info".
 	logger.Init(config.GetLogLevel())
 
+	// Model capability catalogs: the embedded documentation-derived data, plus an
+	// optional operator overlay next to config.json for models added after this
+	// build. A bad overlay is reported and ignored rather than failing startup.
+	capOverlay := filepath.Join(filepath.Dir(configPath), "model_capabilities.json")
+	if used, err := config.LoadModelCapabilities(capOverlay); err != nil {
+		logger.Warnf("[Config] %v", err)
+	} else if used {
+		logger.Infof("[Config] model capability overlay loaded from %s", capOverlay)
+	}
+
 	// 环境变量覆盖密码
 	if envPassword := os.Getenv("ADMIN_PASSWORD"); envPassword != "" {
 		config.SetPassword(envPassword)
@@ -90,6 +100,12 @@ func main() {
 	// WriteTimeout intentionally 0: SSE streams can run for minutes while the
 	// upstream model produces tokens. ReadHeaderTimeout + ReadTimeout still
 	// guard against slowloris-style header/body stalls.
+	//
+	// ReadTimeout stays short for every request so an unauthenticated client
+	// cannot hold a connection by trickling a body. Inference endpoints extend
+	// the body deadline only after API-key auth succeeds
+	// (proxy.extendBodyReadDeadline), because large agent payloads uploaded
+	// through the Cloudflare tunnel can take minutes.
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           handler,

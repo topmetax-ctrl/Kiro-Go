@@ -299,10 +299,11 @@ drawn as "no data", not as zero requests.
 |---|---|
 | `GET /admin/api/forward-cache-series?hours=N` or `from=&to=` (ms) | Buckets of `read`, `write`, `write5m`, `write1h`, `writeUntiered`, `uncached`, `readInput`, `bigWrites`, `maxWrite`; `totals`; `topWrites` (10, with provider, model, request id and tier split; `read` is omitted when the upstream reported no read figure); `eligible` and `excluded` (`pool`, `estimated`, `notReported`); `coverageFrom`; `retention`. Optional `provider=a,b` and `bigWrite=tokens`. Bucket width follows the window (1 min up to 1 h, 5 min up to 6 h, 15 min up to 24 h, then 1 h; windows, and `hours`, are capped at 30 days). |
 | `GET /admin/api/forward-events?cacheEligible=1` and `minCacheWrite=N` | The population a cache chart counts: usage the upstream reported (not estimated, not the Kiro pool) with a cache figure and an input total. `minCacheWrite` additionally requires a cache write of at least `N` tokens (and implies `cacheEligible`). `provider` accepts a comma separated list; combine with `since`/`until`. |
-| `GET /admin/api/forward-stats` | Gains `retention`: `eventRingCapacity`, `eventRingSize`, `eventRingOldestMs`, `memorySinceMs`, `minuteSinceMs`, `eventLogSinceMs`. |
+| `GET /admin/api/forward-stats` | Gains `retention`: `eventRingCapacity`, `eventRingSize`, `eventRingOldestMs`, `memorySinceMs`, `minuteSinceMs`, `eventLogSinceMs`. Also `windowPercentiles` (`p50`, `p95`, `p99`, `count` of successful requests) over the same trailing window as `timeseries` (`minutes`, default 60); it replaced the ring-wide `percentiles`. |
+| `GET /admin/api/forward-events?model=X&modelExact=1` | `model` alone matches part of the client or target model name; with `modelExact=1` it must equal one of them (case-insensitive), so `glm-5` no longer also returns `glm-5.1`. Every response carries `models`: the client models in the event log (most frequent first, at most 200) with their event counts and the target each is usually rewritten to, regardless of the query's own filters. |
 | `GET /admin/api/forward-history` | Gains `minuteSinceMs`. |
 
-All of these are additive; existing fields are unchanged.
+All of these are additive, except that `windowPercentiles` replaced `percentiles` on `/forward-stats` (the admin UI was its only reader).
 
 ## What it cannot see
 

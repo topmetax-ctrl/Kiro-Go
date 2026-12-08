@@ -93,6 +93,35 @@ type EventUsage struct {
 	Protocol string `json:"protocol,omitempty"`
 }
 
+// EventReasoning records the reasoning depth a request ran with, in a fixed
+// low-cardinality vocabulary. It never carries request content.
+//
+// What it describes depends on the backend, because the two backends receive
+// reasoning settings differently:
+//
+//   - Forwarded requests: the settings in the body this gateway relayed.
+//     Effort comes from output_config.effort (Messages), reasoning_effort (Chat
+//     Completions) or reasoning.effort (Responses); Thinking and Budget come
+//     from thinking.type and thinking.budget_tokens (Messages only). When a
+//     compat rule rewrote thinking for the target model, this is the rewritten
+//     value and Event.Compat names the rule.
+//   - Kiro pool: the level the gateway resolved from the request, the model
+//     name and the admin default. Kiro's API has no effort parameter, so this
+//     level only reaches it as a <max_thinking_length> hint in the system
+//     prompt, which the model is not bound by. Thinking and Budget stay empty.
+type EventReasoning struct {
+	// Effort is one of low, medium, high, xhigh, max; auto (thinking without a
+	// named level); none or minimal (OpenAI-format levels, forwarded only); or
+	// other (a value the gateway does not recognize). Aliases the gateway
+	// accepts, such as x-high, are recorded under their canonical name.
+	Effort string `json:"effort,omitempty"`
+	// Thinking is the thinking mode: enabled, adaptive, disabled,
+	// between_tools, or other.
+	Thinking string `json:"thinking,omitempty"`
+	// Budget is thinking.budget_tokens when the body set one.
+	Budget int `json:"budget,omitempty"`
+}
+
 // Event is a single request outcome. It is retained in the ring buffer and
 // broadcast to live subscribers. TimeMs is Unix milliseconds.
 //
@@ -112,8 +141,11 @@ type Event struct {
 	AccountLabel   string `json:"accountLabel,omitempty"`
 	Endpoint       string `json:"endpoint,omitempty"` // claude/openai/responses/websearch
 	ClientIP       string `json:"clientIp,omitempty"` // caller's source IP; empty when not resolved
-	RequestID      string `json:"requestId,omitempty"`
-	ApiKeyID       string `json:"apiKeyId,omitempty"`
+	// UserAgent is the caller's User-Agent header, normalized and length-capped
+	// by Record (NormalizeUserAgent). Empty when the caller sent none.
+	UserAgent string `json:"userAgent,omitempty"`
+	RequestID string `json:"requestId,omitempty"`
+	ApiKeyID  string `json:"apiKeyId,omitempty"`
 	// ApiKeyName is the human label of the authenticating key, snapshotted at
 	// request time so the event survives a later rename or deletion of the key.
 	// Denormalized alongside ApiKeyID exactly as ProviderName sits beside
@@ -157,6 +189,15 @@ type Event struct {
 	// and "model rounds" equals "requests" for ordinary traffic. Set it only to
 	// the real count (>1) from a loop that genuinely ran several rounds.
 	ModelRounds int `json:"modelRounds,omitempty"`
+	// Compat names the adjustments the gateway made so the request fits the
+	// target model (e.g. "tool_choice_server_tool_to_auto", "thinking_removed").
+	// Empty for a request relayed as the client sent it. A fixed, low-cardinality
+	// set of rule names; never request content.
+	Compat []string `json:"compat,omitempty"`
+	// Reasoning is the effort level and thinking mode this attempt ran with.
+	// Nil when the request named neither, and on events recorded before the
+	// field existed. See EventReasoning for what it means per backend.
+	Reasoning *EventReasoning `json:"reasoning,omitempty"`
 
 	// SessionSource, SessionScope and SessionMapped explain the session identity
 	// this attempt presented upstream, and exist because a production
@@ -659,6 +700,8 @@ type store struct {
 	byProvider  map[string]*providerAgg
 	byRoute     map[string]*routeAgg
 	byIP        map[string]*ipAgg
+	byKey       *topTable
+	byModel     *topTable
 	buckets     map[int64]*Bucket
 	subscribers map[chan Event]struct{}
 	// sinceMs is when the in-memory views (event ring, per-minute buckets)
@@ -675,6 +718,8 @@ func newStore() *store {
 		byProvider:  make(map[string]*providerAgg),
 		byRoute:     make(map[string]*routeAgg),
 		byIP:        make(map[string]*ipAgg),
+		byKey:       newKeyTable(),
+		byModel:     newModelTable(),
 		buckets:     make(map[int64]*Bucket),
 		subscribers: make(map[chan Event]struct{}),
 		sinceMs:     time.Now().UnixMilli(),
@@ -729,6 +774,9 @@ func Record(ev Event) {
 	if ev.TimeMs == 0 {
 		ev.TimeMs = time.Now().UnixMilli()
 	}
+	// Bounded here rather than at each call site: the header is caller-controlled
+	// and this is the one door into the ring, the IP table and the state file.
+	ev.UserAgent = NormalizeUserAgent(ev.UserAgent)
 
 	s.mu.Lock()
 
@@ -843,6 +891,7 @@ func Record(ev Event) {
 		}
 		if ic != nil {
 			ic.add(ev)
+			ic.noteAgent(ev.UserAgent, ev.TimeMs)
 			// Same minute/hour series the provider path keeps above, so the
 			// callers tab can rank IPs inside a selected window.
 			ib := ic.minutes[minute]
@@ -862,6 +911,10 @@ func Record(ev Event) {
 			pruneBuckets(ic.hours, hour-hourWindowHours)
 		}
 	}
+
+	// The Top page's key and model leaderboards (top_table.go).
+	s.recordKeyLocked(ev, minute, hour)
+	s.recordModelLocked(ev, minute, hour)
 
 	b := s.buckets[minute]
 	if b == nil {
@@ -1484,7 +1537,7 @@ func ProviderDetailFor(id string, minutes int) (ProviderDetail, bool) {
 	sort.Slice(d.Accounts, func(i, j int) bool { return d.Accounts[i].Requests > d.Accounts[j].Requests })
 	sort.Slice(d.Statuses, func(i, j int) bool { return d.Statuses[i].Count > d.Statuses[j].Count })
 
-	d.Percentiles = percentilesFor(id)
+	d.Percentiles = percentilesFor(id, 0)
 	return d, true
 }
 
@@ -1604,7 +1657,7 @@ func ProviderDetailWindow(id string, hours, minutes int) (ProviderDetail, bool) 
 	sort.Slice(d.Accounts, func(i, j int) bool { return d.Accounts[i].Requests > d.Accounts[j].Requests })
 	sort.Slice(d.Statuses, func(i, j int) bool { return d.Statuses[i].Count > d.Statuses[j].Count })
 
-	d.Percentiles = percentilesFor(id)
+	d.Percentiles = percentilesFor(id, 0)
 	return d, true
 }
 
@@ -1733,7 +1786,7 @@ func ProviderDetailRange(id string, fromMs, toMs int64) (ProviderDetail, bool) {
 	sort.Slice(d.Accounts, func(i, j int) bool { return d.Accounts[i].Requests > d.Accounts[j].Requests })
 	sort.Slice(d.Statuses, func(i, j int) bool { return d.Statuses[i].Count > d.Statuses[j].Count })
 
-	d.Percentiles = percentilesFor(id)
+	d.Percentiles = percentilesFor(id, 0)
 	return d, true
 }
 
@@ -1948,7 +2001,9 @@ func RouteStats() []RouteStat {
 
 // EventFilter selects and paginates events for the log view. Status is
 // "success", "error", "canceled", or "" (any). Model is a case-insensitive
-// substring matched against both client and target model names. SinceMs/UntilMs
+// substring matched against both client and target model names, or the whole
+// name when ModelExact is set (picking "glm-5" from a list must not also return
+// "glm-5.1"). SinceMs/UntilMs
 // bound the time range (0 = unbounded). StatusCode filters on the exact HTTP
 // status when non-zero.
 type EventFilter struct {
@@ -1959,6 +2014,7 @@ type EventFilter struct {
 	Status      string
 	StatusCode  int
 	Model       string
+	ModelExact  bool
 	SinceMs     int64
 	UntilMs     int64
 	// CacheEligible keeps only the requests the cache analytics counts: usage the
@@ -2022,12 +2078,89 @@ func (f EventFilter) matches(e Event, model string) bool {
 			return false
 		}
 	}
-	if model != "" &&
-		!strings.Contains(strings.ToLower(e.ClientModel), model) &&
-		!strings.Contains(strings.ToLower(e.TargetModel), model) {
-		return false
+	if model != "" {
+		client, target := strings.ToLower(e.ClientModel), strings.ToLower(e.TargetModel)
+		if f.ModelExact {
+			if client != model && target != model {
+				return false
+			}
+		} else if !strings.Contains(client, model) && !strings.Contains(target, model) {
+			return false
+		}
 	}
 	return true
+}
+
+// ModelCount is one client model in the event log: how many events it has
+// there, and the target model it was usually rewritten to (empty when most of
+// its requests went upstream under their own name).
+type ModelCount struct {
+	Model  string `json:"model"`
+	Target string `json:"target,omitempty"`
+	Count  int    `json:"count"`
+}
+
+// eventModelsLimit caps the model list: clients choose model names, so a stream
+// of junk names must not turn the filter into thousands of options. Names past
+// the cap stay reachable through the filter's free-text match.
+const eventModelsLimit = 200
+
+// EventModels lists the client models in the event log, most frequent first,
+// so the log's model filter offers exactly the names it can find. Like the log
+// itself it covers only the in-memory ring.
+func EventModels() []ModelCount {
+	type tally struct {
+		count   int
+		targets map[string]int
+	}
+	byModel := map[string]*tally{}
+	s.mu.Lock()
+	n := s.next
+	if s.full {
+		n = EventRingCapacity
+	}
+	for i := 0; i < n; i++ {
+		e := &s.ring[i]
+		if e.ClientModel == "" {
+			continue
+		}
+		t := byModel[e.ClientModel]
+		if t == nil {
+			t = &tally{targets: map[string]int{}}
+			byModel[e.ClientModel] = t
+		}
+		t.count++
+		if e.TargetModel != "" && e.TargetModel != e.ClientModel {
+			t.targets[e.TargetModel]++
+		}
+	}
+	s.mu.Unlock()
+
+	out := make([]ModelCount, 0, len(byModel))
+	for model, t := range byModel {
+		mc := ModelCount{Model: model, Count: t.count}
+		best := 0
+		for target, c := range t.targets {
+			if c > best || (c == best && target < mc.Target) {
+				mc.Target, best = target, c
+			}
+		}
+		// A rewrite seen on a minority of requests is not "the" target.
+		if best*2 <= t.count {
+			mc.Target = ""
+		}
+		out = append(out, mc)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].Model < out[j].Model
+	})
+	if len(out) > eventModelsLimit {
+		out = out[:eventModelsLimit]
+	}
+	return out
 }
 
 // Events returns events newest-first after applying the filter, plus the total
@@ -2110,8 +2243,8 @@ func TimeSeries(minutes int) []Bucket {
 	return seriesLocked(s.buckets, nowMinute, minutes, 1)
 }
 
-// Percentiles reports latency percentiles computed from the successful events
-// currently in the ring buffer.
+// Percentiles reports latency percentiles computed from successful events in
+// the ring buffer.
 type Percentiles struct {
 	P50   int64 `json:"p50"`
 	P95   int64 `json:"p95"`
@@ -2119,13 +2252,16 @@ type Percentiles struct {
 	Count int   `json:"count"`
 }
 
-// LatencyPercentiles computes p50/p95/p99 over successful events in the ring.
-func LatencyPercentiles() Percentiles { return percentilesFor("") }
+// LatencyPercentilesSince computes p50/p95/p99 over successful events in the
+// ring that finished at or after sinceMs, so a "last 60 minutes" view can show
+// percentiles for the same window as its request counts.
+func LatencyPercentilesSince(sinceMs int64) Percentiles { return percentilesFor("", sinceMs) }
 
 // percentilesFor computes latency percentiles over successful events in the
-// ring, optionally restricted to one provider. Because the ring is bounded and
-// in-memory, these are recent-window figures that reset on restart.
-func percentilesFor(providerID string) Percentiles {
+// ring, optionally restricted to one provider and to events at or after sinceMs
+// (0 = the whole ring). Because the ring is bounded and in-memory, these are
+// recent-window figures that reset on restart.
+func percentilesFor(providerID string, sinceMs int64) Percentiles {
 	s.mu.Lock()
 	all := s.snapshotEventsLocked()
 	s.mu.Unlock()
@@ -2136,6 +2272,9 @@ func percentilesFor(providerID string) Percentiles {
 			continue
 		}
 		if providerID != "" && e.ProviderID != providerID {
+			continue
+		}
+		if sinceMs != 0 && e.TimeMs < sinceMs {
 			continue
 		}
 		lat = append(lat, e.LatencyMs)
@@ -2251,6 +2390,8 @@ func Reset() {
 	s.byProvider = make(map[string]*providerAgg)
 	s.byRoute = make(map[string]*routeAgg)
 	s.byIP = make(map[string]*ipAgg)
+	s.byKey = newKeyTable()
+	s.byModel = newModelTable()
 	s.buckets = make(map[int64]*Bucket)
 	s.sinceMs = time.Now().UnixMilli()
 

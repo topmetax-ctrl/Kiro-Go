@@ -14,6 +14,25 @@ type ResponsesRequest struct {
 	Temperature        *float64          `json:"temperature,omitempty"`
 	MaxOutputTokens    *int              `json:"max_output_tokens,omitempty"`
 	Metadata           map[string]string `json:"metadata,omitempty"`
+	// Reasoning is read only to record the effort a relayed request carries on
+	// its metrics event; the Kiro path does not use it. It stays raw so a
+	// malformed value cannot fail a request that parsed before it was read.
+	Reasoning json.RawMessage `json:"reasoning,omitempty"`
+}
+
+// reasoningEffort returns reasoning.effort, or "" when the request has none or
+// it is not an object with a string effort.
+func (r *ResponsesRequest) reasoningEffort() string {
+	if r == nil || len(r.Reasoning) == 0 {
+		return ""
+	}
+	var reasoning struct {
+		Effort string `json:"effort"`
+	}
+	if json.Unmarshal(r.Reasoning, &reasoning) != nil {
+		return ""
+	}
+	return reasoning.Effort
 }
 
 type ResponsesObject struct {

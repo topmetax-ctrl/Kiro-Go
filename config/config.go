@@ -289,6 +289,21 @@ type UpstreamProvider struct {
 	// write path refuses the combination (ValidateSessionPolicy).
 	SessionMissingPolicy string `json:"sessionMissingPolicy,omitempty"`
 
+	// CapabilityCatalog names the model capability catalog (see
+	// model_capabilities.go) whose entries describe the models this provider
+	// actually serves, e.g. "anthropic" for a backend that relays real Anthropic
+	// model ids. When set, a Claude Messages request is adjusted only where the
+	// catalog documents that the target model rejects a field; models the catalog
+	// does not list, and every other endpoint, are relayed unchanged.
+	//
+	// Empty (the default) means no catalog: requests are relayed exactly as the
+	// client sent them, as before. It is an explicit opt-in because a provider can
+	// expose an Anthropic-looking model name that is served by something else.
+	// Runtime code must call p.CapabilityCatalogResolved(), never read the raw
+	// string; the admin write path refuses unknown names
+	// (ValidateCapabilityCatalog).
+	CapabilityCatalog string `json:"capabilityCatalog,omitempty"`
+
 	// Operator-supplied prices in USD per 1M tokens, used only to estimate the
 	// cost shown in the stats dashboard. Zero means "unpriced": no cost is
 	// attributed, and the UI shows "—" rather than a misleading $0.00. Nothing

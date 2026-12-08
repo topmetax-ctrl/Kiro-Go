@@ -24,6 +24,11 @@ type apiKeyNameContextKey struct{}
 // threading the IP through every function signature.
 type clientIPContextKey struct{}
 
+// userAgentContextKey carries the caller's raw User-Agent header to event
+// recording, next to the source IP, so the callers tab can say which client an
+// IP is. metrics.Record normalizes and bounds it.
+type userAgentContextKey struct{}
+
 type requestIDContextKey struct{}
 
 // apiKeyAllowedModelsContextKey carries the matched key's model list. Absent or
@@ -259,6 +264,26 @@ func withClientIPContext(r *http.Request, ip string) *http.Request {
 		return r
 	}
 	return r.WithContext(context.WithValue(r.Context(), clientIPContextKey{}, ip))
+}
+
+// withCallerContext stores who is calling: the resolved source IP and the
+// User-Agent header. Both are read back only when an event is recorded.
+func withCallerContext(r *http.Request) *http.Request {
+	r = withClientIPContext(r, clientIP(r))
+	if ua := r.UserAgent(); ua != "" {
+		r = r.WithContext(context.WithValue(r.Context(), userAgentContextKey{}, ua))
+	}
+	return r
+}
+
+func userAgentFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(userAgentContextKey{}).(string); ok {
+		return v
+	}
+	return ""
 }
 
 func clientIPFromContext(ctx context.Context) string {

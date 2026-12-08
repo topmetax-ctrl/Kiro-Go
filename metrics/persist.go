@@ -32,6 +32,8 @@ type persistedState struct {
 	ByProvider        map[string]persistedProvider `json:"byProvider"`
 	ByRoute           map[string]persistedRoute    `json:"byRoute"`
 	ByIP              map[string]persistedIP       `json:"byIp,omitempty"`
+	ByKey             map[string]persistedKey      `json:"byKey,omitempty"`
+	ByModel           map[string]persistedModel    `json:"byModel,omitempty"`
 	ToolStats         map[string]persistedToolAgg  `json:"toolStats,omitempty"`
 }
 
@@ -42,6 +44,15 @@ type persistedState struct {
 type persistedIP struct {
 	persistedCounter
 	Hours []persistedBucket `json:"hours,omitempty"`
+	// Agents is the IP's User-Agent table. Additive like Hours: an older file
+	// loads with no agents and the table fills from the next request.
+	Agents []persistedAgent `json:"agents,omitempty"`
+}
+
+type persistedAgent struct {
+	UserAgent string `json:"ua"`
+	Requests  int64  `json:"requests"`
+	LastUsed  int64  `json:"lastUsed"`
 }
 
 type persistedCounter struct {
@@ -242,6 +253,14 @@ func resetStaleCacheRatioSums(st *persistedState) {
 		zeroCounter(&c.persistedCounter)
 		st.ByIP[ip] = c
 	}
+	for id, c := range st.ByKey {
+		zeroCounter(&c.persistedCounter)
+		st.ByKey[id] = c
+	}
+	for id, c := range st.ByModel {
+		zeroCounter(&c.persistedCounter)
+		st.ByModel[id] = c
+	}
 }
 
 // statusKey/parseStatusKey convert the int status map to string keys, because
@@ -288,25 +307,17 @@ func Save(path string) error {
 		ByIP:              make(map[string]persistedIP, len(s.byIP)),
 	}
 	for ip, c := range s.byIP {
-		pi := persistedIP{persistedCounter: toPersistedCounter(c.counter)}
-		for h, b := range c.hours {
-			if h < cutoffHour {
-				continue
-			}
-			pi.Hours = append(pi.Hours, persistedBucket{
-				Hour:         h,
-				Requests:     b.Requests,
-				Success:      b.Success,
-				Failed:       b.Failed,
-				InputTokens:  b.InputTokens,
-				OutputTokens: b.OutputTokens,
-				CostUSD:      b.CostUSD,
-				ModelRounds:  b.ModelRounds,
-				SumLatencyMs: b.SumLatencyMs,
-			})
+		pi := persistedIP{
+			persistedCounter: toPersistedCounter(c.counter),
+			Hours:            toPersistedCallerHours(c.hours, cutoffHour),
+		}
+		for ua, a := range c.agents {
+			pi.Agents = append(pi.Agents, persistedAgent{UserAgent: ua, Requests: a.requests, LastUsed: a.lastUsed})
 		}
 		st.ByIP[ip] = pi
 	}
+	st.ByKey = toPersistedKeys(s.byKey.save(cutoffHour))
+	st.ByModel = toPersistedModels(s.byModel.save(cutoffHour))
 	// Tool stats (bounded, additive)
 	ts.mu.Lock()
 	if len(ts.overall) > 0 {
@@ -525,24 +536,30 @@ func Load(path string) error {
 		}
 		agg := newIPAgg()
 		agg.counter = fromPersistedCounter(c.persistedCounter)
-		for _, bh := range c.Hours {
-			if bh.Hour < cutoffHour {
+		fromPersistedCallerHours(agg.hours, c.Hours, cutoffHour)
+		// Re-normalized and re-capped on load: the file is not trusted to have
+		// been written by a build with the same bounds.
+		for _, pa := range c.Agents {
+			ua := NormalizeUserAgent(pa.UserAgent)
+			if prev := agg.agents[ua]; prev != nil {
+				prev.requests += pa.Requests
+				if pa.LastUsed > prev.lastUsed {
+					prev.lastUsed = pa.LastUsed
+				}
 				continue
 			}
-			agg.hours[bh.Hour] = &Bucket{
-				Minute:       bh.Hour,
-				Requests:     bh.Requests,
-				Success:      bh.Success,
-				Failed:       bh.Failed,
-				InputTokens:  bh.InputTokens,
-				OutputTokens: bh.OutputTokens,
-				CostUSD:      bh.CostUSD,
-				ModelRounds:  bh.ModelRounds,
-				SumLatencyMs: bh.SumLatencyMs,
+			if agg.agents == nil {
+				agg.agents = make(map[string]*agentSeen)
 			}
+			if len(agg.agents) >= maxAgentsPerIP {
+				break
+			}
+			agg.agents[ua] = &agentSeen{requests: pa.Requests, lastUsed: pa.LastUsed}
 		}
 		s.byIP[ip] = agg
 	}
+	s.byKey.load(fromPersistedKeys(st.ByKey), cutoffHour)
+	s.byModel.load(fromPersistedModels(st.ByModel), cutoffHour)
 	// Restore tool stats (additive: old files lack toolStats, loads as zero)
 	ts.mu.Lock()
 	ts.overall = make(map[ToolKind]*toolAgg, len(st.ToolStats))
@@ -574,4 +591,49 @@ func Load(path string) error {
 	}
 	ts.mu.Unlock()
 	return nil
+}
+
+// toPersistedCallerHours saves the hourly rollups of a caller table (a source
+// IP or an API key) newer than cutoffHour. Callers keep the volume, outcome,
+// token, cost and latency sums; cache sums are provider-level only.
+func toPersistedCallerHours(hours map[int64]*Bucket, cutoffHour int64) []persistedBucket {
+	var out []persistedBucket
+	for h, b := range hours {
+		if h < cutoffHour {
+			continue
+		}
+		out = append(out, persistedBucket{
+			Hour:         h,
+			Requests:     b.Requests,
+			Success:      b.Success,
+			Failed:       b.Failed,
+			InputTokens:  b.InputTokens,
+			OutputTokens: b.OutputTokens,
+			CostUSD:      b.CostUSD,
+			ModelRounds:  b.ModelRounds,
+			SumLatencyMs: b.SumLatencyMs,
+		})
+	}
+	return out
+}
+
+// fromPersistedCallerHours restores what toPersistedCallerHours saved into
+// dst, dropping hours older than cutoffHour.
+func fromPersistedCallerHours(dst map[int64]*Bucket, saved []persistedBucket, cutoffHour int64) {
+	for _, bh := range saved {
+		if bh.Hour < cutoffHour {
+			continue
+		}
+		dst[bh.Hour] = &Bucket{
+			Minute:       bh.Hour,
+			Requests:     bh.Requests,
+			Success:      bh.Success,
+			Failed:       bh.Failed,
+			InputTokens:  bh.InputTokens,
+			OutputTokens: bh.OutputTokens,
+			CostUSD:      bh.CostUSD,
+			ModelRounds:  bh.ModelRounds,
+			SumLatencyMs: bh.SumLatencyMs,
+		}
+	}
 }
