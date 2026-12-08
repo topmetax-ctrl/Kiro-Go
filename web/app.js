@@ -139,7 +139,7 @@
     const active = dict[currentLang] || {};
     const fallback = dict.zh || {};
     let text = active[key] || fallback[key] || key;
-    args.forEach((arg, idx) => { text = text.replace('{' + idx + '}', arg); });
+    args.forEach((arg, idx) => { text = text.replace('{' + idx + '}', () => arg); });
     return text;
   }
   function applyTranslations() {
@@ -182,6 +182,8 @@
     renderProviderInlineStats();
     renderScopeTags();
     if (fwdChartLast) renderForwardChart(fwdChartLast.series, fwdChartLast.pct);
+    if (fwdStatsLast) renderForwardStatCards(fwdStatsLast);
+    populateForwardModelFilter();
     // The nav hints, the sheet and the palette all render labels through t(),
     // so they need the same nudge as the other innerHTML-built surfaces.
     syncShortcutUi();
@@ -254,19 +256,56 @@
       input.setAttribute('aria-label', t('common.searchPlaceholder'));
       if (!searchable) input.value = '';
     }
-    const kw = (searchable && input ? input.value : '').trim().toLowerCase();
+    const typed = (searchable && input ? input.value : '').trim();
+    const kw = typed.toLowerCase();
     box.innerHTML = '';
     let shown = 0;
+    // A free-text select (data-free-text) also offers the typed text as a value
+    // of its own, labelled by data-free-text-label ("Contains “op”").
+    if (typed && select.dataset.freeText === 'true') {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'custom-select-option custom-select-option--free';
+      item.setAttribute('role', 'option');
+      item.dataset.freeText = typed;
+      item.textContent = t(select.dataset.freeTextLabel, typed);
+      box.appendChild(item);
+      shown++;
+    }
     Array.from(select.options).forEach((option, index) => {
       const label = (option.textContent || option.value || '').trim();
-      if (kw && !label.toLowerCase().includes(kw)) return;
+      // data-sub is a second, searchable line under the label and data-hint a
+      // figure on the right (a count), for options that carry more than a name.
+      const sub = option.dataset.sub || '';
+      const hint = option.dataset.hint || '';
+      if (kw && !(label + ' ' + sub).toLowerCase().includes(kw)) return;
       const item = document.createElement('button');
       item.type = 'button';
       item.className = 'custom-select-option';
       item.setAttribute('role', 'option');
       item.dataset.index = String(index);
       item.disabled = option.disabled;
-      item.textContent = label;
+      if (sub || hint) {
+        item.classList.add('custom-select-option--rich');
+        const main = document.createElement('span');
+        main.className = 'custom-select-option-label';
+        main.textContent = label;
+        if (sub) {
+          const line = document.createElement('span');
+          line.className = 'custom-select-option-sub';
+          line.textContent = sub;
+          main.appendChild(line);
+        }
+        item.appendChild(main);
+        if (hint) {
+          const fig = document.createElement('span');
+          fig.className = 'custom-select-option-hint';
+          fig.textContent = hint;
+          item.appendChild(fig);
+        }
+      } else {
+        item.textContent = label;
+      }
       box.appendChild(item);
       shown++;
     });
@@ -290,8 +329,13 @@
     const above = rect.top - gap;
     const openUp = below < 180 && above > below;
     const available = Math.max(96, Math.min(224, (openUp ? above : below) - 4));
-    content.style.left = Math.round(rect.left) + 'px';
-    content.style.width = Math.round(rect.width) + 'px';
+    // data-menu-width ("24rem") opens a list wider than its trigger, for options
+    // that carry more than a short name; it stays inside the viewport.
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const width = Math.min(Math.max(rect.width, (parseFloat(select.dataset.menuWidth) || 0) * rem), window.innerWidth - 16);
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    content.style.left = Math.round(left) + 'px';
+    content.style.width = Math.round(width) + 'px';
     content.style.maxHeight = Math.round(available) + 'px';
     content.style.top = openUp ? 'auto' : Math.round(rect.bottom + gap) + 'px';
     content.style.bottom = openUp ? Math.round(window.innerHeight - rect.top + gap) + 'px' : 'auto';
@@ -337,13 +381,33 @@
   function chooseCustomSelectOption(select, index) {
     const option = select.options[index];
     if (!option || option.disabled) return;
-    select.value = option.value;
+    // By index, not value: a free-text entry may share its value with a listed
+    // option ("Contains glm-5" beside "glm-5").
+    select.selectedIndex = index;
     select.dispatchEvent(new Event('input', { bubbles: true }));
     select.dispatchEvent(new Event('change', { bubbles: true }));
     syncCustomSelect(select);
     setCustomSelectOpen(select, false);
     const trigger = select.__customSelect && select.__customSelect.querySelector('.custom-select-trigger');
     if (trigger && trigger.isConnected) trigger.focus({ preventScroll: true });
+  }
+  // chooseCustomSelectFreeText picks typed text on a free-text select. The text
+  // is kept in the select's one option marked data-free, so its owner can tell
+  // it from a listed value even when the two read the same.
+  function chooseCustomSelectFreeText(select, text) {
+    let option = Array.from(select.options).find(o => o.dataset.free === '1');
+    if (!option) {
+      option = document.createElement('option');
+      option.dataset.free = '1';
+      select.insertBefore(option, select.options[1] || null);
+    }
+    option.value = text;
+    option.textContent = t(select.dataset.freeTextLabel, text);
+    chooseCustomSelectOption(select, option.index);
+  }
+  function pickCustomSelectItem(select, item) {
+    if (item.dataset.freeText != null) chooseCustomSelectFreeText(select, item.dataset.freeText);
+    else chooseCustomSelectOption(select, parseInt(item.dataset.index, 10));
   }
   function focusSiblingCustomOption(current, dir) {
     const options = qsa('.custom-select-option:not(:disabled)', current.parentElement);
@@ -386,6 +450,11 @@
     wrap.className = 'custom-select';
     wrap.dataset.customSelect = 'true';
     if (select.id === 'filterStatusSelect') wrap.classList.add('custom-select-filter');
+    // Toolbar selects size themselves with a Tailwind width class (w-48!), but
+    // the class stays on the hidden native select. Hand its width to the visible
+    // wrapper, or every select in a toolbar fills a row of its own.
+    const widthClass = Array.from(select.classList).find(c => /^w-\d+!?$/.test(c));
+    if (widthClass) wrap.style.setProperty('--cs-width', parseInt(widthClass.slice(2), 10) / 4 + 'rem');
 
     const trigger = document.createElement('button');
     trigger.type = 'button';
@@ -451,11 +520,15 @@
         (e.key === 'ArrowDown' ? options[0] : options[options.length - 1]).focus({ preventScroll: true });
       } else if (e.key === 'Enter') {
         // Enter on a filtered-to-one list is the fast path: pick it without
-        // making the user arrow down first.
-        const first = optionsBox.querySelector('.custom-select-option:not(:disabled)');
-        if (!first) return;
+        // making the user arrow down first. A name typed in full picks that
+        // option, even below a free-text entry ("Contains …").
+        const items = qsa('.custom-select-option:not(:disabled)', optionsBox);
+        if (!items.length) return;
         e.preventDefault();
-        chooseCustomSelectOption(select, parseInt(first.dataset.index, 10));
+        const typed = searchInput.value.trim().toLowerCase();
+        const exact = items.find(i => i.dataset.index != null &&
+          (select.options[+i.dataset.index].textContent || '').trim().toLowerCase() === typed);
+        pickCustomSelectItem(select, exact || items[0]);
       } else if (e.key === 'Escape') {
         e.preventDefault();
         setCustomSelectOpen(select, false);
@@ -468,14 +541,14 @@
     content.addEventListener('click', e => {
       const option = e.target.closest('.custom-select-option');
       if (!option) return;
-      chooseCustomSelectOption(select, parseInt(option.dataset.index, 10));
+      pickCustomSelectItem(select, option);
     });
     content.addEventListener('keydown', e => {
       const option = e.target.closest('.custom-select-option');
       if (!option) return;
       if (e.key === 'ArrowDown') { e.preventDefault(); focusSiblingCustomOption(option, 1); }
       else if (e.key === 'ArrowUp') { e.preventDefault(); focusSiblingCustomOption(option, -1); }
-      else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); chooseCustomSelectOption(select, parseInt(option.dataset.index, 10)); }
+      else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickCustomSelectItem(select, option); }
       else if (e.key === 'Escape') { e.preventDefault(); setCustomSelectOpen(select, false); trigger.focus({ preventScroll: true }); }
     });
     select.addEventListener('change', () => syncCustomSelect(select));
@@ -1337,6 +1410,19 @@
     if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
     if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
     return n.toString();
+  }
+  // appLocale is the locale of the language picked in the app, for numbers and
+  // month names that should follow it rather than the browser's language.
+  function appLocale() {
+    return { en: 'en-US', vi: 'vi-VN', zh: 'zh-CN' }[currentLang];
+  }
+  // formatInt writes a whole number in full with the language's digit grouping.
+  function formatInt(n) {
+    return Math.round(Number(n) || 0).toLocaleString(appLocale());
+  }
+  // formatShare writes part / total as a percentage with one decimal.
+  function formatShare(part, total) {
+    return (total ? part / total : 0).toLocaleString(appLocale(), { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 });
   }
   function applyUsageBars(root) {
     qsa('.usage-fill[data-usage-pct]', root).forEach(el => {
@@ -6536,7 +6622,7 @@
       updateStatsPfLabel();
       renderScopeTags();
       renderForwardStatCards(d);
-      renderForwardChart(d.timeseries || [], d.percentiles || {});
+      renderForwardChart(d.timeseries || [], d.windowPercentiles || {});
       populateForwardProviderFilter();
       renderProviderInlineStats();
       refreshOpenProviderDetails('fwd');
@@ -6545,12 +6631,40 @@
     }
   }
 
+  // Last stats payload, kept so a language switch can rebuild the KPI strip.
+  let fwdStatsLast = null;
+
+  // renderForwardStatCards fills the all-time row of the Activity KPI strip: the
+  // request total, its split into succeeded / failed / canceled (a bar and a
+  // legend that add up to the total) and the lifetime average latency.
   function renderForwardStatCards(d) {
+    fwdStatsLast = d;
     const o = d.overall || {};
-    if ($('fwdStatRequests')) $('fwdStatRequests').textContent = o.requests || 0;
-    if ($('fwdStatSuccess')) $('fwdStatSuccess').textContent = o.success || 0;
-    if ($('fwdStatFailed')) $('fwdStatFailed').textContent = o.failed || 0;
-    if ($('fwdStatLatency')) $('fwdStatLatency').textContent = fwdFmtLatency(o.avgLatencyMs || 0);
+    const total = o.requests || 0;
+    const ok = o.success || 0;
+    const failed = o.failed || 0;
+    // Whatever is neither a success nor a failure is a client cancel. Deriving it
+    // keeps the three parts summing to the total, also for counters saved before
+    // cancels were counted on their own.
+    const canceled = Math.max(0, total - ok - failed);
+    const totalEl = $('fwdStatRequests');
+    if (totalEl) totalEl.textContent = formatInt(total);
+    const parts = [
+      { tone: 'bc-ok', n: ok, label: t('forward.kpiSucceeded') },
+      { tone: 'bc-fail', n: failed, label: t('forward.kpiFailed') },
+      { tone: 'bc-cancel', n: canceled, label: t('forward.kpiCanceled') }
+    ];
+    const bar = $('fwdShareBar');
+    if (bar) {
+      bar.setAttribute('aria-label', t('forward.shareAria', formatInt(ok), formatInt(failed), formatInt(canceled)));
+      setHtmlIfChanged(bar, parts.filter(p => p.n).map(p =>
+        '<span class="fwd-share-seg ' + p.tone + '" style="flex:' + p.n + ' 1 0"></span>').join(''));
+    }
+    setHtmlIfChanged($('fwdShareLegend'), parts.map(p =>
+      '<span class="fwd-kpi-li"><i class="bc-swatch ' + p.tone + '" aria-hidden="true"></i><b>' + escapeHtml(formatInt(p.n)) +
+        '</b> ' + escapeHtml(p.label) + ' <span class="muted-text">' + escapeHtml(formatShare(p.n, total)) + '</span></span>').join('') +
+      '<span class="fwd-kpi-li fwd-kpi-avg muted-text" title="' + escapeAttr(t('forward.kpiAvgLatencyHint')) + '">' +
+        escapeHtml(t('forward.kpiAvgLatency')) + ' <b>' + escapeHtml(fwdFmtLatency(o.avgLatencyMs || 0)) + '</b></span>');
   }
 
   // Last chart payload, kept so a language switch can redraw the text built in JS.
@@ -6621,7 +6735,45 @@
     const d = new Date(ms);
     const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     if (!showDate) return time;
-    return d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ' + time;
+    return d.toLocaleDateString(appLocale(), { day: 'numeric', month: 'short' }) + ' ' + time;
+  }
+
+  // fwdNiceTop rounds the tallest value up to a round top (1, 1.5, 2, 3, 4, 5, 6
+  // or 8 times a power of ten) whose half is a whole number, so the axis can
+  // label 0, the middle and the top with values a reader can use.
+  function fwdNiceTop(max) {
+    if (!(max > 2)) return 2;
+    const p = Math.pow(10, Math.floor(Math.log10(max)));
+    for (const m of [1, 1.5, 2, 3, 4, 5, 6, 8]) {
+      const top = m * p;
+      if (top >= max && Number.isInteger(top / 2)) return top;
+    }
+    return 10 * p;
+  }
+
+  // Candidate spacings for time-axis labels, smallest first. Each one up to a day
+  // divides a day evenly, so labels land on the same clock times every day.
+  const FWD_TICK_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880].map(m => m * 60000);
+
+  // fwdTimeTicks picks the buckets to label: the ones that start on a round local
+  // time (:00/:15/:30/:45, whole hours, midnight) at the smallest spacing that
+  // gives at most five labels. A series that holds fewer than two round times
+  // falls back to five evenly spaced buckets.
+  function fwdTimeTicks(buckets, startOf, bucketMs) {
+    const n = buckets.length;
+    const starts = buckets.map(startOf);
+    for (const step of FWD_TICK_STEPS) {
+      if (step < bucketMs) continue;
+      const idx = [];
+      starts.forEach((ms, i) => {
+        const local = ms - new Date(ms).getTimezoneOffset() * 60000;
+        if (local % step === 0) idx.push(i);
+      });
+      if (idx.length > 5) continue;
+      if (idx.length >= 2) return idx;
+      break;
+    }
+    return Array.from(new Set([0, 0.25, 0.5, 0.75, 1].map(f => Math.min(n - 1, Math.round(f * (n - 1))))));
   }
 
   // fwdBarChart draws stacked bars into host.
@@ -6662,14 +6814,19 @@
     // Buckets that end before coverage began carry no data at all.
     let blind = 0;
     if (o.noDataBefore) while (blind < n && o.startOf(buckets[blind]) + o.bucketMs <= o.noDataBefore) blind++;
-    const max = o.normalize ? 100 : Math.max(...totals);
+    const max = o.normalize ? 100 : fwdNiceTop(Math.max(...totals));
     const scale = max || 1;
     const pct = x => (x * 100 / n).toFixed(3) + '%';
     const showDate = new Date(o.startOf(buckets[0])).toDateString() !== new Date(o.startOf(buckets[n - 1])).toDateString();
 
-    // One bar has one distinct tick; more bars share five evenly spaced ones.
-    const ticks = Array.from(new Set([0, 0.25, 0.5, 0.75, 1].map(f => Math.min(n - 1, Math.round(f * (n - 1))))))
-      .map(i => '<span>' + escapeHtml(fwdFmtTick(o.startOf(buckets[i]), showDate)) + '</span>').join('');
+    // Each label sits under the middle of the bar it names (bars fill the left
+    // 80% of their slot); labels at the ends are kept inside the plot.
+    const ticks = fwdTimeTicks(buckets, o.startOf, o.bucketMs).map(i => {
+      const at = (i + 0.4) / n;
+      const edge = at < 0.08 ? ' bc-x-start' : at > 0.92 ? ' bc-x-end' : '';
+      return '<span class="bc-x-tick' + edge + '" style="left:' + (at * 100).toFixed(3) + '%">' +
+        escapeHtml(fwdFmtTick(o.startOf(buckets[i]), showDate)) + '</span>';
+    }).join('');
 
     const used = segs.filter(s => buckets.some((b, i) => i >= blind && (Number(s.value(b)) || 0) > 0));
     const legend = used.map(s => '<span class="bc-legend-item"><i class="bc-swatch ' + s.tone + '" aria-hidden="true"></i>' +
@@ -6681,10 +6838,12 @@
       '<div class="bc">' +
         '<div class="bc-unit">' + escapeHtml(o.unitLabel) + '</div>' +
         '<div class="bc-y"><span>' + escapeHtml(o.normalize ? '100%' : o.yFormat(max)) + '</span><span>' +
+          escapeHtml(o.normalize ? '50%' : o.yFormat(max / 2)) + '</span><span>' +
           escapeHtml(o.normalize ? '0%' : o.yFormat(0)) + '</span></div>' +
         '<div class="bc-plot" tabindex="0" role="group" aria-roledescription="chart" aria-label="' +
           escapeAttr(o.summary + ' ' + t('chart.keysHint')) + '">' +
           (blind ? '<div class="bc-nodata" style="width:' + pct(blind) + '"></div>' : '') +
+          '<div class="bc-mid" style="left:' + pct(blind) + '"></div>' +
           '<div class="bc-base" style="left:' + pct(blind) + '"></div>' +
           '<div class="bc-hover" style="width:' + pct(1) + '" hidden></div>' +
           '<svg class="bc-svg" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">' +
@@ -6865,15 +7024,48 @@
     return h;
   }
 
-  // renderForwardChart draws the Forwarding tab's request chart (the last 60
-  // minutes, one bar per minute) and the latency percentiles beside it.
+  // A failure rate above FWD_ALERT_FAIL_RATE of the last hour's requests turns the
+  // failure chip red, from FWD_ALERT_MIN_FAILED failures up, so one error among a
+  // handful of requests does not read as an incident.
+  const FWD_ALERT_FAIL_RATE = 0.05;
+  const FWD_ALERT_MIN_FAILED = 3;
+
+  // fwdRecentMetricsHtml is the last-60-minutes figures: the failure chip, the
+  // cancels and the latency percentiles of the same window.
+  function fwdRecentMetricsHtml(reqs, failed, canceled, pct) {
+    let chip;
+    if (!reqs) {
+      chip = '<span class="fwd-state">' + escapeHtml(t('forward.recentNone')) + '</span>';
+    } else {
+      const alert = failed / reqs > FWD_ALERT_FAIL_RATE && failed >= FWD_ALERT_MIN_FAILED;
+      const threshold = FWD_ALERT_FAIL_RATE.toLocaleString(appLocale(), { style: 'percent' });
+      chip = '<span class="fwd-state' + (alert ? ' fwd-state--alert' : '') + '" title="' +
+        escapeAttr(t(alert ? 'forward.failAlertHint' : 'forward.failOkHint', threshold, String(FWD_ALERT_MIN_FAILED))) + '">' +
+        '<i class="fa-solid ' + (alert ? 'fa-triangle-exclamation' : 'fa-circle-check') + '" aria-hidden="true"></i>' +
+        escapeHtml(t('forward.recentFailed', formatShare(failed, reqs), formatInt(failed))) + '</span>';
+    }
+    const cancel = canceled
+      ? '<span class="muted-text">' + escapeHtml(t('forward.recentCanceled', formatInt(canceled))) + '</span>' : '';
+    const lat = pct && pct.count
+      ? '<span class="fwd-pcts" title="' + escapeAttr(t('forward.pctHint', formatInt(pct.count))) + '">' +
+        ['p50', 'p95', 'p99'].map(k => '<span><span class="muted-text">' + k + '</span> <b>' +
+          escapeHtml(fwdFmtLatency(pct[k])) + '</b></span>').join('') + '</span>'
+      : '<span class="muted-text">' + escapeHtml(t('forward.pctNone')) + '</span>';
+    return chip + cancel + lat;
+  }
+
+  // renderForwardChart fills the last-60-minutes row of the KPI strip (requests,
+  // failures, cancels, latency percentiles, sparkline) and the per-minute chart
+  // the sparkline expands into. pct covers the same window as series.
   function renderForwardChart(series, pct) {
     fwdChartLast = { series: series, pct: pct };
+    const r = forwardStats.retention;
+    const reqs = series.reduce((n, b) => n + (b.requests || 0), 0);
+    const failed = series.reduce((n, b) => n + (b.failed || 0), 0);
+    const ok = series.reduce((n, b) => n + fwdBucketSuccess(b), 0);
+    const canceled = Math.max(0, reqs - ok - failed);
     const host = $('fwdChart');
     if (host) {
-      const r = forwardStats.retention;
-      const failed = series.reduce((n, b) => n + (b.failed || 0), 0);
-      const reqs = series.reduce((n, b) => n + (b.requests || 0), 0);
       fwdBarChart(host, {
         buckets: series,
         startOf: b => b.minute * 60000,
@@ -6887,15 +7079,40 @@
         tipExtra: fwdBucketTipExtra
       });
     }
-    const pctEl = $('fwdPercentiles');
-    if (pctEl) {
-      // Percentiles come from the in-memory event log, not the all-time counters
-      // the KPI cards use, so the line carries its own scope.
-      setHtmlIfChanged(pctEl, pct && pct.count
-        ? scopeMemoryTag('recent') + ' ' +
-          escapeHtml('p50 ' + fwdFmtLatency(pct.p50) + ' · p95 ' + fwdFmtLatency(pct.p95) + ' · p99 ' + fwdFmtLatency(pct.p99) +
-            ' · ' + t('scope.pctN', formatNum(pct.count)))
+    const countEl = $('fwdRecentRequests');
+    if (countEl) countEl.textContent = formatInt(reqs);
+    setHtmlIfChanged($('fwdRecentMetrics'), fwdRecentMetricsHtml(reqs, failed, canceled, pct));
+    const spark = $('fwdRecentSpark');
+    if (spark) {
+      const top = Math.max(1, ...series.map(b => b.requests || 0));
+      setHtmlIfChanged(spark, series.length
+        ? '<svg viewBox="0 0 100 24" preserveAspectRatio="none">' +
+          fwdStackBars(series, fwdRequestSegments(), { w: 100, h: 24, max: top, minSeg: 0.8 }) + '</svg>'
         : '');
+    }
+  }
+
+  const FWD_CHART_OPEN_KEY = 'kiro_fwd_chart_open';
+  // setForwardChartOpen shows or hides the per-minute chart under the KPI strip
+  // and remembers the choice for this browser.
+  function setForwardChartOpen(open) {
+    const panel = $('fwdChartPanel');
+    const btn = $('fwdChartToggle');
+    if (!panel || !btn) return;
+    panel.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+    try { localStorage.setItem(FWD_CHART_OPEN_KEY, open ? '1' : '0'); } catch (e) { /* storage blocked: not remembered */ }
+  }
+
+  function setForwardMoreMenu(open) {
+    const btn = $('forwardMoreBtn');
+    const menu = $('forwardMoreMenu');
+    if (!btn || !menu) return;
+    menu.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+    if (open) {
+      const first = menu.querySelector('[role="menuitem"]');
+      if (first) first.focus({ preventScroll: true });
     }
   }
 
@@ -6986,7 +7203,7 @@
     const d = new Date(ms);
     const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     if (d.toDateString() === new Date().toDateString()) return time;
-    return d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ' + time;
+    return d.toLocaleDateString(appLocale(), { day: 'numeric', month: 'short' }) + ' ' + time;
   }
 
   // ---- Scope tags ----
@@ -7082,7 +7299,11 @@
   function renderScopeTags() {
     const set = (id, html) => setHtmlIfChanged($(id), html);
     set('fwdKpiScope', scopeAllTimeTag());
-    set('fwdChartScope', scopeMemoryTag('mem'));
+    // The per-minute series starts empty on a restart; the memory tag shows only
+    // while that leaves the 60-minute row short of a full hour.
+    const r = forwardStats.retention;
+    set('fwdRecentScope', scopeTag('range', t('scope.last60'), t('scope.last60Hint')) +
+      (r && r.minuteSinceMs > Date.now() - 3600000 ? scopeMemoryTag('mem') : ''));
     set('fwdEventsScope', scopeMemoryTag('log'));
     const sc = statsWindowScope;
     set('statsScopeLine', sc
@@ -8695,6 +8916,45 @@
     if (ipsRefresh) ipsRefresh.addEventListener('click', loadTopIps);
   }
 
+  // Client models in the event log, from the last events response.
+  let fwdLogModels = [];
+
+  // fwdModelFilter reads the model select: a listed model is an exact pick, the
+  // "Contains" entry (data-free) a substring match, "" no filter.
+  function fwdModelFilter() {
+    const sel = $('fwdFilterModel');
+    const o = sel && sel.selectedOptions[0];
+    if (!o || !o.value) return null;
+    return { text: o.value, exact: o.dataset.free !== '1' };
+  }
+
+  // populateForwardModelFilter lists the log's models with their event counts
+  // and, under a model that is usually rewritten, the model it goes upstream as.
+  function populateForwardModelFilter() {
+    const sel = $('fwdFilterModel');
+    if (!sel) return;
+    const cur = fwdModelFilter();
+    const opt = (value, label, attrs) => '<option value="' + escapeAttr(value) + '"' + (attrs || '') + '>' + escapeHtml(label) + '</option>';
+    const opts = [opt('', t('forward.allModels'))];
+    // The active choice stays listed when it is typed text or a model that has
+    // left the log, so refreshing the list never drops the filter in use.
+    if (cur && !cur.exact) opts.push(opt(cur.text, t('forward.modelContains', cur.text), ' data-free="1"'));
+    else if (cur && !fwdLogModels.some(m => m.model === cur.text)) opts.push(opt(cur.text, cur.text));
+    fwdLogModels.forEach(m => {
+      opts.push(opt(m.model, m.model, ' data-hint="' + escapeAttr(formatNum(m.count)) + '"' +
+        (m.target ? ' data-sub="' + escapeAttr('→ ' + m.target) + '"' : '')));
+    });
+    // Rebuild only when the list changed. The option count is compared too: a
+    // free-text pick adds its option straight to the select, behind this cache.
+    const html = opts.join('');
+    if (sel._modelHtml === html && sel.options.length === opts.length) return;
+    sel._modelHtml = html;
+    sel.innerHTML = html;
+    if (!cur) return;
+    const idx = Array.from(sel.options).findIndex(o => o.value === cur.text && (o.dataset.free === '1') === !cur.exact);
+    if (idx >= 0) sel.selectedIndex = idx;
+  }
+
   async function loadForwardEvents() {
     const body = $('fwdEventsBody');
     if (!body) return;
@@ -8703,10 +8963,13 @@
     params.set('limit', String(fwdEventsLimit));
     const prov = $('fwdFilterProvider') ? $('fwdFilterProvider').value : '';
     const status = $('fwdFilterStatus') ? $('fwdFilterStatus').value : '';
-    const model = $('fwdFilterModel') ? $('fwdFilterModel').value.trim() : '';
+    const model = fwdModelFilter();
     if (prov) params.set('provider', prov);
     if (status) params.set('status', status);
-    if (model) params.set('model', model);
+    if (model) {
+      params.set('model', model.text);
+      if (model.exact) params.set('modelExact', '1');
+    }
     // The range is expressed as a lower bound resolved at request time, not a
     // stored timestamp, so paging and live refreshes always mean "the last N
     // hours from now" rather than from whenever the filter was picked.
@@ -8723,6 +8986,8 @@
       if (!res.ok) throw new Error('http ' + res.status);
       const d = await res.json();
       fwdEventsTotal = d.total || 0;
+      fwdLogModels = Array.isArray(d.models) ? d.models : [];
+      populateForwardModelFilter();
       renderForwardEvents(Array.isArray(d.items) ? d.items : []);
     } catch (e) {
       body.innerHTML = '<tr class="fwd-empty-row"><td colspan="10" class="muted-text text-xs" style="padding:0.75rem;">' + escapeHtml(t('common.failed')) + '</td></tr>';
@@ -9223,7 +9488,7 @@
   function fwdFilterActive() {
     const prov = $('fwdFilterProvider') ? $('fwdFilterProvider').value : '';
     const status = $('fwdFilterStatus') ? $('fwdFilterStatus').value : '';
-    const model = $('fwdFilterModel') ? $('fwdFilterModel').value.trim() : '';
+    const model = fwdModelFilter();
     // A range counts as an active filter: live events must not be prepended
     // when the view is scoped, or a row outside the window would slip in. The
     // same goes for a drill-down window and the cache-write filter.
@@ -9271,7 +9536,7 @@
     const minWrite = o.minCacheWrite || 0;
     const opts = [100000, 10000, 1000, 1].filter(v => v <= minWrite);
     setSel('fwdFilterCache', opts.length ? String(opts[0]) : (o.cacheEligible ? 'elig' : ''));
-    if ($('fwdFilterModel')) $('fwdFilterModel').value = '';
+    setSel('fwdFilterModel', '');
     fwdWindow = { since: o.since, until: o.until, label: o.label, providers: providers.length > 1 ? providers : [] };
     renderFwdWindowChip();
     // Navigating runs the activity view's enter hook, which resets the offset and
@@ -9294,7 +9559,6 @@
     loadForwardEvents();
   }
 
-  let fwdModelSearchTimer = null;
   function bindForwardEvents() {
     // Row expansion: delegated, so it survives the table being re-rendered on
     // every page load and on each live SSE event.
@@ -9342,10 +9606,37 @@
       loadForwardEvents();
     });
     const model = $('fwdFilterModel');
-    if (model) model.addEventListener('input', () => {
-      clearTimeout(fwdModelSearchTimer);
-      fwdModelSearchTimer = setTimeout(() => { fwdEventsOffset = 0; loadForwardEvents(); }, 300);
-    });
+    if (model) model.addEventListener('change', () => { fwdEventsOffset = 0; loadForwardEvents(); });
+    const moreBtn = $('forwardMoreBtn');
+    const moreMenu = $('forwardMoreMenu');
+    if (moreBtn && moreMenu) {
+      moreBtn.addEventListener('click', e => {
+        // Stopped so the outside-click handler below does not close it again;
+        // that also skips the one that closes open selects, so do it here.
+        e.stopPropagation();
+        closeAllCustomSelects();
+        setForwardMoreMenu(moreMenu.hidden);
+      });
+      moreMenu.addEventListener('focusout', e => {
+        if (!moreMenu.contains(e.relatedTarget) && e.relatedTarget !== moreBtn) setForwardMoreMenu(false);
+      });
+      moreMenu.addEventListener('keydown', e => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        setForwardMoreMenu(false);
+        moreBtn.focus({ preventScroll: true });
+      });
+      document.addEventListener('click', e => {
+        if (!moreMenu.hidden && !moreMenu.contains(e.target)) setForwardMoreMenu(false);
+      });
+    }
+    const chartToggle = $('fwdChartToggle');
+    if (chartToggle) {
+      let open = false;
+      try { open = localStorage.getItem(FWD_CHART_OPEN_KEY) === '1'; } catch (e) { /* storage blocked: start closed */ }
+      setForwardChartOpen(open);
+      chartToggle.addEventListener('click', () => setForwardChartOpen($('fwdChartPanel').hidden));
+    }
     const prev = $('fwdPrevBtn');
     if (prev) prev.addEventListener('click', () => {
       if (fwdEventsOffset <= 0) return;
@@ -9360,6 +9651,10 @@
     });
     const reset = $('forwardResetBtn');
     if (reset) reset.addEventListener('click', async () => {
+      // Focus goes back to the menu button first, so it lands there again when
+      // the confirmation closes instead of on the page body.
+      setForwardMoreMenu(false);
+      if ($('forwardMoreBtn')) $('forwardMoreBtn').focus({ preventScroll: true });
       const ok = await confirmAction(t('forward.confirmReset'));
       if (!ok) return;
       try {
@@ -11324,14 +11619,21 @@
     };
   }
 
+  // Extra room at the bottom of the page while the pill shows (styles.css
+  // body.scroll-nav-on), so it never covers the last row, a pager or a count.
+  const SCROLL_NAV_ROOM = 64;
+
   function scrollNavUpdate() {
     scrollNavRaf = false;
     const nav = $('scrollNav');
     if (!nav) return;
-    if ($('mainPage').classList.contains('hidden')) { nav.hidden = true; return; }
     const { top, max } = scrollNavMetrics();
-    if (max <= SCROLL_NAV_THRESHOLD) { nav.hidden = true; return; }
-    nav.hidden = false;
+    // The room is not content: leave it out when deciding whether to scroll, or
+    // the pill would keep itself visible on a page that otherwise fits.
+    const room = !scrollNavTarget && document.body.classList.contains('scroll-nav-on') ? SCROLL_NAV_ROOM : 0;
+    nav.hidden = $('mainPage').classList.contains('hidden') || max - room <= SCROLL_NAV_THRESHOLD;
+    document.body.classList.toggle('scroll-nav-on', !nav.hidden && !scrollNavTarget);
+    if (nav.hidden) return;
     const upBtn = nav.querySelector('[data-dir="up"]');
     const downBtn = nav.querySelector('[data-dir="down"]');
     if (upBtn) upBtn.disabled = top <= SCROLL_NAV_THRESHOLD;

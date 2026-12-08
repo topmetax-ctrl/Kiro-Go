@@ -1049,56 +1049,56 @@
         <div class="card">
           <div class="card-header">
             <span class="card-title" data-i18n="forward.title"></span>
-            <div class="card-actions">
+            <div class="card-actions fwd-card-actions">
               <span class="text-xs muted-text" id="forwardLiveDot"></span>
-              <button class="btn btn-danger btn-sm" id="forwardResetBtn"><i class="fa-solid fa-trash-can"
-                  aria-hidden="true"></i><span class="btn-text" data-i18n="forward.reset"></span></button>
+              <!-- Rare, destructive actions live in a menu instead of the header. -->
+              <div class="fwd-more">
+                <button type="button" class="btn btn-outline btn-sm" id="forwardMoreBtn" aria-haspopup="menu"
+                  aria-expanded="false" aria-controls="forwardMoreMenu" data-i18n-aria-label="forward.moreActions"><i
+                    class="fa-solid fa-ellipsis" aria-hidden="true"></i></button>
+                <div class="fwd-more-menu" id="forwardMoreMenu" hidden>
+                  <div role="menu" aria-labelledby="forwardMoreBtn">
+                    <button type="button" role="menuitem" class="fwd-more-item" id="forwardResetBtn"
+                      aria-describedby="forwardResetNote"><i class="fa-solid fa-trash-can"
+                        aria-hidden="true"></i><span data-i18n="forward.reset"></span></button>
+                  </div>
+                  <p class="fwd-more-note" id="forwardResetNote" data-i18n="forward.resetNote"></p>
+                </div>
+              </div>
             </div>
           </div>
           <p class="muted-text text-xs" data-i18n="forward.intro"></p>
 
-          <div class="scope-line">
-            <span id="fwdKpiScope"></span>
-            <span class="text-xs muted-text" data-i18n="forward.kpiScopeNote"></span>
-          </div>
-          <div class="fwd-stats-grid">
-            <div class="stat-card">
-              <div class="stat-card-title" data-i18n="forward.statRequests"></div>
-              <div class="stat-body">
-                <div class="stat-main"><div class="stat-value" id="fwdStatRequests">0</div></div>
-                <i class="fa-solid fa-diagram-project stat-icon" aria-hidden="true"></i>
+          <!-- KPI strip: each row names its own window (all time, last 60 min). -->
+          <div class="fwd-kpi">
+            <div class="fwd-kpi-row">
+              <div class="fwd-kpi-scope" id="fwdKpiScope"></div>
+              <div class="fwd-kpi-main"><span class="fwd-kpi-num" id="fwdStatRequests">0</span><span
+                  class="fwd-kpi-unit" data-i18n="forward.kpiRequests"></span></div>
+              <div class="fwd-kpi-detail">
+                <div class="fwd-share" id="fwdShareBar" role="img"></div>
+                <div class="fwd-kpi-legend" id="fwdShareLegend"></div>
               </div>
             </div>
-            <div class="stat-card">
-              <div class="stat-card-title" data-i18n="forward.statSuccess"></div>
-              <div class="stat-body">
-                <div class="stat-main"><div class="stat-value" id="fwdStatSuccess">0</div></div>
-                <i class="fa-solid fa-circle-check stat-icon" aria-hidden="true"></i>
+            <div class="fwd-kpi-row">
+              <div class="fwd-kpi-scope" id="fwdRecentScope"></div>
+              <div class="fwd-kpi-main"><span class="fwd-kpi-num" id="fwdRecentRequests">0</span><span
+                  class="fwd-kpi-unit" data-i18n="forward.kpiRequests"></span></div>
+              <div class="fwd-kpi-detail fwd-kpi-recent">
+                <!-- Graphic above, figures below, like the all-time row. -->
+                <button type="button" class="fwd-spark-btn" id="fwdChartToggle" aria-expanded="false"
+                  aria-controls="fwdChartPanel">
+                  <span class="fwd-spark" id="fwdRecentSpark" aria-hidden="true"></span>
+                  <span data-i18n="forward.chartToggle"></span>
+                  <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+                </button>
+                <div class="fwd-kpi-metrics" id="fwdRecentMetrics"></div>
               </div>
             </div>
-            <div class="stat-card">
-              <div class="stat-card-title" data-i18n="forward.statFailed"></div>
-              <div class="stat-body">
-                <div class="stat-main"><div class="stat-value stat-value--danger" id="fwdStatFailed">0</div></div>
-                <i class="fa-solid fa-circle-xmark stat-icon stat-icon--danger" aria-hidden="true"></i>
-              </div>
+            <div class="fwd-kpi-chart" id="fwdChartPanel" hidden>
+              <div id="fwdChart" class="fwd-chart"></div>
+              <a class="fwd-kpi-link text-xs" href="#forwarding/analytics" data-i18n="forward.chartMore"></a>
             </div>
-            <div class="stat-card">
-              <div class="stat-card-title" data-i18n="forward.statAvgLatency"></div>
-              <div class="stat-body">
-                <div class="stat-main"><div class="stat-value" id="fwdStatLatency">0</div></div>
-                <i class="fa-solid fa-gauge-high stat-icon" aria-hidden="true"></i>
-              </div>
-            </div>
-          </div>
-
-          <div class="fwd-chart-card">
-            <div class="flex items-center justify-between" style="flex-wrap:wrap;gap:0.5rem;">
-              <span class="text-xs font-semibold" data-i18n="forward.chartTitle"></span>
-              <span class="scope-line" id="fwdChartScope"></span>
-              <span class="text-xs muted-text font-mono" id="fwdPercentiles"></span>
-            </div>
-            <div id="fwdChart" class="fwd-chart"></div>
           </div>
         </div>
 
@@ -1109,6 +1109,12 @@
           <div class="toolbar">
             <select id="fwdFilterProvider" class="w-48!" data-i18n-aria-label="forward.filterProvider">
               <option value="" data-i18n="forward.allProviders"></option>
+            </select>
+            <!-- Models found in the event log, plus "Contains …" for typed text. -->
+            <select id="fwdFilterModel" class="w-56!" data-search="true" data-free-text="true"
+              data-free-text-label="forward.modelContains" data-menu-width="24rem"
+              data-i18n-aria-label="forward.filterModel">
+              <option value="" data-i18n="forward.allModels"></option>
             </select>
             <select id="fwdFilterStatus" class="w-32!" data-i18n-aria-label="forward.filterStatus">
               <option value="" data-i18n="forward.allStatus"></option>
@@ -1123,8 +1129,7 @@
               <option value="168" data-i18n="stats.range7d"></option>
               <option value="720" data-i18n="stats.range30d"></option>
             </select>
-            <input type="text" id="fwdFilterModel" class="w-48!" data-i18n-placeholder="forward.filterModel" />
-            <select id="fwdFilterCache" class="w-48!" data-i18n-aria-label="forward.filterCache">
+            <select id="fwdFilterCache" class="w-60!" data-i18n-aria-label="forward.filterCache">
               <option value="" data-i18n="forward.cacheAny"></option>
               <option value="elig" data-i18n="forward.cacheEligible"></option>
               <option value="1" data-i18n="forward.cacheAnyWrite"></option>
