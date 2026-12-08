@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="referrer" content="no-referrer" />
   <title>API Usage</title>
-  <link rel="stylesheet" href="/usage/usage.css?v=20260818e" />
+  <link rel="stylesheet" href="/usage/usage.css?v=20261208d" />
 </head>
 <body>
   <div id="gate" class="gate-screen">
@@ -38,30 +38,49 @@
     <div class="wrap">
       <header class="header">
         <div class="header-copy">
-          <h1 id="dashName">—</h1>
-          <div class="muted mono" id="dashMasked"></div>
-          <div class="meta-row">
+          <div class="title-row">
+            <h1 id="dashName">—</h1>
             <span id="dashStatus" class="status-pill"></span>
-            <span id="dashExpiry" class="muted"></span>
-            <span id="dashReset" class="muted"></span>
+          </div>
+          <div class="meta-row">
+            <span class="mono" id="dashMasked"></span>
+            <span id="dashLastUsed" class="meta-item"></span>
+            <span id="dashExpiry" class="meta-item"></span>
+            <span id="dashReset" class="meta-item"></span>
           </div>
         </div>
         <div class="header-tools">
           <div id="liveState" class="live" aria-live="polite">
-            <span id="liveDot" class="live-dot off"></span>
+            <span id="liveDot" class="live-dot"></span>
             <span id="liveLabel"></span>
           </div>
           <select id="dashLang" class="lang-select" aria-label="" data-i18n-aria-label="portal.lang"></select>
-          <button type="button" id="signOutBtn" class="signout" data-i18n="portal.signOut">Log out key</button>
+          <button type="button" id="signOutBtn" class="btn" data-i18n="portal.signOut">Log out key</button>
         </div>
       </header>
 
       <div id="dashError" class="banner hidden" role="alert"></div>
       <div id="notice" class="notice hidden" role="status"></div>
 
-      <section id="summaryCards" class="cards" aria-label="" data-i18n-aria-label="portal.summary"></section>
+      <!-- Key totals: the key's own counters (all time, or this quota period). -->
+      <section id="totals" class="totals" aria-labelledby="totalsTitle">
+        <h2 id="totalsTitle" class="eyebrow"></h2>
+        <div id="totalsBody" class="totals-body"></div>
+      </section>
 
-      <div class="toolbar range-bar" id="rangeBar"></div>
+      <!-- Everything below follows the selected range and filters. -->
+      <div class="controls">
+        <div class="seg range-bar" id="rangeBar" role="group" aria-label="" data-i18n-aria-label="portal.rangeLabel"></div>
+        <div class="filters">
+          <input id="filterModel" type="search" list="modelOptions" data-i18n-placeholder="portal.filter.model" aria-label="" data-i18n-aria-label="portal.filter.modelLabel" autocomplete="off" spellcheck="false" />
+          <datalist id="modelOptions"></datalist>
+          <select id="filterStatus" aria-label="" data-i18n-aria-label="portal.filter.statusLabel"></select>
+          <select id="filterEndpoint" aria-label="" data-i18n-aria-label="portal.filter.endpointLabel"></select>
+          <select id="filterStreaming" aria-label="" data-i18n-aria-label="portal.filter.streamingLabel"></select>
+          <select id="filterError" aria-label="" data-i18n-aria-label="portal.filter.errorLabel"></select>
+          <button type="button" id="clearFilters" class="btn ghost hidden" data-i18n="portal.clearFilters">Clear filters</button>
+        </div>
+      </div>
       <div id="customRange" class="custom-range hidden">
         <label class="muted" for="customFrom" data-i18n="portal.customFrom">From</label>
         <input type="datetime-local" id="customFrom" />
@@ -70,53 +89,50 @@
         <button type="button" id="customApply" class="primary" data-i18n="portal.apply">Apply</button>
       </div>
 
-      <div class="toolbar filters">
-        <input id="filterModel" type="text" data-i18n-placeholder="portal.model" autocomplete="off" />
-        <select id="filterEndpoint"></select>
-        <select id="filterStatus"></select>
-        <select id="filterStreaming"></select>
-        <select id="filterError"></select>
-        <button type="button" id="clearFilters" data-i18n="portal.clearFilters">Clear filters</button>
-      </div>
+      <section class="kpis" id="kpis" aria-label="" data-i18n-aria-label="portal.summary"></section>
 
-      <section class="chart-panel card">
-        <div class="chart-head">
-          <select id="metricSel"></select>
-          <span id="chartMeta" class="muted"></span>
+      <section class="card chart-card">
+        <div class="card-head">
+          <div class="card-title">
+            <h2 data-i18n="portal.chart.title">Trend</h2>
+            <span id="chartMeta" class="muted"></span>
+          </div>
+          <div class="seg metric-bar" id="metricBar" role="group" aria-label="" data-i18n-aria-label="portal.chart.metricLabel"></div>
         </div>
-        <svg class="chart" id="chart" viewBox="0 0 800 180" preserveAspectRatio="none" role="img"></svg>
+        <div id="chart" class="chart-host"></div>
       </section>
 
-      <section class="history">
-        <h2 data-i18n="portal.historyTitle">Request history</h2>
+      <section class="card history">
+        <div class="card-head">
+          <div class="card-title">
+            <h2 data-i18n="portal.historyTitle">Request history</h2>
+            <span id="historyNote" class="muted"></span>
+          </div>
+        </div>
         <div class="table-wrap">
-          <table>
+          <table id="eventTable">
             <thead>
               <tr>
-                <th data-i18n="portal.col.time">Timestamp</th>
-                <th data-i18n="portal.col.request">Request ID</th>
-                <th data-i18n="portal.col.endpoint">Endpoint</th>
+                <th data-i18n="portal.col.time">Time</th>
+                <th data-i18n="portal.col.request">Request</th>
                 <th data-i18n="portal.col.model">Model</th>
                 <th data-i18n="portal.col.status">Status</th>
-                <th data-i18n="portal.col.in">Input</th>
-                <th data-i18n="portal.col.out">Output</th>
-                <th data-i18n="portal.col.total">Total</th>
-                <th data-i18n="portal.col.credits">Credits</th>
-                <th data-i18n="portal.col.latency">Latency</th>
-                <th data-i18n="portal.col.ttfb">TTFB</th>
-                <th data-i18n="portal.col.stream">Streaming</th>
-                <th data-i18n="portal.col.error">Error</th>
+                <th class="num" data-i18n="portal.col.in">Input</th>
+                <th class="num" data-i18n="portal.col.out">Output</th>
+                <th class="num col-credits" data-i18n="portal.col.credits">Credits</th>
+                <th class="num" data-i18n="portal.col.latency">Latency</th>
               </tr>
             </thead>
             <tbody id="eventRows"></tbody>
           </table>
         </div>
-        <div class="toolbar history-more">
-          <button type="button" id="loadMore" class="hidden" data-i18n="portal.loadMore">Load more</button>
+        <div class="history-more">
+          <button type="button" id="loadMore" class="btn hidden" data-i18n="portal.loadMore">Load more</button>
         </div>
       </section>
     </div>
   </div>
-  <script src="/usage/usage.js?v=20260818e"></script>
+  <div id="copyLive" class="sr-only" aria-live="polite"></div>
+  <script src="/usage/usage.js?v=20261208d"></script>
 </body>
 </html>

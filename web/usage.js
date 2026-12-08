@@ -4,30 +4,99 @@
   const $ = (id) => document.getElementById(id);
   const qsa = (sel, root) => Array.from((root || document).querySelectorAll(sel));
   const SUPPORTED = ['zh', 'en', 'vi'];
+  const LOCALES = { en: 'en-US', vi: 'vi-VN', zh: 'zh-CN' };
   const RANGES = ['LIVE', '1H', '6H', '24H', '7D', '30D', 'CUSTOM'];
-  const METRICS = [
-    'requests_attempted', 'requests_quota_consumed', 'input_tokens', 'output_tokens',
-    'total_tokens', 'credits', 'success_rate', 'latency', 'ttfb'
-  ];
-  const ERROR_CODES = [
-    'validation_error', 'authentication_failed', 'api_key_disabled', 'api_key_expired', 'model_not_allowed',
-    'request_quota_exceeded', 'token_quota_exceeded', 'credit_quota_exceeded',
-    'no_available_accounts', 'provider_rate_limited', 'provider_error', 'provider_timeout',
-    'client_cancelled', 'server_timeout', 'internal_error', 'unsettled_reservation'
-  ];
-  const ENDPOINTS = ['openai', 'claude', 'responses'];
-  const STATUSES = ['success', 'failed', 'cancelled', 'rejected'];
+  // Named ranges are rolling windows, so a live event belongs in them.
+  const RANGE_SECONDS = { LIVE: 3600, '1H': 3600, '6H': 6 * 3600, '24H': 86400, '7D': 7 * 86400, '30D': 30 * 86400 };
+  // Chart metrics. Each is drawn from the /usage points on the client, so a new
+  // metric never needs a server change.
+  const METRICS = ['requests', 'tokens', 'cache', 'latency', 'ttfb', 'success_rate', 'credits'];
+  // Links shared before the redesign named the old per-field metrics.
+  const LEGACY_METRIC = {
+    requests_attempted: 'requests', requests_quota_consumed: 'requests',
+    input_tokens: 'tokens', output_tokens: 'tokens', total_tokens: 'tokens'
+  };
+  const ENDPOINTS = { openai: 'OpenAI', claude: 'Claude', responses: 'Responses' };
   const MAX_RANGE_SEC = 365 * 24 * 3600;
   const MAX_DEDUPE = 2048;
-  const STALE_MS = 45000;
   const RECONCILE_MS = 45000;
+  const SESSION_RETRY_MS = 5000;
   const SSE = {
     CONNECTING: 'CONNECTING',
     LIVE: 'LIVE',
     RECONNECTING: 'RECONNECTING',
-    STALE: 'STALE',
     OFFLINE: 'OFFLINE',
     SESSION_EXPIRED: 'SESSION_EXPIRED'
+  };
+
+  // Every translated string is named by its full key here. Building a key from a
+  // runtime value ('portal.sse.' + state) is how a raw key once reached the
+  // screen; full keys can be checked against the locale files.
+  const SSE_LABEL = {
+    CONNECTING: 'portal.sse.connecting',
+    LIVE: 'portal.sse.live',
+    RECONNECTING: 'portal.sse.reconnecting',
+    OFFLINE: 'portal.sse.offline',
+    SESSION_EXPIRED: 'portal.sse.expired'
+  };
+  const RANGE_LABEL = {
+    LIVE: 'portal.range.live', '1H': 'portal.range.1h', '6H': 'portal.range.6h', '24H': 'portal.range.24h',
+    '7D': 'portal.range.7d', '30D': 'portal.range.30d', CUSTOM: 'portal.range.custom'
+  };
+  const SCOPE_LABEL = {
+    LIVE: 'portal.scope.1h', '1H': 'portal.scope.1h', '6H': 'portal.scope.6h', '24H': 'portal.scope.24h',
+    '7D': 'portal.scope.7d', '30D': 'portal.scope.30d', CUSTOM: 'portal.scope.custom'
+  };
+  const STATUS_LABEL = {
+    success: 'portal.success', failed: 'portal.failed', cancelled: 'portal.cancelled', rejected: 'portal.rejected'
+  };
+  const KEY_STATUS_LABEL = {
+    active: 'portal.status.active', disabled: 'portal.status.disabled',
+    expired: 'portal.status.expired', exhausted: 'portal.status.exhausted'
+  };
+  const PERIOD_LABEL = {
+    lifetime: 'portal.totals.lifetime', daily: 'portal.totals.daily',
+    weekly: 'portal.totals.weekly', monthly: 'portal.totals.monthly'
+  };
+  const ERROR_LABEL = {
+    validation_error: 'portal.error.validation_error',
+    authentication_failed: 'portal.error.authentication_failed',
+    api_key_disabled: 'portal.error.api_key_disabled',
+    api_key_expired: 'portal.error.api_key_expired',
+    model_not_allowed: 'portal.error.model_not_allowed',
+    request_quota_exceeded: 'portal.error.request_quota_exceeded',
+    token_quota_exceeded: 'portal.error.token_quota_exceeded',
+    credit_quota_exceeded: 'portal.error.credit_quota_exceeded',
+    no_available_accounts: 'portal.error.no_available_accounts',
+    provider_rate_limited: 'portal.error.provider_rate_limited',
+    provider_error: 'portal.error.provider_error',
+    provider_timeout: 'portal.error.provider_timeout',
+    provider_unavailable: 'portal.error.provider_unavailable',
+    provider_rejected: 'portal.error.provider_rejected',
+    client_cancelled: 'portal.error.client_cancelled',
+    server_timeout: 'portal.error.server_timeout',
+    internal_error: 'portal.error.internal_error',
+    unsettled_reservation: 'portal.error.unsettled_reservation'
+  };
+  const API_ERROR_LABEL = {
+    network: 'portal.err.network',
+    invalid_range: 'portal.err.invalid_range',
+    range_too_large: 'portal.err.range_too_large',
+    invalid_cursor: 'portal.err.invalid_cursor',
+    invalid_metric: 'portal.err.invalid_metric',
+    invalid_filter: 'portal.err.invalid_filter',
+    invalid_api_key: 'portal.err.invalid_api_key',
+    api_key_disabled: 'portal.err.api_key_disabled',
+    api_key_expired: 'portal.err.api_key_expired',
+    portal_session_expired: 'portal.err.portal_session_expired'
+  };
+  const METRIC_LABEL = {
+    requests: 'portal.metric.requests', tokens: 'portal.metric.tokens', cache: 'portal.metric.cache',
+    latency: 'portal.metric.latency', ttfb: 'portal.metric.ttfb', success_rate: 'portal.metric.success_rate',
+    credits: 'portal.metric.credits'
+  };
+  const BUCKET_LABEL = {
+    '1m': 'portal.bucket.1m', '5m': 'portal.bucket.5m', '15m': 'portal.bucket.15m', '1h': 'portal.bucket.1h'
   };
 
   const dict = {};
@@ -40,8 +109,13 @@
     return text;
   }
 
+  const locale = () => LOCALES[lang] || 'en-US';
+
   const EYE = '<svg class="ico-eye" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 5c5.2 0 9.3 3.4 10.6 7-1.3 3.6-5.4 7-10.6 7S2.7 15.6 1.4 12C2.7 8.4 6.8 5 12 5zm0 2C8.1 7 4.9 9.3 3.6 12 4.9 14.7 8.1 17 12 17s7.1-2.3 8.4-5C19.1 9.3 15.9 7 12 7zm0 2.2a2.8 2.8 0 1 1 0 5.6 2.8 2.8 0 0 1 0-5.6z"/></svg>';
   const EYE_OFF = '<svg class="ico-eye" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2.1 3.5 3.5 2.1 21.9 20.5 20.5 21.9l-3.1-3.1A11.4 11.4 0 0 1 12 19C6.8 19 2.7 15.6 1.4 12c.6-1.6 1.7-3.1 3.2-4.3L2.1 3.5zM12 7c3.9 0 7.1 2.3 8.4 5-.6 1.4-1.6 2.6-2.9 3.6l-1.8-1.8A3.8 3.8 0 0 0 12 8.2c-.3 0-.6 0-.9.1L9.1 6.3C10 7.1 11 7 12 7zm-3.8 5.2 4.6 4.6A3.8 3.8 0 0 1 8.2 12.2z"/></svg>';
+  const ICON_COPY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M8 3h10a3 3 0 0 1 3 3v10h-2V6a1 1 0 0 0-1-1H8V3zM5 7h10a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zm0 2v11h10V9H5z"/></svg>';
+  const ICON_CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9.5 16.2 5.3 12l-1.4 1.4 5.6 5.6L20.1 8.4 18.7 7z"/></svg>';
+  const ICON_BOLT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>';
 
   function applyI18n() {
     qsa('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
@@ -59,7 +133,10 @@
   async function loadI18n() {
     try {
       const res = await fetch('/locales/' + lang + '.json?v=' + Date.now(), { cache: 'no-store' });
-      if (res.ok) Object.assign(dict, await res.json());
+      if (res.ok) {
+        Object.keys(dict).forEach((k) => { delete dict[k]; });
+        Object.assign(dict, await res.json());
+      }
     } catch (e) { /* keep keys */ }
     applyI18n();
     fillLangSelects();
@@ -75,14 +152,12 @@
     ['gateLang', 'dashLang'].forEach((id) => {
       const el = $(id);
       if (!el) return;
-      el.innerHTML = SUPPORTED.map((l) => '<option value="' + l + '"' + (l === lang ? ' selected' : '') + '>' + t('lang.' + l) + '</option>').join('');
+      el.innerHTML = SUPPORTED.map((l) => '<option value="' + l + '"' + (l === lang ? ' selected' : '') + '>' + escapeHtml(t('lang.' + l)) + '</option>').join('');
     });
   }
 
   function escapeHtml(s) {
-    const d = document.createElement('div');
-    d.textContent = s == null ? '' : String(s);
-    return d.innerHTML;
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
   function show(el, on) {
@@ -97,11 +172,14 @@
     show(el, true);
   }
 
+  let noticeTimer = null;
   function notice(msg) {
     const el = $('notice');
+    clearTimeout(noticeTimer);
     if (!msg) { show(el, false); return; }
     el.textContent = msg;
     show(el, true);
+    noticeTimer = setTimeout(() => show(el, false), 10000);
   }
 
   async function api(path, opts) {
@@ -111,6 +189,8 @@
     if (opts.body && !opts.headers['Content-Type']) opts.headers['Content-Type'] = 'application/json';
     return fetch('/portal/api' + path, opts);
   }
+
+  // ---------- URL state ----------
 
   function readQuery() {
     const u = new URLSearchParams(location.search);
@@ -123,21 +203,20 @@
       status: u.get('status') || '',
       streaming: u.get('streaming') || '',
       error_code: u.get('error_code') || '',
-      metric: u.get('metric') || 'requests_attempted'
+      metric: u.get('metric') || 'requests'
     };
     if (RANGES.indexOf(q.range) < 0) q.range = 'LIVE';
-    if (METRICS.indexOf(q.metric) < 0) q.metric = 'requests_attempted';
+    q.metric = LEGACY_METRIC[q.metric] || q.metric;
+    if (METRICS.indexOf(q.metric) < 0) q.metric = 'requests';
     return q;
   }
 
-  function writeQuery(q, replace) {
+  function writeQuery(q) {
     const u = new URLSearchParams();
     Object.keys(q).forEach((k) => {
-      if (q[k]) u.set(k, q[k]);
+      if (q[k] && !(k === 'metric' && q[k] === 'requests') && !(k === 'range' && q[k] === 'LIVE')) u.set(k, q[k]);
     });
-    const next = location.pathname + (u.toString() ? '?' + u.toString() : '');
-    if (replace) history.replaceState(null, '', next);
-    else history.pushState(null, '', next);
+    history.replaceState(null, '', location.pathname + (u.toString() ? '?' + u.toString() : ''));
   }
 
   function filterQuery(includeRange) {
@@ -158,10 +237,14 @@
     return u.toString();
   }
 
+  function hasFilters() {
+    const q = state.query;
+    return !!(q.model || q.endpoint || q.status || q.streaming || q.error_code);
+  }
+
   function localToUnix(v) {
     if (!v) return 0;
-    const d = new Date(v);
-    const n = d.getTime();
+    const n = new Date(v).getTime();
     if (Number.isNaN(n)) return 0;
     return Math.floor(n / 1000);
   }
@@ -182,9 +265,25 @@
     return '';
   }
 
+  // ---------- Formatting ----------
+
+  // fmtNum writes an exact count in the page language (tooltips, small counts).
   function fmtNum(n) {
     if (n == null) return t('portal.na');
-    return Number(n).toLocaleString(lang);
+    return Number(n).toLocaleString(locale());
+  }
+
+  // fmtCompact writes a large count as K/M/B/T with one decimal, like the admin
+  // UI; counts under 1,000 stay exact.
+  const UNITS = ['K', 'M', 'B', 'T'];
+  function fmtCompact(n) {
+    if (n == null) return t('portal.na');
+    n = Number(n) || 0;
+    let v = Math.abs(n);
+    if (v < 1000) return String(Math.round(n * 100) / 100);
+    let i = -1;
+    while (v >= 999.95 && i < UNITS.length - 1) { v /= 1000; i++; }
+    return (n < 0 ? '-' : '') + v.toFixed(1) + UNITS[i];
   }
 
   // fmtMs writes a duration: 850 ms, 34.1s, then minutes and hours once the
@@ -201,37 +300,46 @@
     return h ? h + 'h ' + m + 'm' : m + 'm ' + total % 60 + 's';
   }
 
-  function fmtTtfb(v) {
-    if (v == null) return t('portal.na');
-    return fmtMs(v);
+  function fmtPct(ratio) {
+    if (ratio == null || !Number.isFinite(ratio)) return t('portal.na');
+    const p = ratio * 100;
+    return (p >= 99.95 || p === 0 ? Math.round(p) : p.toFixed(1)) + '%';
   }
 
-  function fmtRate(v) {
-    if (v == null) return t('portal.na');
-    return Math.round(Number(v) * 1000) / 10 + '%';
-  }
-
-  function fmtTime(v) {
-    if (v == null || v === '') return t('portal.na');
+  function toDate(v) {
+    if (v == null || v === '') return null;
     const d = typeof v === 'number' ? new Date(v * 1000) : new Date(v);
-    if (Number.isNaN(d.getTime())) return t('portal.na');
-    return d.toLocaleString();
+    return Number.isNaN(d.getTime()) ? null : d;
   }
 
-  function ago(ts) {
-    if (!ts) return '';
-    const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  function fmtDateTime(v) {
+    const d = toDate(v);
+    return d ? d.toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'medium' }) : t('portal.na');
+  }
+
+  function fmtClock(d, seconds) {
+    const o = { hour: '2-digit', minute: '2-digit', hour12: false };
+    if (seconds) o.second = '2-digit';
+    return d.toLocaleTimeString(locale(), o);
+  }
+
+  function fmtShortDate(d) {
+    return d.toLocaleDateString(locale(), { day: 'numeric', month: 'short' });
+  }
+
+  function sameDay(a, b) { return a.toDateString() === b.toDateString(); }
+
+  function ago(ms) {
+    if (!ms) return '';
+    const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
     if (s < 5) return t('portal.justNow');
     if (s < 60) return t('portal.secondsAgo', s);
-    return t('portal.minutesAgo', Math.floor(s / 60));
+    if (s < 3600) return t('portal.minutesAgo', Math.floor(s / 60));
+    if (s < 86400) return t('portal.hoursAgo', Math.floor(s / 3600));
+    return t('portal.daysAgo', Math.floor(s / 86400));
   }
 
-  function usedLimit(used, limit, remain) {
-    const u = fmtNum(used || 0);
-    if (!limit) return u;
-    const r = remain == null ? '' : t('portal.remaining', fmtNum(remain));
-    return u + ' / ' + fmtNum(limit) + (r ? ' · ' + r : '');
-  }
+  // ---------- State ----------
 
   const state = {
     query: readQuery(),
@@ -240,11 +348,11 @@
     events: [],
     nextCursor: '',
     hasMore: false,
+    retentionDays: 0,
     sse: SSE.CONNECTING,
-    lastEventAt: 0,
-    lastConnectionAt: 0,
     lastEventId: 0,
     seen: new Map(),
+    models: new Set(),
     source: null,
     clock: null,
     reconcile: null
@@ -255,10 +363,7 @@
     const key = String(id);
     if (state.seen.has(key)) return false;
     state.seen.set(key, true);
-    if (state.seen.size > MAX_DEDUPE) {
-      const first = state.seen.keys().next().value;
-      state.seen.delete(first);
-    }
+    if (state.seen.size > MAX_DEDUPE) state.seen.delete(state.seen.keys().next().value);
     return true;
   }
 
@@ -273,46 +378,67 @@
     return true;
   }
 
-  function fillControls() {
-    $('rangeBar').innerHTML = RANGES.map((r) => {
-      const pressed = state.query.range === r ? 'true' : 'false';
-      return '<button type="button" class="range-btn" data-range="' + r + '" aria-pressed="' + pressed + '">' +
-        escapeHtml(t('portal.range.' + r.toLowerCase())) + '</button>';
-    }).join('');
-    show($('customRange'), state.query.range === 'CUSTOM');
-    if (state.query.range === 'CUSTOM') {
-      $('customFrom').value = unixToLocal(state.query.from);
-      $('customTo').value = unixToLocal(state.query.to);
-    }
-    $('filterModel').value = state.query.model;
-    const opt = (value, label) => '<option value="' + escapeHtml(value) + '">' + escapeHtml(label) + '</option>';
-    $('filterEndpoint').innerHTML = opt('', t('portal.all')) + ENDPOINTS.map((e) => opt(e, e)).join('');
-    $('filterEndpoint').value = state.query.endpoint;
-    $('filterStatus').innerHTML = opt('', t('portal.all')) + STATUSES.map((s) => opt(s, t('portal.' + s))).join('');
-    $('filterStatus').value = state.query.status;
-    $('filterStreaming').innerHTML = opt('', t('portal.all')) + opt('true', t('portal.streaming.yes')) + opt('false', t('portal.streaming.no'));
-    $('filterStreaming').value = state.query.streaming;
-    $('filterError').innerHTML = opt('', t('portal.all')) + ERROR_CODES.map((c) => opt(c, t('portal.error.' + c))).join('');
-    $('filterError').value = state.query.error_code;
-    $('metricSel').innerHTML = METRICS.map((m) => opt(m, t('portal.metric.' + m))).join('');
-    $('metricSel').value = state.query.metric;
+  function hasCredits() {
+    const s = state.summary || {};
+    return (s.creditLimit || 0) > 0 || (s.creditsUsed || 0) > 0;
   }
 
+  // ---------- Controls ----------
+
+  function opt(value, label) {
+    return '<option value="' + escapeHtml(value) + '">' + escapeHtml(label) + '</option>';
+  }
+
+  function fillControls() {
+    const q = state.query;
+    $('rangeBar').innerHTML = RANGES.map((r) => '<button type="button" data-range="' + r + '" aria-pressed="' + (q.range === r) + '"' +
+      (r === 'LIVE' ? ' class="live-chip"' : '') + '>' + escapeHtml(t(RANGE_LABEL[r])) + '</button>').join('');
+    show($('customRange'), q.range === 'CUSTOM');
+    if (q.range === 'CUSTOM') {
+      $('customFrom').value = unixToLocal(q.from);
+      $('customTo').value = unixToLocal(q.to);
+    }
+    $('filterModel').value = q.model;
+    $('filterStatus').innerHTML = opt('', t('portal.filter.allStatuses')) +
+      Object.keys(STATUS_LABEL).map((s) => opt(s, t(STATUS_LABEL[s]))).join('');
+    $('filterStatus').value = q.status;
+    $('filterEndpoint').innerHTML = opt('', t('portal.filter.allEndpoints')) +
+      Object.keys(ENDPOINTS).map((e) => opt(e, ENDPOINTS[e])).join('');
+    $('filterEndpoint').value = q.endpoint;
+    $('filterStreaming').innerHTML = opt('', t('portal.filter.allModes')) +
+      opt('true', t('portal.streaming.yes')) + opt('false', t('portal.streaming.no'));
+    $('filterStreaming').value = q.streaming;
+    $('filterError').innerHTML = opt('', t('portal.filter.allErrors')) +
+      Object.keys(ERROR_LABEL).map((c) => opt(c, t(ERROR_LABEL[c]))).join('');
+    $('filterError').value = q.error_code;
+    [['filterModel', q.model], ['filterStatus', q.status], ['filterEndpoint', q.endpoint],
+      ['filterStreaming', q.streaming], ['filterError', q.error_code]].forEach(([id, v]) => $(id).classList.toggle('active', !!v));
+    show($('clearFilters'), hasFilters());
+    fillMetricBar();
+  }
+
+  function fillMetricBar() {
+    if (state.query.metric === 'credits' && !hasCredits()) state.query.metric = 'requests';
+    $('metricBar').innerHTML = METRICS.filter((m) => m !== 'credits' || hasCredits()).map((m) =>
+      '<button type="button" data-metric="' + m + '" aria-pressed="' + (state.query.metric === m) + '">' +
+      escapeHtml(t(METRIC_LABEL[m])) + '</button>').join('');
+  }
+
+  function fillModelOptions() {
+    $('modelOptions').innerHTML = Array.from(state.models).sort().map((m) => '<option value="' + escapeHtml(m) + '"></option>').join('');
+  }
+
+  // ---------- Header, live state, key totals ----------
+
+  // renderLive shows the connection state only. When the key was last used is
+  // in the header, which a live event updates.
   function renderLive() {
     const dot = $('liveDot');
-    const label = $('liveLabel');
     dot.className = 'live-dot';
-    let text = t('portal.sse.' + state.sse.toLowerCase());
-    if (state.sse === SSE.LIVE) {
-      dot.classList.add('ok');
-      if (state.lastEventAt) text = t('portal.sse.liveAgo', ago(state.lastEventAt));
-    } else if (state.sse === SSE.RECONNECTING || state.sse === SSE.CONNECTING) {
-      dot.classList.add('warn');
-      if (state.lastEventAt) text += ' · ' + t('portal.lastUpdate', ago(state.lastEventAt));
-    } else {
-      dot.classList.add('err');
-    }
-    label.textContent = text;
+    if (state.sse === SSE.LIVE) dot.classList.add('ok');
+    else if (state.sse === SSE.RECONNECTING || state.sse === SSE.CONNECTING) dot.classList.add('warn');
+    else dot.classList.add('err');
+    $('liveLabel').textContent = t(SSE_LABEL[state.sse] || SSE_LABEL.CONNECTING);
   }
 
   function renderHeader() {
@@ -321,162 +447,548 @@
     $('dashMasked').textContent = s.keyMasked || '';
     const st = s.status || '';
     const pill = $('dashStatus');
-    pill.textContent = t('portal.status.' + st) || st;
+    pill.textContent = KEY_STATUS_LABEL[st] ? t(KEY_STATUS_LABEL[st]) : st;
     pill.className = 'status-pill ' + st;
-    $('dashExpiry').textContent = s.expiresAt ? t('portal.expires', fmtTime(s.expiresAt)) : '';
-    $('dashReset').textContent = s.nextReset ? t('portal.nextReset', fmtTime(s.nextReset)) : '';
+    show(pill, !!st);
+    const last = toDate(s.lastUsedAt);
+    const lastEl = $('dashLastUsed');
+    lastEl.textContent = last ? t('portal.lastUsedAt', ago(last.getTime())) : t('portal.neverUsed');
+    lastEl.title = last ? fmtDateTime(s.lastUsedAt) : '';
+    $('dashExpiry').textContent = s.expiresAt ? t('portal.expires', fmtDateTime(s.expiresAt)) : '';
+    $('dashReset').textContent = s.nextReset ? t('portal.nextReset', fmtDateTime(s.nextReset)) : '';
   }
 
-  function card(label, value, sub) {
-    return '<div class="card"><div class="label">' + escapeHtml(label) + '</div><div class="value">' +
-      escapeHtml(value) + '</div>' + (sub ? '<div class="muted">' + escapeHtml(sub) + '</div>' : '') + '</div>';
+  // quotaItem draws one limited counter as used / limit with a bar.
+  function quotaItem(label, used, limit, fmt) {
+    const ratio = limit > 0 ? Math.min(1, (used || 0) / limit) : 0;
+    const cls = ratio >= 1 ? ' full' : ratio >= 0.8 ? ' warn' : '';
+    return '<span class="quota" title="' + escapeHtml(fmtNum(used || 0) + ' / ' + fmtNum(limit)) + '">' +
+      '<span>' + escapeHtml(label) + '</span>' +
+      '<span class="quota-bar' + cls + '" role="img" aria-label="' + escapeHtml(fmtPct(ratio)) + '"><i style="width:' + (ratio * 100).toFixed(1) + '%"></i></span>' +
+      '<b>' + escapeHtml(fmt(used || 0) + ' / ' + fmt(limit)) + '</b></span>';
   }
 
-  function renderSummary() {
+  function stat(value, label, title) {
+    return '<span class="tot"' + (title ? ' title="' + escapeHtml(title) + '"' : '') + '><b>' + escapeHtml(value) + '</b><span>' + escapeHtml(label) + '</span></span>';
+  }
+
+  function renderTotals() {
     const s = state.summary;
     if (!s) return;
-    const html = [
-      card(t('portal.credits'), usedLimit(s.creditsUsed, s.creditLimit, s.creditsRemaining)),
-      card(t('portal.tokens'), usedLimit(s.tokensUsed, s.tokenLimit, s.tokensRemaining)),
-      card(t('portal.requestQuota'), usedLimit(s.requestsQuotaConsumed != null ? s.requestsQuotaConsumed : s.requestsUsed, s.requestLimit, s.requestsRemaining), t('portal.requestsConsumedHint')),
-      card(t('portal.requestsAttempted'), fmtNum(s.requestsAttempted || 0), t('portal.requestsAttemptedHint')),
-      card(t('portal.success'), fmtNum(s.requestsSuccess || 0)),
-      card(t('portal.failed'), fmtNum(s.requestsFailed || 0)),
-      card(t('portal.cancelled'), fmtNum(s.requestsCancelled || 0)),
-      card(t('portal.rejected'), fmtNum(s.requestsRejected || 0)),
-      card(t('portal.successRate'), fmtRate(s.successRate)),
-      card(t('portal.avgLatency'), fmtMs(s.avgLatencyMs)),
-      card(t('portal.avgTtfb'), fmtTtfb(s.avgTtfbMs)),
-      card(t('portal.lastUsed'), fmtTime(s.lastUsedAt))
-    ];
-    $('summaryCards').innerHTML = html.join('');
+    $('totalsTitle').textContent = t(PERIOD_LABEL[s.resetPolicy] || PERIOD_LABEL.lifetime);
+    const parts = [];
+    const reqUsed = s.requestsQuotaConsumed != null ? s.requestsQuotaConsumed : s.requestsUsed;
+    if (s.requestLimit > 0) parts.push(quotaItem(t('portal.totals.requestQuota'), reqUsed, s.requestLimit, fmtNum));
+    else parts.push(stat(fmtNum(s.requestsAttempted || 0), t('portal.totals.requests')));
+    parts.push(stat(fmtPct(s.successRate), t('portal.totals.success')));
+    if (s.tokenLimit > 0) parts.push(quotaItem(t('portal.totals.tokenQuota'), s.tokensUsed, s.tokenLimit, fmtCompact));
+    else parts.push(stat(fmtCompact(s.tokensUsed || 0), t('portal.totals.tokens'), fmtNum(s.tokensUsed || 0)));
+    if (s.creditLimit > 0) parts.push(quotaItem(t('portal.totals.creditQuota'), s.creditsUsed, s.creditLimit, fmtCompact));
+    else if (s.creditsUsed > 0) parts.push(stat(fmtCompact(s.creditsUsed), t('portal.totals.credits'), fmtNum(s.creditsUsed)));
+    if (!(s.requestLimit > 0) && !(s.tokenLimit > 0) && !(s.creditLimit > 0)) {
+      parts.push('<span class="muted">' + escapeHtml(t('portal.totals.noLimit')) + '</span>');
+    }
+    $('totalsBody').innerHTML = parts.join('');
   }
 
-  function pointValue(p, metric) {
+  // ---------- Range figures (KPI tiles) ----------
+
+  // rangeTotals adds the /usage points up. Averages are weighted by the count
+  // each bucket's average was taken over, so the result equals the average of
+  // the requests themselves.
+  function rangeTotals() {
+    const a = {
+      attempted: 0, quota: 0, ok: 0, failed: 0, cancelled: 0, rejected: 0, input: 0, output: 0, total: 0, credits: 0,
+      latSum: 0, latN: 0, ttfbSum: 0, ttfbN: 0, read: 0, write: 0, cacheIn: 0
+    };
+    ((state.series && state.series.points) || []).forEach((p) => {
+      const quota = p.requestsQuotaConsumed || 0;
+      a.attempted += p.requestsAttempted || 0;
+      a.quota += quota;
+      a.ok += p.requestsSuccess || 0;
+      a.failed += p.requestsFailed || 0;
+      a.cancelled += p.requestsCancelled || 0;
+      a.rejected += p.requestsRejected || 0;
+      a.input += p.inputTokens || 0;
+      a.output += p.outputTokens || 0;
+      a.total += p.totalTokens || 0;
+      a.credits += p.credits || 0;
+      if (p.avgLatencyMs != null && quota) { a.latSum += p.avgLatencyMs * quota; a.latN += quota; }
+      const tn = p.ttfbSamples != null ? p.ttfbSamples : quota;
+      if (p.avgTtfbMs != null && tn) { a.ttfbSum += p.avgTtfbMs * tn; a.ttfbN += tn; }
+      a.read += p.cacheReadTokens || 0;
+      a.write += p.cacheWriteTokens || 0;
+      a.cacheIn += p.cacheInputTokens || 0;
+    });
+    return a;
+  }
+
+  function chip(cls, label, value) {
+    return '<span><i class="dot ' + cls + '"></i>' + escapeHtml(label) + ' <b>' + escapeHtml(value) + '</b></span>';
+  }
+
+  function shareBar(parts, label) {
+    const sum = parts.reduce((x, p) => x + p[1], 0);
+    if (!sum) return '<div class="share" aria-hidden="true"></div>';
+    return '<div class="share" role="img" aria-label="' + escapeHtml(label) + '">' +
+      parts.filter((p) => p[1] > 0).map((p) => '<i class="' + p[0] + '" style="flex-grow:' + p[1] + '"></i>').join('') + '</div>';
+  }
+
+  function kpi(label, valueHtml, subHtml, na) {
+    return '<div class="kpi"><div class="kpi-label"><span>' + escapeHtml(label) + '</span></div>' +
+      '<div class="kpi-value' + (na ? ' na' : '') + '">' + valueHtml + '</div>' +
+      (subHtml ? '<div class="kpi-sub-wrap">' + subHtml + '</div>' : '') + '</div>';
+  }
+
+  function scopeLabel() {
+    const q = state.query;
+    if (q.range === 'CUSTOM' && q.from && q.to) {
+      const f = toDate(Number(q.from));
+      const e = toDate(Number(q.to));
+      if (f && e) return t('portal.scope.custom', fmtShortDate(f) + ' ' + fmtClock(f), fmtShortDate(e) + ' ' + fmtClock(e));
+    }
+    return t(SCOPE_LABEL[q.range] || SCOPE_LABEL['24H']);
+  }
+
+  function renderKpis() {
+    const a = rangeTotals();
+    const scope = scopeLabel();
+    const tiles = [];
+
+    // Requests, with the outcome split; success rate is over requests that
+    // reached a provider (rejected ones never did).
+    const settled = a.ok + a.failed + a.cancelled;
+    const outcomes = [['c-ok', a.ok], ['c-fail', a.failed], ['c-cancel', a.cancelled], ['c-rej', a.rejected]];
+    const reqChips = [chip('c-ok', t('portal.success'), fmtNum(a.ok))];
+    if (a.failed) reqChips.push(chip('c-fail', t('portal.failed'), fmtNum(a.failed)));
+    if (a.cancelled) reqChips.push(chip('c-cancel', t('portal.cancelled'), fmtNum(a.cancelled)));
+    if (a.rejected) reqChips.push(chip('c-rej', t('portal.rejected'), fmtNum(a.rejected)));
+    tiles.push(kpi(t('portal.kpi.requests'),
+      escapeHtml(fmtNum(a.attempted)) + (settled ? '<small>' + escapeHtml(t('portal.kpi.successRate', fmtPct(a.ok / settled))) + '</small>' : ''),
+      shareBar(outcomes, reqChips.map((c) => c.replace(/<[^>]+>/g, '')).join(', ')) + '<div class="kpi-sub">' + reqChips.join('') + '</div>'));
+
+    // Tokens.
+    const tokSub = [chip('c-in', t('portal.kpi.input'), fmtCompact(a.input)), chip('c-out', t('portal.kpi.output'), fmtCompact(a.output))];
+    if (hasCredits()) tokSub.push(chip('c-lat', t('portal.kpi.credits'), fmtCompact(a.credits)));
+    tiles.push(kpi(t('portal.kpi.tokens'), '<span title="' + escapeHtml(fmtNum(a.total)) + '">' + escapeHtml(fmtCompact(a.total)) + '</span>',
+      shareBar([['c-in', a.input], ['c-out', a.output]], '') + '<div class="kpi-sub">' + tokSub.join('') + '</div>'));
+
+    // Cache: read share of the input of requests whose upstream reported cache.
+    if (a.cacheIn > 0) {
+      const unc = Math.max(0, a.cacheIn - a.read - a.write);
+      const cacheChips = [chip('c-read', t('portal.cache.read'), fmtCompact(a.read)), chip('c-write', t('portal.cache.write'), fmtCompact(a.write)),
+        chip('c-unc', t('portal.cache.uncached'), fmtCompact(unc))];
+      tiles.push(kpi(t('portal.kpi.cache'), escapeHtml(fmtPct(a.read / a.cacheIn)),
+        shareBar([['c-read', a.read], ['c-write', a.write], ['c-unc', unc]], cacheChips.map((c) => c.replace(/<[^>]+>/g, '')).join(', ')) +
+        '<div class="kpi-sub">' + cacheChips.join('') + '</div>'));
+    } else {
+      tiles.push(kpi(t('portal.kpi.cache'), escapeHtml(t('portal.na')),
+        '<div class="kpi-sub">' + escapeHtml(t(a.attempted ? 'portal.kpi.noCache' : 'portal.kpi.noRequests')) + '</div>', true));
+    }
+
+    // Latency.
+    const lat = a.latN ? a.latSum / a.latN : null;
+    const ttfb = a.ttfbN ? a.ttfbSum / a.ttfbN : null;
+    tiles.push(kpi(t('portal.kpi.latency'), escapeHtml(fmtMs(lat)),
+      '<div class="kpi-sub"><span>' + escapeHtml(t('portal.kpi.ttfb')) + ' <b>' + escapeHtml(fmtMs(ttfb)) + '</b></span></div>', lat == null));
+
+    $('kpis').innerHTML = tiles.join('');
+    $('kpis').setAttribute('aria-label', t('portal.summary') + ' — ' + scope);
+    qsa('.kpi-label', $('kpis')).forEach((el) => { el.insertAdjacentHTML('beforeend', '<em>' + escapeHtml(scope) + '</em>'); });
+  }
+
+  // ---------- Chart ----------
+
+  // segmentsFor returns the stacked parts of one bar for the chosen metric.
+  function segmentsFor(metric, cacheSeen) {
+    const n = (v) => (v == null ? 0 : Number(v) || 0);
     switch (metric) {
-      case 'requests_attempted': return p.requestsAttempted;
-      case 'requests_quota_consumed': return p.requestsQuotaConsumed;
-      case 'input_tokens': return p.inputTokens;
-      case 'output_tokens': return p.outputTokens;
-      case 'total_tokens': return p.totalTokens;
-      case 'credits': return p.credits;
-      case 'success_rate': return p.successRate;
-      case 'latency': return p.avgLatencyMs;
-      case 'ttfb': return p.avgTtfbMs;
-      default: return null;
+      case 'requests':
+        return [
+          { cls: 'c-ok', label: t('portal.success'), value: (p) => n(p.requestsSuccess) },
+          { cls: 'c-fail', label: t('portal.failed'), value: (p) => n(p.requestsFailed) },
+          { cls: 'c-cancel', label: t('portal.cancelled'), value: (p) => n(p.requestsCancelled) },
+          { cls: 'c-rej', label: t('portal.rejected'), value: (p) => n(p.requestsRejected) }
+        ];
+      case 'tokens':
+        return cacheSeen ? [
+          { cls: 'c-read', label: t('portal.cache.read'), value: (p) => n(p.cacheReadTokens) },
+          { cls: 'c-in', label: t('portal.cache.active'), value: (p) => Math.max(0, n(p.inputTokens) - n(p.cacheReadTokens)) },
+          { cls: 'c-out', label: t('portal.kpi.output'), value: (p) => n(p.outputTokens) }
+        ] : [
+          { cls: 'c-in', label: t('portal.kpi.input'), value: (p) => n(p.inputTokens) },
+          { cls: 'c-out', label: t('portal.kpi.output'), value: (p) => n(p.outputTokens) }
+        ];
+      case 'cache':
+        return [{ cls: 'c-read', label: t('portal.cache.hit'), value: (p) => (n(p.cacheInputTokens) ? n(p.cacheReadTokens) * 100 / n(p.cacheInputTokens) : null) }];
+      case 'latency':
+        return [{ cls: 'c-lat', label: t('portal.metric.latency'), value: (p) => p.avgLatencyMs }];
+      case 'ttfb':
+        return [{ cls: 'c-lat', label: t('portal.metric.ttfb'), value: (p) => p.avgTtfbMs }];
+      case 'success_rate':
+        return [{
+          cls: 'c-ok', label: t('portal.metric.success_rate'), value: (p) => {
+            const settled = n(p.requestsSuccess) + n(p.requestsFailed) + n(p.requestsCancelled);
+            return settled ? n(p.requestsSuccess) * 100 / settled : null;
+          }
+        }];
+      case 'credits':
+        return [{ cls: 'c-lat', label: t('portal.metric.credits'), value: (p) => n(p.credits) }];
+      default:
+        return [];
     }
   }
+
+  function metricFormat(metric) {
+    if (metric === 'latency' || metric === 'ttfb') return fmtMs;
+    if (metric === 'cache' || metric === 'success_rate') return (v) => (v == null ? t('portal.na') : Math.round(v * 10) / 10 + '%');
+    if (metric === 'requests') return fmtNum;
+    return fmtCompact;
+  }
+
+  // niceTop rounds the tallest bar up to 1, 1.5, 2, 3, 4, 5, 6 or 8 times a power
+  // of ten, so the top and middle labels are round numbers.
+  function niceTop(max) {
+    if (!(max > 0)) return 1;
+    const p = Math.pow(10, Math.floor(Math.log10(max)));
+    for (const m of [1, 1.5, 2, 3, 4, 5, 6, 8]) {
+      if (m * p >= max) return m * p;
+    }
+    return 10 * p;
+  }
+
+  const TICK_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 10080].map((m) => m * 60);
+
+  // timeTicks picks the bars to label: those starting on a round local time, at
+  // the smallest spacing that gives at most six labels.
+  function timeTicks(points, bucket) {
+    const n = points.length;
+    for (const step of TICK_STEPS) {
+      if (step < bucket) continue;
+      const idx = [];
+      points.forEach((p, i) => {
+        const local = p.t - new Date(p.t * 1000).getTimezoneOffset() * 60;
+        if (local % step === 0) idx.push(i);
+      });
+      if (idx.length > 6) continue;
+      if (idx.length >= 2) return idx;
+      break;
+    }
+    return Array.from(new Set([0, 0.25, 0.5, 0.75, 1].map((f) => Math.min(n - 1, Math.round(f * (n - 1))))));
+  }
+
+  function tickLabel(sec, withDate) {
+    const d = new Date(sec * 1000);
+    return withDate ? fmtShortDate(d) + (d.getHours() || d.getMinutes() ? ' ' + fmtClock(d) : '') : fmtClock(d);
+  }
+
+  const chart = { points: [], segs: [], fmt: null, bucket: 60, withDate: false, active: -1 };
 
   function renderChart() {
-    const svg = $('chart');
+    const host = $('chart');
     const series = state.series;
     const metric = state.query.metric;
-    if (!series || !series.points || !series.points.length) {
-      svg.innerHTML = '<text x="400" y="96" text-anchor="middle" fill="currentColor" opacity="0.45" font-size="14">' + escapeHtml(t('portal.empty')) + '</text>';
-      $('chartMeta').textContent = '';
+    const meta = [];
+    if (series && series.resolution && BUCKET_LABEL[series.resolution]) meta.push(t(BUCKET_LABEL[series.resolution]));
+    if (series && series.truncated) meta.push(t('portal.truncated'));
+    $('chartMeta').textContent = meta.join(' · ');
+    qsa('button', $('metricBar')).forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.metric === metric)));
+
+    const points = (series && series.points) || [];
+    const cacheSeen = points.some((p) => (p.cacheInputTokens || 0) > 0);
+    const segs = segmentsFor(metric, cacheSeen);
+    const totals = points.map((p) => segs.reduce((s, g) => s + Math.max(0, Number(g.value(p)) || 0), 0));
+    const anyRequests = points.some((p) => (p.requestsAttempted || 0) > 0);
+    if (!points.length || !anyRequests || (metric === 'cache' && !cacheSeen)) {
+      const msg = !anyRequests ? t('portal.chart.empty') : t('portal.kpi.noCache');
+      host.innerHTML = '<div class="chart-empty">' + escapeHtml(msg) + '</div>';
+      chart.points = [];
       return;
     }
-    const nullable = metric === 'ttfb' || metric === 'latency' || metric === 'success_rate';
-    const pts = series.points.map((p) => ({ t: p.t, v: pointValue(p, metric) }))
-      .filter((p) => !nullable || p.v != null);
-    if (!pts.length) {
-      svg.innerHTML = '<text x="400" y="96" text-anchor="middle" fill="currentColor" opacity="0.45" font-size="14">' + escapeHtml(t('portal.empty')) + '</text>';
-      return;
-    }
-    const w = 800, h = 180, pad = 18;
-    const ys = pts.map((p) => Number(p.v) || 0);
-    const max = Math.max(0, ...ys);
-    if (max <= 0) {
-      svg.innerHTML = '<text x="400" y="96" text-anchor="middle" fill="currentColor" opacity="0.45" font-size="14">' + escapeHtml(t('portal.empty')) + '</text>';
-      const bits = [t('portal.resolution', series.resolution || ''), series.source || ''];
-      $('chartMeta').textContent = bits.filter(Boolean).join(' · ');
-      renderRetention(series);
-      return;
-    }
-    const step = (w - pad * 2) / Math.max(1, pts.length - 1);
-    let d = '';
-    pts.forEach((p, i) => {
-      const x = pad + i * step;
-      const y = h - pad - (Number(p.v) / max) * (h - pad * 2);
-      d += (i ? ' L ' : 'M ') + x + ' ' + y;
+    const fmt = metricFormat(metric);
+    const fixed = metric === 'cache' || metric === 'success_rate';
+    const top = fixed ? 100 : niceTop(Math.max(...totals));
+    const n = points.length;
+    const bucket = (series && series.bucketSeconds) || 60;
+    const withDate = !sameDay(new Date(points[0].t * 1000), new Date(points[n - 1].t * 1000));
+    const W = 1000;
+    const slot = W / n;
+    const bw = Math.max(0.6, slot * 0.78);
+    let bars = '';
+    points.forEach((p, i) => {
+      let y = 100;
+      segs.forEach((g) => {
+        const v = Math.max(0, Number(g.value(p)) || 0);
+        if (!v) return;
+        const h = Math.max(0.8, v / top * 100);
+        y -= h;
+        bars += '<rect class="bc-seg ' + g.cls + '" x="' + (i * slot + (slot - bw) / 2).toFixed(2) + '" y="' + y.toFixed(2) +
+          '" width="' + bw.toFixed(2) + '" height="' + h.toFixed(2) + '"></rect>';
+      });
     });
-    svg.innerHTML = '<path d="' + d + '" fill="none" stroke="currentColor" stroke-width="2" />';
-    const bits = [
-      t('portal.resolution', series.resolution || ''),
-      series.source || ''
-    ];
-    $('chartMeta').textContent = bits.filter(Boolean).join(' · ');
-    renderRetention(series);
+    const ticks = timeTicks(points, bucket).map((i) => {
+      const at = (i + 0.5) / n;
+      const edge = at < 0.06 ? ' class="start"' : at > 0.94 ? ' class="end"' : '';
+      return '<span' + edge + ' style="left:' + (at * 100).toFixed(2) + '%">' + escapeHtml(tickLabel(points[i].t, withDate)) + '</span>';
+    }).join('');
+    const legend = segs.length > 1
+      ? '<div class="bc-legend">' + segs.filter((g) => points.some((p) => (Number(g.value(p)) || 0) > 0))
+        .map((g) => '<span><i class="dot ' + g.cls + '"></i>' + escapeHtml(g.label) + '</span>').join('') + '</div>'
+      : '';
+    host.innerHTML =
+      '<div class="bc">' +
+        '<div class="bc-y"><span>' + escapeHtml(fmt(top)) + '</span><span>' + escapeHtml(fmt(top / 2)) + '</span><span>' + escapeHtml(fmt(0)) + '</span></div>' +
+        '<div class="bc-plot" tabindex="0" role="group" aria-roledescription="chart" aria-label="' + escapeHtml(t(METRIC_LABEL[metric]) + ' — ' + scopeLabel()) + '">' +
+          '<div class="bc-grid" style="top:0"></div><div class="bc-grid" style="top:50%"></div>' +
+          '<div class="bc-hover" hidden></div>' +
+          '<svg class="bc-svg" viewBox="0 0 ' + W + ' 100" preserveAspectRatio="none" aria-hidden="true">' + bars + '</svg>' +
+          '<div class="bc-tip" role="tooltip" hidden></div>' +
+        '</div>' +
+        '<div class="bc-x">' + ticks + '</div>' + legend +
+      '</div>';
+    Object.assign(chart, { points, segs, fmt, bucket, withDate, active: -1 });
   }
 
-  function renderRetention(meta) {
-    if (!meta) return;
-    const days = meta.dataRetention && meta.dataRetention.rawEventsDays;
-    const parts = [];
-    if (days) parts.push(t('portal.retentionHistory', days));
-    if (meta.truncated) parts.push(t('portal.truncated'));
-    notice(parts.join(' '));
+  function chartTip(i) {
+    const p = chart.points[i];
+    const start = new Date(p.t * 1000);
+    const end = new Date((p.t + chart.bucket) * 1000);
+    const head = (chart.withDate || chart.bucket >= 86400 ? fmtShortDate(start) + ' ' : '') + fmtClock(start) + ' – ' + fmtClock(end);
+    const rows = chart.segs.map((g) => {
+      const v = g.value(p);
+      return '<div class="bc-tip-row"><span><i class="dot ' + g.cls + '"></i>' + escapeHtml(g.label) + '</span><b>' +
+        escapeHtml(v == null ? t('portal.na') : chart.fmt(v)) + '</b></div>';
+    }).join('');
+    const req = '<div class="bc-tip-row"><span>' + escapeHtml(t('portal.kpi.requests')) + '</span><b>' + escapeHtml(fmtNum(p.requestsAttempted || 0)) + '</b></div>';
+    return '<strong>' + escapeHtml(head) + '</strong>' + rows + (state.query.metric === 'requests' ? '' : req);
   }
 
-  function statusClass(st) {
-    return st === 'success' ? 'status-ok' : 'status-bad';
+  function chartShow(i) {
+    const host = $('chart');
+    const plot = host.querySelector('.bc-plot');
+    const tip = host.querySelector('.bc-tip');
+    const hover = host.querySelector('.bc-hover');
+    if (!plot || !tip || !hover || !chart.points.length) return;
+    if (chart.active === i && !tip.hidden) return;
+    chart.active = i;
+    const n = chart.points.length;
+    tip.innerHTML = chartTip(i);
+    tip.hidden = false;
+    hover.hidden = false;
+    hover.style.left = (i * 100 / n).toFixed(3) + '%';
+    hover.style.width = Math.max(100 / n, 0.4).toFixed(3) + '%';
+    const w = plot.clientWidth;
+    const center = (i + 0.5) * w / n;
+    tip.style.left = Math.max(0, Math.min(w - tip.offsetWidth, center - tip.offsetWidth / 2)) + 'px';
+  }
+
+  function chartHide() {
+    chart.active = -1;
+    const host = $('chart');
+    const tip = host.querySelector('.bc-tip');
+    const hover = host.querySelector('.bc-hover');
+    if (tip) tip.hidden = true;
+    if (hover) hover.hidden = true;
+  }
+
+  function bindChart() {
+    const host = $('chart');
+    const indexAt = (e) => {
+      const plot = e.target.closest && e.target.closest('.bc-plot');
+      if (!plot || !chart.points.length) return -1;
+      const r = plot.getBoundingClientRect();
+      return Math.max(0, Math.min(chart.points.length - 1, Math.floor((e.clientX - r.left) / r.width * chart.points.length)));
+    };
+    host.addEventListener('pointermove', (e) => {
+      const i = indexAt(e);
+      if (i < 0) chartHide(); else chartShow(i);
+    });
+    host.addEventListener('pointerleave', chartHide);
+    host.addEventListener('keydown', (e) => {
+      if (!chart.points.length || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+      e.preventDefault();
+      const cur = chart.active < 0 ? chart.points.length - 1 : chart.active + (e.key === 'ArrowRight' ? 1 : -1);
+      chartShow(Math.max(0, Math.min(chart.points.length - 1, cur)));
+    });
+    host.addEventListener('focusout', chartHide);
+  }
+
+  // ---------- Request history ----------
+
+  // inCell renders the input figure. Without cache figures it is the plain
+  // input total. With them it reads like the admin Activity table: the total is
+  // struck once a cache read is involved, the hit rate sits beside it, and below
+  // are the input actually processed this turn and any cache write.
+  function inCell(ev) {
+    const total = ev.inputTokens;
+    const read = ev.cacheReadTokens;
+    const write = ev.cacheWriteTokens;
+    const est = ev.usageEstimated ? '<span class="est" title="' + escapeHtml(t('portal.estimated')) + '">~</span>' : '';
+    if (read == null && write == null) {
+      return est + '<span title="' + escapeHtml(fmtNum(total)) + '">' + escapeHtml(fmtCompact(total)) + '</span>';
+    }
+    const r = read || 0;
+    const w = write || 0;
+    const rest = Math.max(0, (total || 0) - r - w);
+    const active = Math.max(0, (total || 0) - r);
+    const hit = total > 0 && read != null ? Math.round(r * 100 / total) : null;
+    const lines = [t('portal.cache.total') + ': ' + fmtNum(total)];
+    if (read != null) lines.push(t('portal.cache.read') + ': ' + fmtNum(r));
+    if (write != null) lines.push(t('portal.cache.write') + ': ' + fmtNum(w));
+    lines.push(t(read != null && write != null ? 'portal.cache.uncached' : 'portal.cache.other') + ': ' + fmtNum(rest));
+    if (hit != null) lines.push(t('portal.cache.hit') + ': ' + hit + '%');
+    lines.push('', t('portal.cache.active') + ': ' + fmtNum(active) + ' — ' + t('portal.cache.activeHint'));
+    const sr = (key) => '<span class="sr-only">' + escapeHtml(t(key)) + ' </span>';
+    return '<span class="in-cell" title="' + escapeHtml(lines.join('\n')) + '">' +
+      '<span class="in-head"><span class="in-total' + (r > 0 ? ' old' : '') + '">' + sr('portal.cache.total') + est + escapeHtml(fmtCompact(total)) + '</span>' +
+        (hit != null ? '<span class="in-hit">' + sr('portal.cache.hit') + hit + '%</span>' : '') + '</span>' +
+      '<span class="in-sub"><span class="in-active">' + sr('portal.cache.active') + ICON_BOLT + escapeHtml(fmtCompact(active)) + '</span>' +
+        (w > 0 ? '<span class="in-write">+' + escapeHtml(fmtCompact(w)) + ' ' + escapeHtml(t('portal.cache.writeShort')) + '</span>' : '') + '</span>' +
+      '</span>';
+  }
+
+  function rowHtml(ev, fresh) {
+    const d = toDate(ev.timestamp);
+    const time = d ? '<span class="cell-time" title="' + escapeHtml(fmtDateTime(ev.timestamp)) + '">' + escapeHtml(fmtClock(d, true)) + '</span>' +
+      (sameDay(d, new Date()) ? '' : '<span class="cell-sub">' + escapeHtml(fmtShortDate(d)) + '</span>') : escapeHtml(t('portal.na'));
+    const id = ev.requestId || '';
+    const req = id
+      ? '<span class="req"><code title="' + escapeHtml(id) + '">' + escapeHtml(id.slice(0, 8)) + '</code>' +
+        '<button type="button" class="copy-btn" data-copy="' + escapeHtml(id) + '" title="' + escapeHtml(t('portal.copyId')) + '" aria-label="' +
+        escapeHtml(t('portal.copyId') + ' ' + id) + '">' + ICON_COPY + '</button></span>'
+      : escapeHtml(t('portal.na'));
+    const model = ev.model || ev.effectiveModel || ev.clientModel || '';
+    const route = [ENDPOINTS[ev.endpoint] || ev.endpoint || '', ev.streaming ? t('portal.streaming.yes') : t('portal.streaming.no')].filter(Boolean).join(' · ');
+    const st = ev.status || '';
+    const err = ev.errorCode ? (ERROR_LABEL[ev.errorCode] ? t(ERROR_LABEL[ev.errorCode]) : ev.errorCode) : '';
+    const errSub = err || (st !== 'success' && ev.statusCode ? 'HTTP ' + ev.statusCode : '');
+    const ttfb = ev.ttfbMs != null ? '<span class="cell-sub">' + escapeHtml(t('portal.kpi.ttfb')) + ' ' + escapeHtml(fmtMs(ev.ttfbMs)) + '</span>' : '';
+    return '<tr' + (fresh ? ' class="fresh"' : '') + '>' +
+      '<td>' + time + '</td>' +
+      '<td>' + req + '</td>' +
+      '<td><span class="model">' + escapeHtml(model || t('portal.na')) + '</span><span class="cell-sub">' + escapeHtml(route) + '</span></td>' +
+      '<td><span class="st st-' + escapeHtml(st) + '">' + escapeHtml(STATUS_LABEL[st] ? t(STATUS_LABEL[st]) : st) + '</span>' +
+        (errSub ? '<span class="cell-sub" title="' + escapeHtml(errSub) + '">' + escapeHtml(errSub) + '</span>' : '') + '</td>' +
+      '<td class="num">' + inCell(ev) + '</td>' +
+      '<td class="num"><span title="' + escapeHtml(fmtNum(ev.outputTokens)) + '">' + escapeHtml(fmtCompact(ev.outputTokens)) + '</span></td>' +
+      '<td class="num col-credits">' + escapeHtml(fmtNum(ev.credits || 0)) + '</td>' +
+      '<td class="num">' + escapeHtml(fmtMs(ev.latencyMs)) + ttfb + '</td>' +
+      '</tr>';
+  }
+
+  function emptyRow() {
+    return '<tr><td colspan="8" class="empty">' + escapeHtml(t(hasFilters() ? 'portal.emptyFiltered' : 'portal.empty')) + '</td></tr>';
   }
 
   function renderEvents() {
-    const rows = $('eventRows');
-    if (!state.events.length) {
-      rows.innerHTML = '<tr><td colspan="13" class="empty">' + escapeHtml(t('portal.empty')) + '</td></tr>';
-      show($('loadMore'), false);
-      return;
-    }
-    rows.innerHTML = state.events.map((ev) => {
-      return '<tr>' +
-        '<td>' + escapeHtml(fmtTime(ev.timestamp)) + '</td>' +
-        '<td class="mono muted">' + escapeHtml(ev.requestId || '') + '</td>' +
-        '<td>' + escapeHtml(ev.endpoint || '') + '</td>' +
-        '<td>' + escapeHtml(ev.model || ev.effectiveModel || ev.clientModel || '') + '</td>' +
-        '<td class="' + statusClass(ev.status) + '">' + escapeHtml(t('portal.' + (ev.status || '')) || ev.status || '') + '</td>' +
-        '<td>' + fmtNum(ev.inputTokens) + '</td>' +
-        '<td>' + fmtNum(ev.outputTokens) + '</td>' +
-        '<td>' + fmtNum(ev.totalTokens) + '</td>' +
-        '<td>' + fmtNum(ev.credits) + '</td>' +
-        '<td>' + fmtMs(ev.latencyMs) + '</td>' +
-        '<td>' + fmtTtfb(ev.ttfbMs) + '</td>' +
-        '<td>' + escapeHtml(ev.streaming ? t('portal.yes') : t('portal.no')) + '</td>' +
-        '<td>' + escapeHtml(ev.errorCode ? t('portal.error.' + ev.errorCode) : '') + '</td>' +
-        '</tr>';
-    }).join('');
+    $('eventTable').classList.toggle('no-credits', !hasCredits());
+    $('eventRows').innerHTML = state.events.length ? state.events.map((ev) => rowHtml(ev, false)).join('') : emptyRow();
     show($('loadMore'), !!state.hasMore);
+    renderRetention();
   }
 
+  function prependEvent(ev) {
+    const rows = $('eventRows');
+    if (state.events.length === 1) rows.innerHTML = '';
+    rows.insertAdjacentHTML('afterbegin', rowHtml(ev, true));
+  }
+
+  function renderRetention() {
+    $('historyNote').textContent = state.retentionDays ? t('portal.retentionHistory', state.retentionDays) : '';
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (e) { /* fall back below */ }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  async function onCopyClick(btn) {
+    const ok = await copyText(btn.dataset.copy || '');
+    const msg = ok ? t('portal.copied') : t('portal.copyFailed');
+    $('copyLive').textContent = msg;
+    btn.title = msg;
+    if (!ok) return;
+    btn.classList.add('done');
+    btn.innerHTML = ICON_CHECK;
+    clearTimeout(btn._reset);
+    btn._reset = setTimeout(() => {
+      btn.classList.remove('done');
+      btn.innerHTML = ICON_COPY;
+      btn.title = t('portal.copyId');
+    }, 1500);
+  }
+
+  // ---------- Live updates ----------
+
+  function emptyPoint(t0) {
+    return {
+      t: t0, requestsAttempted: 0, requestsQuotaConsumed: 0, requestsSuccess: 0, requestsFailed: 0,
+      requestsCancelled: 0, requestsRejected: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, credits: 0,
+      successRate: null, avgLatencyMs: null, avgTtfbMs: null, ttfbSamples: 0,
+      cacheReadTokens: 0, cacheWriteTokens: 0, cacheInputTokens: 0
+    };
+  }
+
+  // applyEventToSeries folds one live event into the short-range series, keeping
+  // the window and the averages the way the server computes them.
   function applyEventToSeries(ev) {
     const series = state.series;
-    if (!series || !series.bucketSeconds || !eventInRange(ev)) return;
-    if (state.query.range !== 'LIVE' && state.query.range !== '1H' && state.query.range !== '6H') return;
+    const span = RANGE_SECONDS[state.query.range];
+    if (!series || !series.bucketSeconds || !span || !series.points) return;
     const ts = Date.parse(ev.timestamp);
     if (Number.isNaN(ts)) return;
-    const bucket = Math.floor(Math.floor(ts / 1000) / series.bucketSeconds) * series.bucketSeconds;
-    let p = series.points.find((x) => x.t === bucket);
+    const bs = series.bucketSeconds;
+    const bucket = Math.floor(ts / 1000 / bs) * bs;
+    const pts = series.points;
+    let p = pts.find((x) => x.t === bucket);
     if (!p) {
-      p = {
-        t: bucket, requestsAttempted: 0, requestsQuotaConsumed: 0, requestsSuccess: 0,
-        requestsFailed: 0, requestsCancelled: 0, requestsRejected: 0, inputTokens: 0,
-        outputTokens: 0, totalTokens: 0, credits: 0, successRate: null, avgLatencyMs: null, avgTtfbMs: null
-      };
-      series.points.push(p);
-      series.points.sort((a, b) => a.t - b.t);
+      if (pts.length && bucket < pts[0].t) return;
+      let last = pts.length ? pts[pts.length - 1].t : bucket - bs;
+      while (last + bs <= bucket) { last += bs; pts.push(emptyPoint(last)); }
+      p = pts[pts.length - 1];
+      const cut = Math.floor(Date.now() / 1000) - span;
+      while (pts.length && pts[0].t + bs <= cut) pts.shift();
     }
-    p.requestsAttempted += 1;
-    if (ev.status !== 'rejected') p.requestsQuotaConsumed += 1;
-    if (ev.status === 'success') p.requestsSuccess += 1;
-    if (ev.status === 'failed') p.requestsFailed += 1;
-    if (ev.status === 'cancelled') p.requestsCancelled += 1;
-    if (ev.status === 'rejected') p.requestsRejected += 1;
-    p.inputTokens += ev.inputTokens || 0;
-    p.outputTokens += ev.outputTokens || 0;
-    p.totalTokens += ev.totalTokens || 0;
-    p.credits += ev.credits || 0;
-    renderChart();
+    const rejected = ev.status === 'rejected';
+    const quotaBefore = p.requestsQuotaConsumed || 0;
+    p.requestsAttempted = (p.requestsAttempted || 0) + 1;
+    if (!rejected) {
+      p.requestsQuotaConsumed = quotaBefore + 1;
+      if (ev.latencyMs != null) p.avgLatencyMs = ((p.avgLatencyMs || 0) * quotaBefore + Number(ev.latencyMs)) / (quotaBefore + 1);
+    }
+    if (ev.status === 'success') p.requestsSuccess = (p.requestsSuccess || 0) + 1;
+    if (ev.status === 'failed') p.requestsFailed = (p.requestsFailed || 0) + 1;
+    if (ev.status === 'cancelled') p.requestsCancelled = (p.requestsCancelled || 0) + 1;
+    if (rejected) p.requestsRejected = (p.requestsRejected || 0) + 1;
+    if (ev.ttfbMs != null) {
+      const tn = p.ttfbSamples != null ? p.ttfbSamples : quotaBefore;
+      p.avgTtfbMs = ((p.avgTtfbMs || 0) * tn + Number(ev.ttfbMs)) / (tn + 1);
+      p.ttfbSamples = tn + 1;
+    }
+    p.inputTokens = (p.inputTokens || 0) + (ev.inputTokens || 0);
+    p.outputTokens = (p.outputTokens || 0) + (ev.outputTokens || 0);
+    p.totalTokens = (p.totalTokens || 0) + (ev.totalTokens || 0);
+    p.credits = (p.credits || 0) + (ev.credits || 0);
+    if (ev.cacheReadTokens != null || ev.cacheWriteTokens != null) {
+      p.cacheReadTokens = (p.cacheReadTokens || 0) + (ev.cacheReadTokens || 0);
+      p.cacheWriteTokens = (p.cacheWriteTokens || 0) + (ev.cacheWriteTokens || 0);
+      p.cacheInputTokens = (p.cacheInputTokens || 0) + (ev.inputTokens || 0);
+    }
   }
 
   function applyEventToSummary(ev) {
@@ -493,40 +1005,41 @@
     if (ev.status === 'rejected') s.requestsRejected = (s.requestsRejected || 0) + 1;
     s.tokensUsed = (s.tokensUsed || 0) + (ev.totalTokens || 0);
     s.creditsUsed = (s.creditsUsed || 0) + (ev.credits || 0);
-    s.lastUsedAt = Math.floor(Date.now() / 1000);
+    // A replayed event can be older than the last use already shown.
+    const ts = Date.parse(ev.timestamp);
+    s.lastUsedAt = Math.max(Number(s.lastUsedAt) || 0, Math.floor((Number.isNaN(ts) ? Date.now() : ts) / 1000));
     const consumed = (s.requestsSuccess || 0) + (s.requestsFailed || 0) + (s.requestsCancelled || 0);
     s.successRate = consumed ? (s.requestsSuccess || 0) / consumed : 0;
-    renderSummary();
-    renderHeader();
   }
 
-  function ingestEvent(ev, fromLive) {
+  function ingestEvent(ev) {
     if (!ev || !remember(ev.eventId)) return;
-    if (ev.eventId) state.lastEventId = ev.eventId;
-    state.lastEventAt = Date.now();
-    if (!eventInRange(ev)) {
-      renderLive();
-      return;
-    }
-    const idx = state.events.findIndex((e) => e.eventId && e.eventId === ev.eventId);
-    if (idx < 0) state.events.unshift(ev);
-    if (fromLive) {
+    if (ev.eventId && ev.eventId > state.lastEventId) state.lastEventId = ev.eventId;
+    applyEventToSummary(ev);
+    renderHeader();
+    renderTotals();
+    if (eventInRange(ev)) {
+      state.events.unshift(ev);
+      prependEvent(ev);
+      const m = ev.model || ev.effectiveModel || ev.clientModel;
+      if (m && !state.models.has(m)) { state.models.add(m); fillModelOptions(); }
       applyEventToSeries(ev);
-      applyEventToSummary(ev);
+      renderKpis();
+      renderChart();
     }
-    renderEvents();
     renderLive();
   }
+
+  // ---------- Data loading ----------
 
   async function readJSON(res) {
     try { return await res.json(); } catch (e) { return {}; }
   }
 
   function errMessage(d, fallback) {
-    if (!d) return fallback;
-    const key = 'portal.err.' + (d.code || '');
-    if (dict[key]) return t(key);
-    return d.error || fallback;
+    const key = d && API_ERROR_LABEL[d.code];
+    if (key && dict[key]) return t(key);
+    return (d && d.error) || fallback;
   }
 
   async function refreshSummary() {
@@ -536,25 +1049,25 @@
       banner('dashError', errMessage(await readJSON(res), t('portal.err.network')));
       return;
     }
+    const before = hasCredits();
     state.summary = await res.json();
     renderHeader();
-    renderSummary();
+    renderTotals();
+    if (before !== hasCredits()) { fillMetricBar(); renderKpis(); renderEvents(); }
   }
 
   async function refreshUsage() {
-    const qs = filterQuery(true);
-    const extra = state.query.metric ? '&metric=' + encodeURIComponent(state.query.metric) : '';
-    const res = await api('/usage?' + qs + extra);
+    const res = await api('/usage?' + filterQuery(true));
     if (res.status === 401) return expireSession();
     const d = await readJSON(res);
     if (!res.ok) {
       banner('dashError', errMessage(d, t('portal.err.network')));
       state.series = null;
-      renderChart();
-      return;
+    } else {
+      banner('dashError', '');
+      state.series = d;
     }
-    banner('dashError', '');
-    state.series = d;
+    renderKpis();
     renderChart();
   }
 
@@ -565,9 +1078,8 @@
       state.hasMore = false;
       state.seen.clear();
     }
-    const qs = filterQuery(true);
     const cur = state.nextCursor && !reset ? '&cursor=' + encodeURIComponent(state.nextCursor) : '';
-    const res = await api('/events?' + qs + '&limit=50' + cur);
+    const res = await api('/events?' + filterQuery(true) + '&limit=50' + cur);
     if (res.status === 401) return expireSession();
     const d = await readJSON(res);
     if (!res.ok) {
@@ -578,32 +1090,62 @@
     (d.items || []).forEach((ev) => {
       if (!remember(ev.eventId)) return;
       if (ev.eventId && ev.eventId > state.lastEventId) state.lastEventId = ev.eventId;
+      const m = ev.model || ev.effectiveModel || ev.clientModel;
+      if (m) state.models.add(m);
       state.events.push(ev);
     });
     state.nextCursor = d.nextCursor || '';
     state.hasMore = !!d.hasMore;
-    if (d.truncated || (d.dataRetention && d.dataRetention.rawEventsDays)) renderRetention(d);
+    state.retentionDays = (d.dataRetention && d.dataRetention.rawEventsDays) || 0;
+    renderRetention();
+    fillModelOptions();
     renderEvents();
   }
 
   async function loadMore() {
     if (!state.hasMore || !state.nextCursor) return;
-    await refreshEvents(false);
+    $('loadMore').disabled = true;
+    try { await refreshEvents(false); } finally { $('loadMore').disabled = false; }
   }
 
   async function refreshAll() {
     await refreshSummary();
-    await refreshUsage();
-    await refreshEvents(true);
+    await Promise.all([refreshUsage(), refreshEvents(true)]);
+  }
+
+  function refreshRange() {
+    state.seen.clear();
+    refreshUsage();
+    refreshEvents(true);
+    openStream();
+  }
+
+  // ---------- Session ----------
+
+  function resetSessionState() {
+    closeStream();
+    state.sse = SSE.CONNECTING;
+    state.summary = null;
+    state.series = null;
+    state.events = [];
+    state.nextCursor = '';
+    state.hasMore = false;
+    state.lastEventId = 0;
+    state.seen.clear();
+    state.models.clear();
+  }
+
+  function showGate(msg) {
+    show($('dash'), false);
+    show($('gate'), true);
+    banner('gateError', msg || '');
   }
 
   function expireSession() {
     closeStream();
     state.sse = SSE.SESSION_EXPIRED;
     renderLive();
-    show($('dash'), false);
-    show($('gate'), true);
-    banner('gateError', t('portal.sse.expired'));
+    showGate(t('portal.sessionExpired'));
   }
 
   function closeStream() {
@@ -622,13 +1164,12 @@
     const qs = filterQuery(false);
     if (qs) parts.push(qs);
     if (state.lastEventId) parts.push('after=' + encodeURIComponent(state.lastEventId));
-    const url = '/portal/api/events/stream' + (parts.length ? '?' + parts.join('&') : '');
-    const es = new EventSource(url);
+    const es = new EventSource('/portal/api/events/stream' + (parts.length ? '?' + parts.join('&') : ''));
     state.source = es;
     es.addEventListener('request', (e) => {
       let ev;
       try { ev = JSON.parse(e.data); } catch (err) { return; }
-      ingestEvent(ev, true);
+      ingestEvent(ev);
     });
     es.addEventListener('sync_required', (e) => {
       let body = {};
@@ -637,18 +1178,66 @@
       notice(t('portal.syncRequired'));
       refreshAll();
     });
-    es.addEventListener('session', () => expireSession());
+    // The server ends the stream when its session check fails. A transient
+    // store error fails that check too, so confirm with /me before signing out.
+    es.addEventListener('session', () => confirmSession(es));
     es.onopen = () => {
       state.sse = SSE.LIVE;
-      state.lastConnectionAt = Date.now();
       renderLive();
     };
     es.onerror = () => {
-      if (state.sse === SSE.SESSION_EXPIRED) return;
+      if (state.sse === SSE.SESSION_EXPIRED || state.source !== es) return;
       state.sse = navigator.onLine === false ? SSE.OFFLINE : SSE.RECONNECTING;
       renderLive();
     };
   }
+
+  async function confirmSession(es) {
+    if (state.source !== es) return;
+    closeStream();
+    let me = null;
+    try { me = await api('/me'); } catch (e) { me = null; }
+    if (me && me.status === 401) { expireSession(); return; }
+    if (me && me.ok) { openStream(); return; }
+    state.sse = SSE.RECONNECTING;
+    renderLive();
+    setTimeout(() => { if (!state.source && state.sse === SSE.RECONNECTING) openStream(); }, SESSION_RETRY_MS);
+  }
+
+  // enterDash starts a fresh session view. A previous session's state (an
+  // expired stream above all) must not leak in, or the live feed never reopens.
+  async function enterDash() {
+    resetSessionState();
+    show($('gate'), false);
+    show($('dash'), true);
+    banner('dashError', '');
+    fillControls();
+    renderLive();
+    const me = await api('/me');
+    if (!me.ok) {
+      showGate(me.status === 401 ? '' : t('portal.err.network'));
+      return false;
+    }
+    await refreshAll();
+    fillControls();
+    openStream();
+    if (!state.clock) {
+      // Keeps the relative "last used" time current.
+      state.clock = setInterval(() => {
+        if (!$('dash').classList.contains('hidden')) renderHeader();
+      }, 15000);
+    }
+    if (!state.reconcile) {
+      state.reconcile = setInterval(() => {
+        if (state.sse === SSE.SESSION_EXPIRED || $('dash').classList.contains('hidden')) return;
+        refreshSummary();
+        if (RANGE_SECONDS[state.query.range]) refreshUsage();
+      }, RECONCILE_MS);
+    }
+    return true;
+  }
+
+  // ---------- Wiring ----------
 
   function applyFiltersFromControls() {
     state.query.model = $('filterModel').value.trim();
@@ -656,12 +1245,9 @@
     state.query.status = $('filterStatus').value;
     state.query.streaming = $('filterStreaming').value;
     state.query.error_code = $('filterError').value;
-    state.query.metric = $('metricSel').value;
-    writeQuery(state.query, true);
-    state.seen.clear();
-    refreshUsage();
-    refreshEvents(true);
-    openStream();
+    writeQuery(state.query);
+    fillControls();
+    refreshRange();
   }
 
   function setRange(range) {
@@ -670,13 +1256,14 @@
       state.query.from = '';
       state.query.to = '';
     }
-    writeQuery(state.query, true);
+    writeQuery(state.query);
     fillControls();
-    if (range === 'CUSTOM') return;
-    state.seen.clear();
-    refreshUsage();
-    refreshEvents(true);
-    openStream();
+    if (range === 'CUSTOM') {
+      if (!$('customFrom').value) $('customFrom').value = unixToLocal(Math.floor(Date.now() / 1000) - 86400);
+      if (!$('customTo').value) $('customTo').value = unixToLocal(Math.floor(Date.now() / 1000));
+      return;
+    }
+    refreshRange();
   }
 
   function applyCustom() {
@@ -685,40 +1272,9 @@
     state.query.range = 'CUSTOM';
     state.query.from = String(localToUnix($('customFrom').value));
     state.query.to = String(localToUnix($('customTo').value));
-    writeQuery(state.query, true);
+    writeQuery(state.query);
     banner('dashError', '');
-    state.seen.clear();
-    refreshUsage();
-    refreshEvents(true);
-    openStream();
-  }
-
-  async function enterDash() {
-    show($('gate'), false);
-    show($('dash'), true);
-    fillControls();
-    const me = await api('/me');
-    if (!me.ok) {
-      show($('gate'), true);
-      show($('dash'), false);
-      return false;
-    }
-    await refreshAll();
-    openStream();
-    if (!state.clock) {
-      state.clock = setInterval(() => {
-        if (state.sse === SSE.LIVE && state.lastEventAt && Date.now() - state.lastEventAt > STALE_MS) {
-          state.sse = SSE.STALE;
-        }
-        renderLive();
-      }, 1000);
-    }
-    if (!state.reconcile) {
-      state.reconcile = setInterval(() => {
-        if (state.sse !== SSE.SESSION_EXPIRED) refreshSummary();
-      }, RECONCILE_MS);
-    }
-    return true;
+    refreshRange();
   }
 
   function wire() {
@@ -726,10 +1282,19 @@
       banner('gateError', '');
       const key = $('gateKey').value.trim();
       if (!key) { banner('gateError', t('portal.keyRequired')); return; }
-      const remember = !!( $('gateRemember') && $('gateRemember').checked );
-      localStorage.setItem('kiro_portal_remember', remember ? '1' : '0');
-      const res = await api('/session', { method: 'POST', body: JSON.stringify({ key, remember }) });
+      const rememberKey = !!($('gateRemember') && $('gateRemember').checked);
+      localStorage.setItem('kiro_portal_remember', rememberKey ? '1' : '0');
+      $('gateBtn').disabled = true;
+      let res;
+      try {
+        res = await api('/session', { method: 'POST', body: JSON.stringify({ key, remember: rememberKey }) });
+      } catch (e) {
+        $('gateBtn').disabled = false;
+        banner('gateError', t('portal.err.network'));
+        return;
+      }
       const d = await readJSON(res);
+      $('gateBtn').disabled = false;
       $('gateKey').value = '';
       if (!res.ok) { banner('gateError', errMessage(d, t('portal.err.invalid_api_key'))); return; }
       enterDash();
@@ -749,49 +1314,46 @@
       });
     }
     $('signOutBtn').onclick = async () => {
-      await api('/session', { method: 'DELETE' });
-      closeStream();
+      try { await api('/session', { method: 'DELETE' }); } catch (e) { /* the cookie is cleared server-side when reachable */ }
+      resetSessionState();
       state.sse = SSE.OFFLINE;
       if ($('gateKey')) $('gateKey').value = '';
-      show($('dash'), false);
-      show($('gate'), true);
+      showGate('');
     };
     $('rangeBar').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-range]');
       if (btn) setRange(btn.getAttribute('data-range'));
     });
-    $('customApply').onclick = applyCustom;
-    $('filterModel').onchange = applyFiltersFromControls;
-    $('filterEndpoint').onchange = applyFiltersFromControls;
-    $('filterStatus').onchange = applyFiltersFromControls;
-    $('filterStreaming').onchange = applyFiltersFromControls;
-    $('filterError').onchange = applyFiltersFromControls;
-    $('metricSel').onchange = () => {
-      state.query.metric = $('metricSel').value;
-      writeQuery(state.query, true);
+    $('metricBar').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-metric]');
+      if (!btn) return;
+      state.query.metric = btn.dataset.metric;
+      writeQuery(state.query);
       renderChart();
-    };
+    });
+    $('customApply').onclick = applyCustom;
+    $('filterModel').addEventListener('change', applyFiltersFromControls);
+    ['filterEndpoint', 'filterStatus', 'filterStreaming', 'filterError'].forEach((id) => { $(id).onchange = applyFiltersFromControls; });
     $('clearFilters').onclick = () => {
-      state.query.model = '';
-      state.query.endpoint = '';
-      state.query.status = '';
-      state.query.streaming = '';
-      state.query.error_code = '';
-      writeQuery(state.query, true);
+      Object.assign(state.query, { model: '', endpoint: '', status: '', streaming: '', error_code: '' });
+      writeQuery(state.query);
       fillControls();
-      state.seen.clear();
-      refreshUsage();
-      refreshEvents(true);
-      openStream();
+      refreshRange();
     };
     $('loadMore').onclick = loadMore;
+    $('eventRows').addEventListener('click', (e) => {
+      const btn = e.target.closest('.copy-btn');
+      if (btn) onCopyClick(btn);
+    });
+    bindChart();
     const onLang = async (e) => {
       lang = e.target.value;
       localStorage.setItem('kiro_lang', lang);
       await loadI18n();
       fillControls();
       renderHeader();
-      renderSummary();
+      renderTotals();
+      renderKpis();
       renderChart();
       renderEvents();
       renderLive();
@@ -801,15 +1363,10 @@
     window.addEventListener('popstate', () => {
       state.query = readQuery();
       fillControls();
-      state.seen.clear();
-      if (!$('dash').classList.contains('hidden')) {
-        refreshUsage();
-        refreshEvents(true);
-        openStream();
-      }
+      if (!$('dash').classList.contains('hidden')) refreshRange();
     });
-    window.addEventListener('online', () => { if (state.sse !== SSE.SESSION_EXPIRED) openStream(); });
-    window.addEventListener('offline', () => { state.sse = SSE.OFFLINE; renderLive(); });
+    window.addEventListener('online', () => { if (state.sse !== SSE.SESSION_EXPIRED && state.source) openStream(); });
+    window.addEventListener('offline', () => { if (state.source) { state.sse = SSE.OFFLINE; renderLive(); } });
   }
 
   async function boot() {
@@ -822,12 +1379,14 @@
     if (new URLSearchParams(location.search).get('error') === 'invalid') {
       banner('gateError', t('portal.invalid'));
     }
-    const me = await api('/me');
-    if (me.ok) enterDash();
-    else {
-      show($('gate'), true);
-      show($('dash'), false);
+    let me = null;
+    try { me = await api('/me'); } catch (e) { me = null; }
+    if (me && me.ok) {
+      enterDash();
+      return;
     }
+    show($('dash'), false);
+    show($('gate'), true);
   }
 
   boot();
