@@ -2928,6 +2928,50 @@ img.brand-icon {
   width: auto;
   min-width: 10rem;
 }
+/* Provider and route list toolbar: the shared .toolbar row (Accounts, API keys),
+   spaced from the hint text above it. Cards below carry their own top margin. */
+.list-toolbar {
+  margin-top: 0.75rem;
+  padding-bottom: 0.25rem;
+}
+/* Pager under a long card list: same centred prev / range / next shape as the key
+   pool and the activity log, plus the page-size select at the end. */
+.list-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+.list-pager[hidden] {
+  display: none;
+}
+.list-pager .custom-select {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: var(--cs-width, 5rem);
+}
+/* A just-created provider or route, after its page is opened: one flash so the eye
+   finds it among cards that were all redrawn at once. Same accent as a moved row in
+   the route editor. */
+.provider-card.is-just-added,
+[data-route-id].is-just-added {
+  animation: route-target-moved 1.4s ease-out 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .provider-card.is-just-added,
+  [data-route-id].is-just-added {
+    animation: none;
+    border-color: var(--border-focus);
+  }
+}
+@media (max-width: 720px) {
+  .list-toolbar input[type="text"] {
+    width: 100% !important;
+    flex: 1 1 100%;
+  }
+}
 /* Hidden providers stay in the list, below a disclosure, so they can always be
    unhidden. They are dimmed rather than restyled: every control still works, and
    the row must not read as broken or disabled — hiding does not stop forwarding. */

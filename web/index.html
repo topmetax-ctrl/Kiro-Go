@@ -1002,16 +1002,56 @@
           </div>
           <small class="help-block" data-i18n="upstreams.intro"></small>
           <small data-i18n="upstreams.providersHint"></small>
-          <!-- A working pool is 30+ providers, which is several screens of cards.
-               Filtering by name or base URL is the only way to reach one without
-               scrolling past everything else. -->
-          <div class="list-search-row">
-            <input type="text" id="upstreamProvSearch" spellcheck="false" autocomplete="off" aria-label=""
+          <!-- A working pool is 40+ providers, several screens of cards. The toolbar is
+               the same shape as Accounts and API keys: text filter, two narrowing
+               selects, a sort, and a pager under the list. The default sort puts the
+               providers serving traffic now first, so the ones worth looking at are on
+               page 1 without any filtering. -->
+          <div class="toolbar list-toolbar">
+            <input type="text" id="upstreamProvSearch" class="w-88!" spellcheck="false" autocomplete="off" aria-label=""
               data-i18n-aria-label="upstreams.provSearchPlaceholder"
               data-i18n-placeholder="upstreams.provSearchPlaceholder" />
+            <select id="upstreamProvStatus" class="w-36!" data-i18n-aria-label="upstreams.filterStatus">
+              <option value="" data-i18n="upstreams.statusAny"></option>
+              <option value="enabled" data-i18n="filter.enabled"></option>
+              <option value="disabled" data-i18n="filter.disabled"></option>
+            </select>
+            <select id="upstreamProvActivity" class="w-48!" data-i18n-aria-label="upstreams.filterActivity">
+              <option value="" data-i18n="upstreams.activityAny"></option>
+              <option value="24h" data-i18n="upstreams.activity24h"></option>
+              <option value="7d" data-i18n="upstreams.activity7d"></option>
+              <option value="idle" data-i18n="upstreams.activityIdle"></option>
+              <option value="never" data-i18n="upstreams.activityNever"></option>
+            </select>
+            <select id="upstreamProvSort" class="w-48!" data-i18n-aria-label="upstreams.sortLabel">
+              <option value="activity" data-i18n="upstreams.sortActivity"></option>
+              <option value="requests" data-i18n="upstreams.sortRequests"></option>
+              <option value="recent" data-i18n="upstreams.sortRecent"></option>
+              <option value="name" data-i18n="upstreams.sortName"></option>
+              <option value="newest" data-i18n="upstreams.sortNewest"></option>
+            </select>
+            <div class="toolbar-spacer"></div>
             <span class="text-xs muted-text" id="upstreamProvSearchCount" aria-live="polite"></span>
           </div>
           <div id="upstreamsList"></div>
+          <!-- Static markup, refreshed in place: the page-size select is enhanced into a
+               custom popover once, and rebuilding it on every render would close it. -->
+          <div class="list-pager" id="upstreamsPager" hidden>
+            <button class="btn btn-outline btn-sm" type="button" data-list-page="prev"
+              data-i18n-aria-label="apiKeys.prev" data-i18n-title="apiKeys.prev"><i
+                class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
+            <span class="text-xs muted-text" id="upstreamsPageInfo" aria-live="polite"></span>
+            <button class="btn btn-outline btn-sm" type="button" data-list-page="next"
+              data-i18n-aria-label="apiKeys.next" data-i18n-title="apiKeys.next"><i
+                class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+            <span class="text-xs muted-text" data-i18n="upstreams.pageSize"></span>
+            <select id="upstreamsPageSize" class="w-20!" data-i18n-aria-label="upstreams.pageSize">
+              <option value="10">10</option>
+              <option value="20">20</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -1032,14 +1072,53 @@
           <small data-i18n="upstreams.bundleHint"></small>
           <!-- Routes outnumber providers once every client model has a chain, and
                the thing an operator looks for is usually "which route sends to X" —
-               so the filter matches the target providers too, not just the model. -->
-          <div class="list-search-row">
-            <input type="text" id="upstreamRouteSearch" spellcheck="false" autocomplete="off" aria-label=""
+               so the filter matches the target providers too, not just the model.
+               Same toolbar and pager as the provider list. -->
+          <div class="toolbar list-toolbar">
+            <input type="text" id="upstreamRouteSearch" class="w-88!" spellcheck="false" autocomplete="off" aria-label=""
               data-i18n-aria-label="upstreams.routeSearchPlaceholder"
               data-i18n-placeholder="upstreams.routeSearchPlaceholder" />
+            <select id="upstreamRouteStatus" class="w-36!" data-i18n-aria-label="upstreams.filterStatus">
+              <option value="" data-i18n="upstreams.statusAny"></option>
+              <option value="enabled" data-i18n="filter.enabled"></option>
+              <option value="disabled" data-i18n="filter.disabled"></option>
+            </select>
+            <select id="upstreamRouteActivity" class="w-48!" data-i18n-aria-label="upstreams.filterActivity">
+              <option value="" data-i18n="upstreams.activityAny"></option>
+              <option value="24h" data-i18n="upstreams.activity24h"></option>
+              <option value="7d" data-i18n="upstreams.activity7d"></option>
+              <option value="idle" data-i18n="upstreams.activityIdle"></option>
+              <option value="never" data-i18n="upstreams.activityNever"></option>
+            </select>
+            <select id="upstreamRouteSort" class="w-48!" data-i18n-aria-label="upstreams.sortLabel">
+              <option value="activity" data-i18n="upstreams.sortActivity"></option>
+              <option value="requests" data-i18n="upstreams.sortRequests"></option>
+              <option value="recent" data-i18n="upstreams.sortRecent"></option>
+              <option value="name" data-i18n="upstreams.sortName"></option>
+              <option value="newest" data-i18n="upstreams.sortNewest"></option>
+            </select>
+            <div class="toolbar-spacer"></div>
             <span class="text-xs muted-text" id="upstreamRouteSearchCount" aria-live="polite"></span>
           </div>
           <div id="modelRoutesList"></div>
+          <!-- Static markup, refreshed in place: the page-size select is enhanced into a
+               custom popover once, and rebuilding it on every render would close it. -->
+          <div class="list-pager" id="modelRoutesPager" hidden>
+            <button class="btn btn-outline btn-sm" type="button" data-list-page="prev"
+              data-i18n-aria-label="apiKeys.prev" data-i18n-title="apiKeys.prev"><i
+                class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
+            <span class="text-xs muted-text" id="modelRoutesPageInfo" aria-live="polite"></span>
+            <button class="btn btn-outline btn-sm" type="button" data-list-page="next"
+              data-i18n-aria-label="apiKeys.next" data-i18n-title="apiKeys.next"><i
+                class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+            <span class="text-xs muted-text" data-i18n="upstreams.pageSize"></span>
+            <select id="modelRoutesPageSize" class="w-20!" data-i18n-aria-label="upstreams.pageSize">
+              <option value="10">10</option>
+              <option value="20">20</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+            </select>
+          </div>
         </div>
       </div>
 

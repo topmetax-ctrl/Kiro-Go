@@ -2503,6 +2503,42 @@
   // rows the operator no longer remembers filtering out.
   let provSearch = '';
   let routeSearch = '';
+  // The rest of each list's view state: two narrowing filters, the sort, and the
+  // page. Filters follow the keyword rule above (per visit, never persisted). The
+  // sort and the page size hide nothing, so they are remembered per browser like
+  // the hidden-row disclosure below.
+  const LIST_SORTS = ['activity', 'requests', 'recent', 'name', 'newest'];
+  const LIST_PAGE_SIZES = [10, 20, 50, 100];
+  function readListPref(key, allowed, fallback) {
+    try {
+      const v = localStorage.getItem(key);
+      if (v !== null && allowed.includes(v)) return v;
+    } catch (e) { /* storage blocked: use the default */ }
+    return fallback;
+  }
+  function writeListPref(key, value) {
+    try { localStorage.setItem(key, String(value)); } catch (e) { /* storage blocked: not remembered */ }
+  }
+  function makeListView(prefKey) {
+    return {
+      prefKey,
+      status: '',    // '' | 'enabled' | 'disabled'
+      activity: '',  // '' | '24h' | '7d' | 'idle' | 'never'
+      sort: readListPref(prefKey + '_sort', LIST_SORTS, 'activity'),
+      pageSize: parseInt(readListPref(prefKey + '_page_size', LIST_PAGE_SIZES.map(String), '20'), 10),
+      page: 0,
+      // Rows toggled while a status filter is active. Same problem the route editor's
+      // routeTargetFilterKeep solves: switching a row off under "Enabled" would make it
+      // vanish under the cursor, before the operator can see or undo the click. They
+      // stay until a filter, the sort or the keyword is next touched.
+      keep: new Set(),
+      // Ids of the rows last drawn, in order. A stats load compares against it so the
+      // list is redrawn only when the new counters actually reorder what is on screen.
+      renderedSig: ''
+    };
+  }
+  const provListView = makeListView('kiro_prov_list');
+  const routeListView = makeListView('kiro_route_list');
   // Hidden providers are collapsed behind a "show hidden" disclosure rather than
   // dropped, so an operator can always get back to one. The expanded/collapsed
   // choice is a view preference, so it lives in localStorage; which providers are
@@ -3279,12 +3315,11 @@
     return p ? (p.name || p.baseUrl || id) : id;
   }
 
+  // Each list paints its own stat lines from the stats already in memory, since
+  // fresh cards start empty and the first stats load can land before they exist.
   function renderUpstreams() {
     renderProviders();
     renderModelRoutes();
-    // Fresh cards start with an empty stat line, and the first stats load can
-    // land before they exist; fill it from the stats already in memory.
-    renderProviderInlineStats();
   }
 
   // providerCard renders one provider row. Hidden providers get the same markup —
@@ -3609,67 +3644,224 @@
   }
 
 
+  // ---- List view model shared by the provider and route lists ----
+
+  const LIST_DAY_MS = 86400000;
+
+  // activityTier buckets a row by how recently it served traffic: 0 = in flight or
+  // within 24 h, 1 = within 7 days, 2 = within 30 days, 3 = older, 4 = never.
+  //
+  // The default sort orders by tier first and by lifetime requests only inside a
+  // tier. A single decay score was the alternative, and it ranks wrongly in the case
+  // that matters: a route serving traffic right now would sit below one idle for two
+  // weeks whenever the idle one has more lifetime requests. Tiers also make the order
+  // explainable from the stat line on each card.
+  function activityTier(stat, now) {
+    if (!stat) return 4;
+    if (stat.inFlight > 0) return 0;
+    // Counters loaded from an older stats file can carry requests without a time;
+    // they are old traffic, not "never used".
+    if (!stat.lastUsed) return stat.requests > 0 ? 3 : 4;
+    const age = now - stat.lastUsed;
+    if (age <= LIST_DAY_MS) return 0;
+    if (age <= 7 * LIST_DAY_MS) return 1;
+    if (age <= 30 * LIST_DAY_MS) return 2;
+    return 3;
+  }
+
+  function activityFilterMatches(filter, tier) {
+    switch (filter) {
+      case '24h': return tier === 0;
+      case '7d': return tier <= 1;
+      case 'idle': return tier === 3;
+      case 'never': return tier === 4;
+      default: return true;
+    }
+  }
+
+  // compareListRows returns the comparator for a sort key. Every key ends on config
+  // order, so equal rows keep a stable position across renders instead of trading
+  // places on each redraw.
+  function compareListRows(sort) {
+    const req = r => (r.stat && r.stat.requests) || 0;
+    const last = r => (r.stat && r.stat.lastUsed) || 0;
+    const byIndex = (a, b) => a.index - b.index;
+    switch (sort) {
+      case 'requests': return (a, b) => req(b) - req(a) || last(b) - last(a) || byIndex(a, b);
+      // Never-used rows have lastUsed 0, so they fall to the end on their own.
+      case 'recent': return (a, b) => last(b) - last(a) || req(b) - req(a) || byIndex(a, b);
+      case 'name': return (a, b) =>
+        a.name.localeCompare(b.name, appLocale(), { numeric: true, sensitivity: 'base' }) || byIndex(a, b);
+      // New providers and routes are appended to the config, so reverse config order
+      // is creation order, newest first. Neither carries a timestamp of its own.
+      case 'newest': return (a, b) => b.index - a.index;
+      default: return (a, b) => a.tier - b.tier || req(b) - req(a) || last(b) - last(a) || byIndex(a, b);
+    }
+  }
+
+  function listFiltering(view, kw) {
+    return !!(kw || view.status || view.activity);
+  }
+
+  // listRows filters and sorts one list. The returned rows carry what the sort and
+  // the pager need; the caller decides how to split and render them.
+  function listRows(items, view, kw, opts) {
+    const now = Date.now();
+    const stats = {};
+    (opts.stats || []).forEach(st => { stats[st[opts.statKey]] = st; });
+    const rows = [];
+    items.forEach((item, index) => {
+      if (kw && !opts.matches(item, kw)) return;
+      const stat = stats[item.id];
+      const tier = activityTier(stat, now);
+      if (!view.keep.has(item.id)) {
+        if (view.status === 'enabled' && !item.enabled) return;
+        if (view.status === 'disabled' && item.enabled) return;
+        if (!activityFilterMatches(view.activity, tier)) return;
+      }
+      rows.push({ item, id: item.id, index, stat, tier, name: opts.name(item) });
+    });
+    rows.sort(compareListRows(view.sort));
+    return rows;
+  }
+
+  // listPage clamps the view's page to what exists and slices it out. Clamping on
+  // read keeps the page valid after a delete or a filter shrinks the list, without
+  // every mutation having to remember to fix it.
+  function listPage(view, items) {
+    const pages = Math.max(1, Math.ceil(items.length / view.pageSize));
+    if (view.page >= pages) view.page = pages - 1;
+    if (view.page < 0) view.page = 0;
+    const start = view.page * view.pageSize;
+    return { page: view.page, pages, start, pageItems: items.slice(start, start + view.pageSize) };
+  }
+
+  // updateListPager refreshes the static pager under a list. It stays visible
+  // whenever the list is longer than the smallest page size, even if everything fits
+  // on one page: otherwise choosing 100 per page would hide the control needed to
+  // go back to 10.
+  function updateListPager(prefix, view, count, pg) {
+    const host = $(prefix + 'Pager');
+    if (!host) return;
+    host.hidden = count <= LIST_PAGE_SIZES[0];
+    const info = $(prefix + 'PageInfo');
+    if (info) {
+      info.textContent = t('upstreams.connsPageInfo',
+        String(count ? pg.start + 1 : 0),
+        String(Math.min(count, pg.start + view.pageSize)),
+        String(count));
+    }
+    const prev = host.querySelector('[data-list-page="prev"]');
+    const next = host.querySelector('[data-list-page="next"]');
+    if (prev) prev.disabled = view.page <= 0;
+    if (next) next.disabled = view.page >= pg.pages - 1;
+  }
+
+  function listNoMatchHtml(kw, view, keyword, noMatchKey) {
+    // The keyword message quotes the term; with a select narrowing the list too,
+    // quoting only the term would blame it for rows the select removed.
+    const msg = kw && !view.status && !view.activity
+      ? t(noMatchKey, keyword.trim())
+      : t('upstreams.noMatchFilters');
+    return '<div class="muted-text" style="padding:0.5rem 0;">' + escapeHtml(msg) + '</div>';
+  }
+
+  // providerListModel is everything renderProviders draws, computed apart from the
+  // DOM so a stats load can ask "would the order change?" without redrawing.
+  //
+  // Hidden providers keep their disclosure: paging runs over the shown rows followed,
+  // when the group is expanded, by the hidden ones, so the group still reads as one
+  // block at the end of the list rather than being interleaved by the sort.
+  function providerListModel() {
+    const view = provListView;
+    const kw = provSearch.trim().toLowerCase();
+    const filtering = listFiltering(view, kw);
+    const rows = listRows(upstreamCache.providers, view, kw, {
+      stats: forwardStats.providers, statKey: 'providerId',
+      matches: providerMatchesSearch,
+      name: p => (p.name || p.baseUrl || '').toLowerCase()
+    });
+    const shown = rows.filter(r => !r.item.hidden);
+    const hiddenOnes = rows.filter(r => r.item.hidden);
+    // Filtering is an explicit act of looking for providers, so a match that happens
+    // to be hidden is shown rather than left behind a count the operator would have
+    // to click. The stored preference is untouched, so clearing the filters restores
+    // the collapsed view.
+    const expandHidden = showHiddenProviders || (filtering && hiddenOnes.length > 0);
+    const items = expandHidden ? shown.concat(hiddenOnes) : shown;
+    return Object.assign({ kw, filtering, rows, shown, hiddenOnes, expandHidden, items }, listPage(view, items));
+  }
+
+  function listSignature(m) {
+    return m.page + '#' + m.items.length + '#' + m.pageItems.map(r => r.id).join('|');
+  }
+
   // Hidden providers are moved below a disclosure row instead of being dropped
   // from the DOM: the point of Hide is decluttering a long list, and a provider
   // you cannot see at all is one you cannot unhide.
   function renderProviders() {
     const list = $('upstreamsList');
     if (!list) return;
+    const view = provListView;
     const total = upstreamCache.providers.length;
     // The sidebar badge is how big the pool is without opening the view.
     setNavCount('forwarding/providers', total || '');
-    const kw = provSearch.trim().toLowerCase();
     const countEl = $('upstreamProvSearchCount');
     if (!total) {
       if (countEl) countEl.textContent = '';
       list.innerHTML = '<div class="muted-text" style="padding:0.5rem 0;">' + escapeHtml(t('upstreams.providersEmpty')) + '</div>';
+      view.renderedSig = '';
+      updateListPager('upstreams', view, 0, listPage(view, []));
       return;
     }
-    const matches = kw ? upstreamCache.providers.filter(p => providerMatchesSearch(p, kw)) : upstreamCache.providers;
+    const m = providerListModel();
     // The counter only appears while filtering: on an unfiltered list "31 of 31"
     // is noise, and the card count is already visible.
-    if (countEl) countEl.textContent = kw ? t('upstreams.provSearchCount', String(matches.length), String(total)) : '';
-    if (!matches.length) {
-      list.innerHTML = '<div class="muted-text" style="padding:0.5rem 0;">' +
-        escapeHtml(t('upstreams.provNoMatch', provSearch.trim())) + '</div>';
+    if (countEl) countEl.textContent = m.filtering ? t('upstreams.provSearchCount', String(m.rows.length), String(total)) : '';
+    view.renderedSig = listSignature(m);
+    updateListPager('upstreams', view, m.items.length, m);
+    if (!m.rows.length) {
+      list.innerHTML = listNoMatchHtml(m.kw, view, provSearch, 'upstreams.provNoMatch');
       return;
     }
-    const shown = matches.filter(p => !p.hidden);
-    const hiddenOnes = matches.filter(p => p.hidden);
-    // Searching is an explicit act of looking for one provider, so a match that
-    // happens to be hidden is shown rather than left behind a count the operator
-    // would have to click — with 17 of 31 providers hidden here, the collapsed case
-    // is the common one. The stored preference is untouched, so clearing the box
-    // restores the collapsed view.
-    const expandHidden = showHiddenProviders || (!!kw && hiddenOnes.length > 0);
-    let html = shown.map(providerCard).join('');
-    // Hiding every provider would otherwise leave a blank panel that looks like a
-    // load failure, so say what happened.
-    if (!shown.length && !expandHidden) {
-      html += '<div class="muted-text text-xs" style="padding:0.5rem 0;">' +
-        escapeHtml(t('upstreams.allHidden')) + '</div>';
-    }
-    if (hiddenOnes.length) {
-      // While filtering the divider is a label, not a control: the keyword is what
-      // decides visibility, so a toggle here would either be a dead click or fight
-      // the search. It goes back to being a button when the box is cleared.
-      const caret = expandHidden ? 'fa-chevron-down' : 'fa-chevron-right';
-      const label = kw
-        ? t('upstreams.provHiddenMatchCount', String(hiddenOnes.length))
-        : t('upstreams.hiddenCount', String(hiddenOnes.length));
-      html += kw
+    // While filtering the divider is a label, not a control: the filters are what
+    // decide visibility, so a toggle here would either be a dead click or fight
+    // them. It goes back to being a button when the filters are cleared.
+    const divider = () => {
+      const caret = m.expandHidden ? 'fa-chevron-down' : 'fa-chevron-right';
+      const label = m.filtering
+        ? t('upstreams.provHiddenMatchCount', String(m.hiddenOnes.length))
+        : t('upstreams.hiddenCount', String(m.hiddenOnes.length));
+      return m.filtering
         ? '<div class="btn btn-ghost btn-sm provider-hidden-toggle is-static">' +
             '<i class="fa-solid fa-chevron-down" aria-hidden="true"></i>' +
             escapeHtml(label) +
           '</div>'
         : '<button class="btn btn-ghost btn-sm provider-hidden-toggle" type="button"' +
-            ' data-upstream-toggle-hidden="1" aria-expanded="' + (expandHidden ? 'true' : 'false') + '">' +
+            ' data-upstream-toggle-hidden="1" aria-expanded="' + (m.expandHidden ? 'true' : 'false') + '">' +
             '<i class="fa-solid ' + caret + '" aria-hidden="true"></i>' +
             escapeHtml(label) +
           '</button>';
-      if (expandHidden) html += hiddenOnes.map(providerCard).join('');
+    };
+    let html = '';
+    // The divider opens the hidden block wherever it starts, including at the top of
+    // a later page, so a page made only of hidden rows still says what they are.
+    let dividerDrawn = false;
+    m.pageItems.forEach(r => {
+      if (r.item.hidden && !dividerDrawn) { html += divider(); dividerDrawn = true; }
+      html += providerCard(r.item);
+    });
+    // Hiding every provider would otherwise leave a blank panel that looks like a
+    // load failure, so say what happened.
+    if (!m.shown.length && !m.expandHidden) {
+      html += '<div class="muted-text text-xs" style="padding:0.5rem 0;">' +
+        escapeHtml(t('upstreams.allHidden')) + '</div>';
     }
+    // Collapsed, the disclosure is the end of the list, so it sits on the last page.
+    if (m.hiddenOnes.length && !m.expandHidden && m.page === m.pages - 1) html += divider();
     list.innerHTML = html;
+    // Fresh cards start with an empty stat line; fill it from the stats in memory.
+    renderProviderInlineStats();
   }
 
   // Matched against what identifies a provider on screen: its name and its base
@@ -3735,96 +3927,119 @@
     repaintProbes();
   }
 
+  // routeListModel mirrors providerListModel. Route counters are keyed by the
+  // config route id (the forwarder records route.ID), so a route deleted and
+  // re-created starts from zero, as it should.
+  function routeListModel() {
+    const view = routeListView;
+    const kw = routeSearch.trim().toLowerCase();
+    const rows = listRows(upstreamCache.routes, view, kw, {
+      stats: forwardStats.routes, statKey: 'routeId',
+      matches: routeMatchesSearch,
+      name: r => (r.model || '').toLowerCase()
+    });
+    return Object.assign({ kw, filtering: listFiltering(view, kw), rows, items: rows }, listPage(view, rows));
+  }
+
   function renderModelRoutes() {
     const list = $('modelRoutesList');
     if (!list) return;
+    const view = routeListView;
     const total = upstreamCache.routes.length;
     setNavCount('forwarding/routes', total || '');
-    const kw = routeSearch.trim().toLowerCase();
     const countEl = $('upstreamRouteSearchCount');
     if (!total) {
       if (countEl) countEl.textContent = '';
       list.innerHTML = '<div class="muted-text" style="padding:0.5rem 0;">' + escapeHtml(t('upstreams.routesEmpty')) + '</div>';
+      view.renderedSig = '';
+      updateListPager('modelRoutes', view, 0, listPage(view, []));
       return;
     }
-    const matches = kw ? upstreamCache.routes.filter(r => routeMatchesSearch(r, kw)) : upstreamCache.routes;
-    if (countEl) countEl.textContent = kw ? t('upstreams.routeSearchCount', String(matches.length), String(total)) : '';
-    if (!matches.length) {
-      list.innerHTML = '<div class="muted-text" style="padding:0.5rem 0;">' +
-        escapeHtml(t('upstreams.routeNoMatch', routeSearch.trim())) + '</div>';
+    const m = routeListModel();
+    if (countEl) countEl.textContent = m.filtering ? t('upstreams.routeSearchCount', String(m.rows.length), String(total)) : '';
+    view.renderedSig = listSignature(m);
+    updateListPager('modelRoutes', view, m.items.length, m);
+    if (!m.rows.length) {
+      list.innerHTML = listNoMatchHtml(m.kw, view, routeSearch, 'upstreams.routeNoMatch');
       return;
     }
-    list.innerHTML = matches.map(item => {
-      const id = escapeAttr(item.id || '');
-      const model = escapeHtml(item.model || '');
-      const disabled = !item.enabled
-        ? '<span class="text-xs" style="background:rgba(239,68,68,0.15);color:#ef4444;padding:1px 6px;border-radius:4px;">' + escapeHtml(t('upstreams.disabled')) + '</span>'
+    list.innerHTML = m.pageItems.map(r => routeCard(r.item)).join('');
+    renderRouteInlineStats();
+  }
+
+  function routeCard(item) {
+    const id = escapeAttr(item.id || '');
+    const model = escapeHtml(item.model || '');
+    const disabled = !item.enabled
+      ? '<span class="text-xs" style="background:rgba(239,68,68,0.15);color:#ef4444;padding:1px 6px;border-radius:4px;">' + escapeHtml(t('upstreams.disabled')) + '</span>'
+      : '';
+    // The target chain in try-order. The first is what a request normally uses;
+    // the rest are failover, so they are dimmed and arrow-chained rather than
+    // listed as equals.
+    const targets = routeTargets(item);
+    // A pool target ends the chain: the forwarder stops relaying there and the
+    // request falls through to the account pool, so anything listed after it is
+    // never tried. The modal marks those rows unreachable; this view has to agree
+    // or the two descriptions of one config contradict each other.
+    const poolAt = targets.findIndex(tg => tg.upstreamId === KIRO_POOL_ID && tg.enabled !== false);
+    // Targets hidden in the editor collapse into a single "+N" chip here instead
+    // of being listed: this view and the modal describe ONE config, so a target
+    // the operator tidied out of the editor must not reappear in full — but
+    // hiding never stops it being routed, so the chip has to say it is there.
+    const hiddenTargets = targets.filter(tg => tg.hidden);
+    const shown = [];
+    targets.forEach((tg, i) => {
+      if (tg.hidden) return;
+      const nm = escapeHtml(providerName(tg.upstreamId));
+      const rewrite = tg.targetModel ? '<span class="muted-text">:' + escapeHtml(tg.targetModel) + '</span>' : '';
+      const dead = poolAt >= 0 && i > poolAt;
+      const off = (tg.enabled === false || dead)
+        ? ' style="text-decoration:line-through;opacity:0.5;"'
+        : (i === 0 ? ' style="font-weight:600;"' : ' style="opacity:0.65;"');
+      const tip = dead
+        ? ' title="' + escapeAttr(t('upstreams.routeTargetUnreachableHint')) + '"'
         : '';
-      // The target chain in try-order. The first is what a request normally uses;
-      // the rest are failover, so they are dimmed and arrow-chained rather than
-      // listed as equals.
-      const targets = routeTargets(item);
-      // A pool target ends the chain: the forwarder stops relaying there and the
-      // request falls through to the account pool, so anything listed after it is
-      // never tried. The modal marks those rows unreachable; this view has to agree
-      // or the two descriptions of one config contradict each other.
-      const poolAt = targets.findIndex(tg => tg.upstreamId === KIRO_POOL_ID && tg.enabled !== false);
-      // Targets hidden in the editor collapse into a single "+N" chip here instead
-      // of being listed: this view and the modal describe ONE config, so a target
-      // the operator tidied out of the editor must not reappear in full — but
-      // hiding never stops it being routed, so the chip has to say it is there.
-      const hiddenTargets = targets.filter(tg => tg.hidden);
-      const shown = [];
-      targets.forEach((tg, i) => {
-        if (tg.hidden) return;
-        const nm = escapeHtml(providerName(tg.upstreamId));
-        const rewrite = tg.targetModel ? '<span class="muted-text">:' + escapeHtml(tg.targetModel) + '</span>' : '';
-        const dead = poolAt >= 0 && i > poolAt;
-        const off = (tg.enabled === false || dead)
-          ? ' style="text-decoration:line-through;opacity:0.5;"'
-          : (i === 0 ? ' style="font-weight:600;"' : ' style="opacity:0.65;"');
-        const tip = dead
-          ? ' title="' + escapeAttr(t('upstreams.routeTargetUnreachableHint')) + '"'
-          : '';
-        shown.push('<span class="text-xs font-mono"' + off + tip + '>' + nm + rewrite + '</span>');
-      });
-      const hiddenChip = hiddenTargets.length
-        ? '<span class="text-xs muted-text" title="' +
-            escapeAttr(t('upstreams.routeChainHiddenHint',
-              hiddenTargets.map(tg => providerName(tg.upstreamId)).join(', ')) +
-              // Same caveat as the editor's run marker: the chain reads top-first, so
-              // a hidden targets[0] means the target actually serving the route is the
-              // one not shown.
-              (targets[0] && targets[0].hidden ? ' · ' + t('upstreams.routeTargetHiddenPrimary') : '')) + '">' +
-            escapeHtml(t('upstreams.routeChainHidden', String(hiddenTargets.length))) + '</span>'
-        : '';
-      const chain = targets.length
-        ? shown.join(' <span class="muted-text text-xs">&rsaquo;</span> ')
-        : '<span class="text-xs" style="color:#ef4444;">' + escapeHtml(t('upstreams.routeNoTargets')) + '</span>';
-      const count = targets.length > 1
-        ? '<span class="text-xs muted-text" title="' + escapeAttr(t('upstreams.routeFailoverHint')) + '">(' + targets.length + ')</span>'
-        : '';
-      return '<div class="card" data-route-id="' + id + '" style="margin-top:0.5rem;padding:0.75rem;">' +
-        '<div class="flex items-center gap-2" style="flex-wrap:wrap;justify-content:space-between;">' +
-          '<div class="flex items-center gap-2" style="flex-wrap:wrap;">' +
-            '<span class="font-semibold font-mono">' + model + '</span>' +
-            '<span class="muted-text text-xs">&rarr;</span>' +
-            chain +
-            hiddenChip +
-            count +
-            disabled +
-          '</div>' +
-          '<div class="flex items-center gap-2">' +
-            '<label class="switch" title="' + escapeAttr(item.enabled ? t('accounts.disable') : t('accounts.enable')) + '">' +
-              '<input type="checkbox" data-route-action="toggle" data-id="' + id + '"' + (item.enabled ? ' checked' : '') + ' />' +
-              '<span class="slider"></span>' +
-            '</label>' +
-            '<button class="btn btn-outline btn-sm" type="button" data-route-action="edit" data-id="' + id + '">' + escapeHtml(t('upstreams.actionEdit')) + '</button>' +
-            '<button class="btn btn-danger btn-sm" type="button" data-route-action="delete" data-id="' + id + '">' + escapeHtml(t('upstreams.actionDelete')) + '</button>' +
-          '</div>' +
+      shown.push('<span class="text-xs font-mono"' + off + tip + '>' + nm + rewrite + '</span>');
+    });
+    const hiddenChip = hiddenTargets.length
+      ? '<span class="text-xs muted-text" title="' +
+          escapeAttr(t('upstreams.routeChainHiddenHint',
+            hiddenTargets.map(tg => providerName(tg.upstreamId)).join(', ')) +
+            // Same caveat as the editor's run marker: the chain reads top-first, so
+            // a hidden targets[0] means the target actually serving the route is the
+            // one not shown.
+            (targets[0] && targets[0].hidden ? ' · ' + t('upstreams.routeTargetHiddenPrimary') : '')) + '">' +
+          escapeHtml(t('upstreams.routeChainHidden', String(hiddenTargets.length))) + '</span>'
+      : '';
+    const chain = targets.length
+      ? shown.join(' <span class="muted-text text-xs">&rsaquo;</span> ')
+      : '<span class="text-xs" style="color:#ef4444;">' + escapeHtml(t('upstreams.routeNoTargets')) + '</span>';
+    const count = targets.length > 1
+      ? '<span class="text-xs muted-text" title="' + escapeAttr(t('upstreams.routeFailoverHint')) + '">(' + targets.length + ')</span>'
+      : '';
+    return '<div class="card" data-route-id="' + id + '" style="margin-top:0.5rem;padding:0.75rem;">' +
+      '<div class="flex items-center gap-2" style="flex-wrap:wrap;justify-content:space-between;">' +
+        '<div class="flex items-center gap-2" style="flex-wrap:wrap;">' +
+          '<span class="font-semibold font-mono">' + model + '</span>' +
+          '<span class="muted-text text-xs">&rarr;</span>' +
+          chain +
+          hiddenChip +
+          count +
+          disabled +
         '</div>' +
-      '</div>';
-    }).join('');
+        '<div class="flex items-center gap-2">' +
+          '<label class="switch" title="' + escapeAttr(item.enabled ? t('accounts.disable') : t('accounts.enable')) + '">' +
+            '<input type="checkbox" data-route-action="toggle" data-id="' + id + '"' + (item.enabled ? ' checked' : '') + ' />' +
+            '<span class="slider"></span>' +
+          '</label>' +
+          '<button class="btn btn-outline btn-sm" type="button" data-route-action="edit" data-id="' + id + '">' + escapeHtml(t('upstreams.actionEdit')) + '</button>' +
+          '<button class="btn btn-danger btn-sm" type="button" data-route-action="delete" data-id="' + id + '">' + escapeHtml(t('upstreams.actionDelete')) + '</button>' +
+        '</div>' +
+      '</div>' +
+      // Same all-time stat line as a provider card: the default sort ranks routes
+      // by these numbers, so the order has to be readable from the list itself.
+      '<div class="text-xs muted-text font-mono" data-route-inline-for="' + id + '" style="margin-top:0.35rem;"></div>' +
+    '</div>';
   }
 
   // routeTargets normalizes a route to its target list. A route saved by an older
@@ -3957,6 +4172,7 @@
       return;
     }
     const prev = JSON.parse(JSON.stringify(upstreamCache));
+    const creating = !upstreamEditingId;
     try {
       if (upstreamEditingId) {
         const p = upstreamCache.providers.find(x => x.id === upstreamEditingId);
@@ -3977,6 +4193,7 @@
       toast(t('common.saved'), 'success');
       closeUpstreamModal();
       await loadUpstreams();
+      if (creating) revealNewListItem('prov', prev.providers);
     } catch (e) {
       upstreamCache = prev;
       toast((e && e.message) || t('common.saveFailed'), 'error');
@@ -3987,6 +4204,7 @@
     const prev = JSON.parse(JSON.stringify(upstreamCache));
     const p = upstreamCache.providers.find(x => x.id === id);
     if (p) p.enabled = enabled;
+    if (provListView.status) provListView.keep.add(id);
     try {
       await persistUpstreams();
       renderUpstreams();
@@ -5722,6 +5940,7 @@
     });
     if (!targets.length) { toast(t('upstreams.providerRequired'), 'error'); return; }
     const prev = JSON.parse(JSON.stringify(upstreamCache));
+    const creating = !routeEditingId;
     try {
       if (routeEditingId) {
         const r = upstreamCache.routes.find(x => x.id === routeEditingId);
@@ -5742,6 +5961,7 @@
       toast(t('common.saved'), 'success');
       closeRouteModal();
       await loadUpstreams();
+      if (creating) revealNewListItem('route', prev.routes);
     } catch (e) {
       upstreamCache = prev;
       toast((e && e.message) || t('common.saveFailed'), 'error');
@@ -5752,6 +5972,7 @@
     const prev = JSON.parse(JSON.stringify(upstreamCache));
     const r = upstreamCache.routes.find(x => x.id === id);
     if (r) r.enabled = enabled;
+    if (routeListView.status) routeListView.keep.add(id);
     try {
       await persistUpstreams();
       renderUpstreams();
@@ -5904,9 +6125,6 @@
         showHiddenProviders = !showHiddenProviders;
         localStorage.setItem('kiro_show_hidden_providers', showHiddenProviders ? '1' : '0');
         renderProviders();
-        // Newly rendered rows start with an empty stat line; fill it from the
-        // stats already in memory instead of waiting for the next poll.
-        renderProviderInlineStats();
       });
       // The keys modal reuses the conn-action vocabulary but lives outside the
       // provider list, so it carries its own delegation. Bound on the whole modal:
@@ -6075,17 +6293,70 @@
         apply('');
       });
     };
+    // A new keyword is a new list: back to page 1, and rows held visible after a
+    // toggle are released (renderProviders repaints the stat lines itself).
     bindListSearch('upstreamProvSearch', v => {
       provSearch = v;
+      provListView.page = 0;
+      provListView.keep.clear();
       renderProviders();
-      // Cards come back with an empty stat line and the next poll can be seconds
-      // away, so repaint the stats already in memory.
-      renderProviderInlineStats();
     });
     bindListSearch('upstreamRouteSearch', v => {
       routeSearch = v;
+      routeListView.page = 0;
+      routeListView.keep.clear();
       renderModelRoutes();
     });
+    // The selects beside each box and the pager under each list. Selects commit one
+    // choice per interaction, so no debounce; the sort and page size are remembered.
+    const bindListControls = (prefix, pagerPrefix, view, render) => {
+      const listTop = () => {
+        // Turning a page from the pager at the bottom must land on the first card,
+        // not leave the operator looking at the end of the new page.
+        const card = $(pagerPrefix + 'Pager') && $(pagerPrefix + 'Pager').closest('.card');
+        if (card && card.getBoundingClientRect().top < 0) card.scrollIntoView({ block: 'start' });
+      };
+      [['Status', 'status'], ['Activity', 'activity'], ['Sort', 'sort']].forEach(([suffix, field]) => {
+        const el = $(prefix + suffix);
+        if (!el) return;
+        el.value = view[field];
+        syncCustomSelect(el);
+        el.addEventListener('change', () => {
+          view[field] = el.value;
+          if (field === 'sort') writeListPref(view.prefKey + '_sort', el.value);
+          view.page = 0;
+          view.keep.clear();
+          render();
+        });
+      });
+      const size = $(pagerPrefix + 'PageSize');
+      if (size) {
+        size.value = String(view.pageSize);
+        syncCustomSelect(size);
+        size.addEventListener('change', () => {
+          const n = parseInt(size.value, 10);
+          if (!LIST_PAGE_SIZES.includes(n)) return;
+          // Keep the first visible row on screen rather than jumping to page 1.
+          const first = view.page * view.pageSize;
+          view.pageSize = n;
+          view.page = Math.floor(first / n);
+          writeListPref(view.prefKey + '_page_size', n);
+          render();
+        });
+      }
+      const pager = $(pagerPrefix + 'Pager');
+      if (pager) {
+        pager.addEventListener('click', e => {
+          const btn = e.target.closest('[data-list-page]');
+          if (!btn || btn.disabled) return;
+          view.page += btn.dataset.listPage === 'next' ? 1 : -1;
+          render();
+          listTop();
+        });
+      }
+    };
+    bindListControls('upstreamProv', 'upstreams', provListView, renderProviders);
+    bindListControls('upstreamRoute', 'modelRoutes', routeListView, renderModelRoutes);
     // Third box, inside the route editor rather than on the tab: same shape, and
     // outside its list for the same reason.
     bindListSearch('routeTargetSearch', v => {
@@ -6624,6 +6895,7 @@
       renderForwardChart(d.timeseries || [], d.windowPercentiles || {});
       populateForwardProviderFilter();
       renderProviderInlineStats();
+      renderRouteInlineStats();
       refreshOpenProviderDetails('fwd');
     } catch (e) {
       // Non-fatal: dashboard just shows zeros.
@@ -7130,6 +7402,34 @@
     sel.value = cur;
   }
 
+  // fmtAgo renders a past moment relative to now, coarsely: the list stat lines
+  // only need to say which of two rows was used more recently, and the exact time
+  // is one hover away on the same text.
+  function fmtAgo(ms) {
+    const secs = Math.max(0, (Date.now() - ms) / 1000);
+    if (secs < 60) return t('upstreams.agoJustNow');
+    if (secs < 3600) return t('upstreams.agoMinutes', String(Math.floor(secs / 60)));
+    if (secs < 86400) return t('upstreams.agoHours', String(Math.floor(secs / 3600)));
+    return t('upstreams.agoDays', String(Math.floor(secs / 86400)));
+  }
+
+  // inlineStatHtml is the one-line all-time summary on a provider or route card.
+  // It ends on "last used", which together with the request count is exactly what
+  // the default list sort ranks by.
+  function inlineStatHtml(st, extra) {
+    let line = t('forward.inlineStat', String(st.requests), String(st.success || 0), String(st.failed || 0), fwdFmtLatency(st.avgLatencyMs));
+    const tokens = (st.inputTokens || 0) + (st.outputTokens || 0);
+    if (tokens) line += ' · ' + t('stats.inlineTokens', formatNum(tokens));
+    if (extra) line += extra;
+    // These are lifetime counters, unlike the range-scoped Stats rows.
+    let html = scopeAllTimeTag() + ' ' + escapeHtml(line);
+    if (st.lastUsed) {
+      html += ' · <span title="' + escapeAttr(fwdFmtWhen(st.lastUsed)) + '">' +
+        escapeHtml(t('upstreams.lastUsed', fmtAgo(st.lastUsed))) + '</span>';
+    }
+    return html;
+  }
+
   // Inline mini-stat line on each provider card.
   function renderProviderInlineStats() {
     const byId = {};
@@ -7137,13 +7437,77 @@
     qsa('#upstreamsList [data-fwd-inline-for]').forEach(el => {
       const p = byId[el.dataset.fwdInlineFor];
       if (!p || !p.requests) { setHtmlIfChanged(el, ''); return; }
-      let line = t('forward.inlineStat', String(p.requests), String(p.success), String(p.failed), fwdFmtLatency(p.avgLatencyMs));
-      const tokens = (p.inputTokens || 0) + (p.outputTokens || 0);
-      if (tokens) line += ' · ' + t('stats.inlineTokens', formatNum(tokens));
-      if (p.rpm) line += ' · ' + t('stats.inlineRpm', fwdFmtRate(p.rpm));
-      // These are lifetime counters, unlike the range-scoped Stats rows.
-      setHtmlIfChanged(el, scopeAllTimeTag() + ' ' + escapeHtml(line));
+      setHtmlIfChanged(el, inlineStatHtml(p, p.rpm ? ' · ' + t('stats.inlineRpm', fwdFmtRate(p.rpm)) : ''));
     });
+  }
+
+  // Inline mini-stat line on each route card, from the per-route counters that
+  // /forward-stats has always returned but no view used to show.
+  function renderRouteInlineStats() {
+    const byId = {};
+    (forwardStats.routes || []).forEach(r => { byId[r.routeId] = r; });
+    qsa('#modelRoutesList [data-route-inline-for]').forEach(el => {
+      const r = byId[el.dataset.routeInlineFor];
+      setHtmlIfChanged(el, r && r.requests ? inlineStatHtml(r, '') : '');
+    });
+  }
+
+  // clearListFilters resets one list to its unfiltered first page, boxes included.
+  function clearListFilters(kind) {
+    const isProv = kind === 'prov';
+    const view = isProv ? provListView : routeListView;
+    if (isProv) provSearch = ''; else routeSearch = '';
+    const box = $(isProv ? 'upstreamProvSearch' : 'upstreamRouteSearch');
+    if (box) box.value = '';
+    view.status = '';
+    view.activity = '';
+    view.page = 0;
+    view.keep.clear();
+    ['Status', 'Activity'].forEach(suffix => {
+      const el = $((isProv ? 'upstreamProv' : 'upstreamRoute') + suffix);
+      if (el) { el.value = ''; syncCustomSelect(el); }
+    });
+  }
+
+  // revealNewListItem shows a provider or route the operator just created. With no
+  // traffic yet it ranks in the "never used" tier, i.e. on the last page of the
+  // default sort, so without this the row they meant to add keys or targets to
+  // would vanish on save. Filters that exclude it are cleared, its page is opened,
+  // and the card flashes once.
+  function revealNewListItem(kind, before) {
+    const isProv = kind === 'prov';
+    const seen = new Set((before || []).map(x => x.id));
+    const added = (isProv ? upstreamCache.providers : upstreamCache.routes).find(x => x.id && !seen.has(x.id));
+    if (!added) return;
+    const view = isProv ? provListView : routeListView;
+    const model = isProv ? providerListModel : routeListModel;
+    let at = model().items.findIndex(r => r.id === added.id);
+    if (at < 0) {
+      clearListFilters(kind);
+      at = model().items.findIndex(r => r.id === added.id);
+    }
+    if (at < 0) return;
+    view.page = Math.floor(at / view.pageSize);
+    if (isProv) renderProviders(); else renderModelRoutes();
+    const el = document.querySelector(isProv
+      ? '#upstreamsList [data-upstream-id="' + cssEscape(added.id) + '"]'
+      : '#modelRoutesList [data-route-id="' + cssEscape(added.id) + '"]');
+    if (!el) return;
+    el.scrollIntoView({ block: 'nearest' });
+    el.classList.add('is-just-added');
+    setTimeout(() => el.classList.remove('is-just-added'), 1600);
+  }
+
+  // resortListIfStale redraws a list after fresh counters arrive, but only when they
+  // change the rows on screen or their order. Called once per visit to the view
+  // (from its route enter hook), never from background refreshes: a list that
+  // reshuffles on its own moves the card the operator is about to click.
+  function resortListIfStale(kind) {
+    if (kind === 'prov') {
+      if (upstreamCache.providers.length && listSignature(providerListModel()) !== provListView.renderedSig) renderProviders();
+    } else if (upstreamCache.routes.length && listSignature(routeListModel()) !== routeListView.renderedSig) {
+      renderModelRoutes();
+    }
   }
 
   // ===== Per-provider detail panel =====
@@ -11742,9 +12106,11 @@
       id: 'forwarding', labelKey: 'tabs.forwarding', icon: 'fa-diagram-project', children: [
         // The pool list carries per-provider counters, so it needs the stats
         // payload but not the event stream.
-        { id: 'forwarding/providers', labelKey: 'upstreams.providersTitle', panel: 'fwdPaneProviders', key: 'p', enter: () => loadForwardStats() },
-        // Routes render from upstreamCache, which loadSettings already filled.
-        { id: 'forwarding/routes', labelKey: 'upstreams.routesTitle', panel: 'fwdPaneRoutes', key: 'r' },
+        // Entering also re-sorts once: the default order ranks by those counters.
+        { id: 'forwarding/providers', labelKey: 'upstreams.providersTitle', panel: 'fwdPaneProviders', key: 'p', enter: () => loadForwardStats().then(() => resortListIfStale('prov')) },
+        // Routes render from upstreamCache, which loadSettings already filled; the
+        // stats payload carries the per-route counters for the stat line and sort.
+        { id: 'forwarding/routes', labelKey: 'upstreams.routesTitle', panel: 'fwdPaneRoutes', key: 'r', enter: () => loadForwardStats().then(() => resortListIfStale('route')) },
         { id: 'forwarding/activity', labelKey: 'forward.paneActivity', panel: 'fwdPaneActivity', key: 'e', stream: 'forward', enter: () => enterForwardActivity() },
         { id: 'forwarding/analytics', labelKey: 'tabs.stats', panel: 'tabStats', key: 't', stream: 'forward', enter: () => openStats() },
         // The callers leaderboard lives on its own tab with its own range/text
