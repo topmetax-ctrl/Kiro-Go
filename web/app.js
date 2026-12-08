@@ -2532,10 +2532,12 @@
       const d = await res.json();
       apiKeysCache = Array.isArray(d.apiKeys) ? d.apiKeys : [];
       apiKeysTotal = typeof d.total === 'number' ? d.total : apiKeysCache.length;
+      renderStoreHealth(d.storeHealth);
       renderApiKeys();
     } catch (e) {
       apiKeysCache = [];
       apiKeysTotal = 0;
+      renderStoreHealth(null);
       if (errEl) {
         errEl.textContent = t('apiKeys.loadFailed');
         errEl.classList.remove('hidden');
@@ -2544,6 +2546,25 @@
     } finally {
       if (loading) loading.classList.add('hidden');
     }
+  }
+
+  // Write failures of the API key database since the last restart (corrupt
+  // file, failed settlements, lost history rows). Hidden while healthy and on
+  // backends that do not report storeHealth.
+  function renderStoreHealth(h) {
+    const el = $('apiKeysStoreWarning');
+    if (!el) return;
+    const span = el.querySelector('span');
+    if (!h || !h.status || h.status === 'ok') {
+      el.classList.add('hidden');
+      if (span) span.textContent = '';
+      return;
+    }
+    let text = t(h.status === 'corrupt' ? 'apiKeys.storeCorrupt' : 'apiKeys.storeDegraded',
+      formatNumber(h.usageErrors || 0), formatNumber(h.historyErrors || 0), formatNumber(h.cleanupErrors || 0));
+    if (h.lastErrorAt) text += ' ' + t('apiKeys.storeLastError', fmtUnixLocal(h.lastErrorAt), h.lastError || '');
+    if (span) span.textContent = text;
+    el.classList.remove('hidden');
   }
 
   function formatNumber(n) {
