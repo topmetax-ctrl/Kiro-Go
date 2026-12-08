@@ -54,26 +54,40 @@ func isErrorFrame(event, data string) bool {
 	if json.Unmarshal([]byte(data), &obj) != nil {
 		return false
 	}
-	if _, ok := obj["error"]; ok {
-		if _, hasChoices := obj["choices"]; hasChoices {
+	_, hasError := obj["error"]
+	_, hasChoices := obj["choices"]
+	typ := ""
+	if t, ok := obj["type"]; ok {
+		typ = strings.Trim(string(t), `"`)
+	}
+	return IsErrorEnvelope(event, hasError, hasChoices, typ)
+}
+
+// IsErrorEnvelope is the error-frame rule applied to a frame's envelope only:
+// its SSE event name, whether the payload has root "error" and "choices" keys,
+// and its root "type". A frame is an error when the event is named error; or
+// when it has a root "error" and is neither a chat chunk (choices) nor a
+// Claude content event (which may legitimately carry an "error" field); or
+// when its root type is error / response.failed.
+//
+// isErrorFrame applies it to a whole frame. The relay also applies it to the
+// head of a frame too large to buffer, so both decide alike from the keys they
+// can see.
+func IsErrorEnvelope(event string, hasError, hasChoices bool, typ string) bool {
+	if strings.EqualFold(event, "error") {
+		return true
+	}
+	if hasError {
+		if hasChoices {
 			return false
 		}
-		if t, ok := obj["type"]; ok {
-			typ := strings.Trim(string(t), `"`)
-			if typ == "content_block_delta" || typ == "message_delta" || typ == "content_block_start" {
-				return false
-			}
-			if typ == "error" || typ == "response.failed" {
-				return true
-			}
+		switch typ {
+		case "content_block_delta", "message_delta", "content_block_start":
+			return false
 		}
 		return true
 	}
-	if t, ok := obj["type"]; ok {
-		typ := strings.Trim(string(t), `"`)
-		return typ == "error" || typ == "response.failed"
-	}
-	return false
+	return typ == "error" || typ == "response.failed"
 }
 
 // EncodeSSEError is the protocol-correct terminal error frame.

@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"kiro-go/apikey"
 	"kiro-go/config"
@@ -347,6 +348,12 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 	// terminal frame ("server_error", "overloaded_error", …) — short protocol
 	// metadata for the metric, never the error message.
 	var streamErrCode string
+	// proxyFault marks an attempt the gateway itself failed after the upstream
+	// answered correctly (the relay filter withheld a frame it could not
+	// classify). It keeps the failure out of the provider's reliability signal.
+	var proxyFault bool
+	// relay is what the stream relay observed about its own transport.
+	var relay relayStats
 	// sess is the effective session identity this attempt presented upstream,
 	// resolved once the outbound request exists. Declared here so recordMetric
 	// reports it; it stays zero (recorded as no session) for the failure paths
@@ -363,38 +370,41 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 	// the eventual success against their respective providers.
 	recordMetric := func(status int, ok bool, errMsg string) {
 		ev := metrics.Event{
-			ClientModel:    model,
-			TargetModel:    strings.TrimSpace(rt.Target.TargetModel),
-			RouteID:        route.ID,
-			ProviderID:     up.ID,
-			ProviderName:   up.Name,
-			ConnectionID:   conn.ID,
-			ConnectionName: config.SafeConnectionLabel(conn),
-			Endpoint:       forwardEndpointKind(isClaudeRoute),
-			ClientIP:       clientIPFromContext(r.Context()),
-			UserAgent:      userAgentFromContext(r.Context()),
-			ApiKeyID:       apiKeyID,
-			ApiKeyName:     apiKeyNameFromContext(r.Context()),
-			RequestID:      requestIDFromContext(r.Context()),
-			Status:         status,
-			LatencyMs:      time.Since(start).Milliseconds(),
-			TTFBMs:         ttfb.Milliseconds(),
-			InputTokens:    derefOr(usage.Input, 0),
-			OutputTokens:   derefOr(usage.Output, 0),
-			CostUSD:        up.CostUSD(derefOr(usage.Input, 0), derefOr(usage.Output, 0)),
-			Stream:         stream,
-			Canceled:       status == 499,
-			Ok:             ok,
-			ErrorMsg:       errMsg,
-			Attempt:        attempt,
-			StreamOutcome:  streamOutcome,
-			SessionSource:  sess.Source,
-			SessionScope:   sess.Scope.String(),
-			SessionMapped:  sessionMappedUpstream(sess, up),
-			UpstreamModel:  usage.Model,
-			Cache:          cacheTrace(),
-			Compat:         compat,
-			Reasoning:      reasoning,
+			ClientModel:      model,
+			TargetModel:      strings.TrimSpace(rt.Target.TargetModel),
+			RouteID:          route.ID,
+			ProviderID:       up.ID,
+			ProviderName:     up.Name,
+			ConnectionID:     conn.ID,
+			ConnectionName:   config.SafeConnectionLabel(conn),
+			Endpoint:         forwardEndpointKind(isClaudeRoute),
+			ClientIP:         clientIPFromContext(r.Context()),
+			UserAgent:        userAgentFromContext(r.Context()),
+			ApiKeyID:         apiKeyID,
+			ApiKeyName:       apiKeyNameFromContext(r.Context()),
+			RequestID:        requestIDFromContext(r.Context()),
+			Status:           status,
+			LatencyMs:        time.Since(start).Milliseconds(),
+			TTFBMs:           ttfb.Milliseconds(),
+			InputTokens:      derefOr(usage.Input, 0),
+			OutputTokens:     derefOr(usage.Output, 0),
+			CostUSD:          up.CostUSD(derefOr(usage.Input, 0), derefOr(usage.Output, 0)),
+			Stream:           stream,
+			Canceled:         status == 499,
+			Ok:               ok,
+			ErrorMsg:         errMsg,
+			Attempt:          attempt,
+			StreamOutcome:    streamOutcome,
+			ProxyFault:       proxyFault,
+			Heartbeats:       relay.heartbeats,
+			MaxUpstreamGapMs: relay.maxUpstreamGapMs,
+			SessionSource:    sess.Source,
+			SessionScope:     sess.Scope.String(),
+			SessionMapped:    sessionMappedUpstream(sess, up),
+			UpstreamModel:    usage.Model,
+			Cache:            cacheTrace(),
+			Compat:           compat,
+			Reasoning:        reasoning,
 		}
 		if usage.known() || usage.cacheKnown() || usage.ReasoningOutputTokens != nil {
 			ev.Usage = &metrics.EventUsage{
@@ -581,7 +591,7 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 	switch {
 	case stream && resp.StatusCode == 200:
 		scanner := &usageScanner{}
-		relayErr = h.streamUpstreamResponse(w, resp, scanner, streamDialect, requestIDFromContext(r.Context()))
+		relayErr = h.streamUpstreamResponse(w, resp, scanner, streamDialect, requestIDFromContext(r.Context()), &relay)
 		usage = scanner.Counts()
 		streamOutcome = scanner.Terminal().String()
 		if relayErr == nil && r.Context().Err() == nil {
@@ -621,6 +631,22 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 		relayErr = writeUpstreamResponseBytes(w, resp, bodyBytes)
 	default:
 		relayErr = copyUpstreamResponse(w, resp)
+	}
+
+	// The relay's own filter withheld a frame it could classify neither as
+	// content nor as an error, sent the client the public error, and ended the
+	// relay (see ssePublicFilter). The upstream answered; the gateway failed.
+	// Record the request as failed, but as a proxy fault: it must not count
+	// against the provider's streak or success rate, or the gateway would
+	// demote a healthy upstream for its own limitation.
+	if errors.Is(relayErr, errUnclassifiedLargeFrame) {
+		logger.Warnf("[Forward] %s: withheld an unclassified oversized SSE frame and ended the relay request=%s", up.Name, requestIDFromContext(r.Context()))
+		streamOutcome = terminalFailed.String()
+		proxyFault = true
+		h.recordFailure()
+		recordMetric(resp.StatusCode, false, "proxy: "+errUnclassifiedLargeFrame.Error())
+		h.commitAPIKeyOutcome(r.Context(), apikey.OutcomeFailed, forwardEndpointKind(isClaudeRoute), model, providererr.CodeError, providererr.MsgError, resp.StatusCode, int(derefOr(usage.Input, 0)), int(derefOr(usage.Output, 0)), 0, time.Since(start).Milliseconds(), ttfb.Milliseconds(), true, stream)
+		return forwardOutcome{committed: true, status: resp.StatusCode}
 	}
 
 	// A truncated stream is not a success, however clean the transport looked.
@@ -914,7 +940,14 @@ func copyForwardableResponseHeaders(w http.ResponseWriter, resp *http.Response) 
 // been written and flushed to the client. It is used to extract token usage from
 // the trailing usage frame; it can neither modify nor delay the relay, and its
 // writes never fail the request.
-func (h *Handler) streamUpstreamResponse(w http.ResponseWriter, resp *http.Response, observer io.Writer, dialect providererr.Dialect, requestID string) error {
+// relayStats is what a stream relay observed about its own transport, for the
+// attempt's metric event.
+type relayStats struct {
+	heartbeats       int
+	maxUpstreamGapMs int64
+}
+
+func (h *Handler) streamUpstreamResponse(w http.ResponseWriter, resp *http.Response, observer io.Writer, dialect providererr.Dialect, requestID string, stats *relayStats) error {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		h.sendOpenAIError(w, 500, "server_error", "Streaming not supported")
@@ -925,19 +958,45 @@ func (h *Handler) streamUpstreamResponse(w http.ResponseWriter, resp *http.Respo
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
+	// The attempt is committed here (no failover past this point), so the
+	// heartbeat is armed now: it may even be the first byte the client gets if
+	// the upstream stays silent after its headers.
+	out, keepalive := wrapSSEKeepalive(w, dialect, false)
+	keepalive.Arm()
+	lastRead := time.Now()
+	var maxGap time.Duration
+	defer func() {
+		beats := keepalive.Stop()
+		if stats != nil {
+			stats.heartbeats = beats
+			stats.maxUpstreamGapMs = maxGap.Milliseconds()
+		}
+	}()
+	if fl, ok := out.(http.Flusher); ok {
+		flusher = fl
+	}
+
 	filter := &ssePublicFilter{
-		dst:     w,
-		flusher: flusher,
-		dialect: dialect,
+		dst:         out,
+		flusher:     flusher,
+		onStreamEnd: keepalive.End,
+		dialect:     dialect,
 		pub: providererr.PublicError{
 			Code:      providererr.CodeError,
 			Message:   providererr.MsgError,
 			RequestID: requestID,
 		},
-		onRewrite: func(raw string) {
+		onRewrite: func(raw, reason string) {
 			in := providererr.FromHTTP(http.StatusInternalServerError, []byte(raw), nil)
 			in.RequestID = requestID
 			in.Source = "forward-stream"
+			if reason != "" {
+				// The proxy, not the upstream, failed this frame: say so in
+				// the stored record instead of passing it off as an upstream
+				// error code.
+				in.Category = providererr.CategoryInternal
+				in.UpstreamCode = reason
+			}
 			h.persistProviderError(in)
 		},
 	}
@@ -946,12 +1005,24 @@ func (h *Handler) streamUpstreamResponse(w http.ResponseWriter, resp *http.Respo
 	buf := make([]byte, 16*1024)
 	for {
 		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			if _, writeErr := filter.Write(buf[:n]); writeErr != nil {
-				return writeErr
+		// The gap counts up to data or to the end of the body, so a long
+		// silence before EOF or a read error is measured too.
+		if n > 0 || readErr != nil {
+			now := time.Now()
+			if gap := now.Sub(lastRead); gap > maxGap {
+				maxGap = gap
 			}
+			lastRead = now
+		}
+		if n > 0 {
+			_, writeErr := filter.Write(buf[:n])
+			// The observer sees every upstream byte, including the chunk that
+			// ended the relay, so usage the upstream already reported is kept.
 			if observer != nil {
 				_, _ = observer.Write(buf[:n])
+			}
+			if writeErr != nil {
+				return writeErr
 			}
 		}
 		if readErr != nil {

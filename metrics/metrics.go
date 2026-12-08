@@ -163,8 +163,21 @@ type Event struct {
 	Usage    *EventUsage `json:"usage,omitempty"`
 	Stream   bool        `json:"stream"`
 	Canceled bool        `json:"canceled,omitempty"` // client disconnected mid-flight
-	Ok       bool        `json:"ok"`
-	ErrorMsg string      `json:"errorMsg,omitempty"`
+	// ProxyFault marks a failure the gateway caused after the upstream answered
+	// (e.g. the relay withheld a frame it could not classify). Like Canceled it
+	// carries no reliability signal about the provider: it never breaks or
+	// extends a failure streak and never counts as a provider success or
+	// failure. Ok stays false, so the request still shows as failed.
+	ProxyFault bool `json:"proxyFault,omitempty"`
+	// Heartbeats is how many SSE heartbeats the gateway wrote into this stream
+	// while it was idle. Transport only: never output, usage or progress.
+	Heartbeats int `json:"heartbeats,omitempty"`
+	// MaxUpstreamGapMs is the longest the upstream went without sending a
+	// byte once its response had started. With heartbeats keeping the client
+	// side alive, this is what tells a quiet upstream from a stuck one.
+	MaxUpstreamGapMs int64  `json:"maxUpstreamGapMs,omitempty"`
+	Ok               bool   `json:"ok"`
+	ErrorMsg         string `json:"errorMsg,omitempty"`
 	// StreamOutcome is the generation outcome the upstream's terminal SSE
 	// frame itself reported: "completed", "failed", or "incomplete" (a
 	// configured limit ended the turn, e.g. max_output_tokens). Empty for
@@ -455,6 +468,9 @@ func (c *counter) add(ev Event) {
 		// client's choice and drag down its success rate, so cancellations are
 		// tracked as their own third category.
 		c.canceled++
+	case ev.ProxyFault:
+		// The gateway's own fault: volume only, like a cancellation, so the
+		// provider's success rate is not dragged down by it.
 	case ev.Ok:
 		c.success++
 	default:
@@ -643,7 +659,7 @@ func (b *Bucket) add(ev Event) {
 	// counter.add: the error band of a sparkline should show upstream failures,
 	// not the user closing a tab. Requests may therefore exceed Success+Failed.
 	switch {
-	case ev.Canceled:
+	case ev.Canceled, ev.ProxyFault:
 	case ev.Ok:
 		b.Success++
 	default:
@@ -830,8 +846,9 @@ func Record(ev Event) {
 		// mark a working provider dead, or occupy a slot in the error list (where
 		// it would surface as a confusing "200 error").
 		switch {
-		case ev.Canceled:
-			// no reliability signal either way
+		case ev.Canceled, ev.ProxyFault:
+			// no reliability signal either way: the client left, or the
+			// gateway itself failed an answer the upstream delivered
 		case ev.Ok:
 			p.curStreak = 0
 			p.lastOkMs = ev.TimeMs
@@ -1042,7 +1059,9 @@ type ProviderStat struct {
 // A provider whose only traffic was canceled therefore reports -1 (unknown)
 // rather than 0%.
 func (c *counter) successRate() float64 {
-	return rateOf(c.success, c.requests-c.canceled)
+	// Decided means success or failed: cancellations and proxy faults count
+	// toward volume only, so neither moves the rate.
+	return rateOf(c.success, c.success+c.failed)
 }
 
 // rateOf is the shared success-percentage formula: -1 when nothing was decided,

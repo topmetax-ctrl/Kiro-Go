@@ -551,6 +551,15 @@ type Config struct {
 	// bodies with 400 CONTENT_LENGTH_EXCEEDS_THRESHOLD and there is no shrink-retry.
 	MaxPayloadBytes int `json:"maxPayloadBytes,omitempty"`
 
+	// StreamHeartbeatSeconds is how long an SSE response may stay silent
+	// before the gateway writes a protocol-native heartbeat (Claude
+	// "event: ping", OpenAI/Responses ": keep-alive" comment). It keeps idle
+	// streams alive through proxies with a read timeout (Cloudflare closes
+	// after 125 s without bytes). Nil means DefaultStreamHeartbeatSeconds; 0 or
+	// less turns heartbeats off. A pointer so an explicit 0 survives a save.
+	// Read per request, so a change applies without a restart.
+	StreamHeartbeatSeconds *int `json:"streamHeartbeatSeconds,omitempty"`
+
 	// Proxy configuration: optional outbound proxy for Kiro API requests
 	// Format: "socks5://host:port", "socks5://user:pass@host:port",
 	//         "http://host:port",  "http://user:pass@host:port"
@@ -2176,6 +2185,54 @@ func UpdateAllowOverUsage(allow bool) error {
 // is unset (0). 2,000,000 sits safely below the ~2.15MB AWS upstream ceiling while
 // leaving room for headers and serialization overhead.
 const DefaultMaxPayloadBytes = 2_000_000
+
+// DefaultStreamHeartbeatSeconds is the SSE idle interval used when the setting
+// is unset: the WHATWG-recommended ~15 s, far below the 60–125 s idle timeouts
+// of common proxies.
+const DefaultStreamHeartbeatSeconds = 15
+
+// Heartbeat interval bounds: below 5 s is noise on the wire; at or above
+// Cloudflare's 125 s read timeout a heartbeat would arrive too late.
+const (
+	minStreamHeartbeatSeconds = 5
+	maxStreamHeartbeatSeconds = 100
+)
+
+// GetStreamHeartbeatInterval returns the SSE heartbeat interval, or 0 when
+// heartbeats are off. Values are clamped to [5 s, 100 s].
+func GetStreamHeartbeatInterval() time.Duration {
+	cfgLock.RLock()
+	defer cfgLock.RUnlock()
+	n := DefaultStreamHeartbeatSeconds
+	if cfg != nil && cfg.StreamHeartbeatSeconds != nil {
+		n = *cfg.StreamHeartbeatSeconds
+	}
+	if n <= 0 {
+		return 0
+	}
+	n = min(max(n, minStreamHeartbeatSeconds), maxStreamHeartbeatSeconds)
+	return time.Duration(n) * time.Second
+}
+
+// GetStreamHeartbeatSeconds returns the setting as an operator sees it: the
+// configured value, or the default when unset.
+func GetStreamHeartbeatSeconds() int {
+	cfgLock.RLock()
+	defer cfgLock.RUnlock()
+	if cfg == nil || cfg.StreamHeartbeatSeconds == nil {
+		return DefaultStreamHeartbeatSeconds
+	}
+	return *cfg.StreamHeartbeatSeconds
+}
+
+// UpdateStreamHeartbeatSeconds sets the SSE heartbeat interval (0 = off) and
+// persists it. Takes effect on the next stream.
+func UpdateStreamHeartbeatSeconds(n int) error {
+	cfgLock.Lock()
+	defer cfgLock.Unlock()
+	cfg.StreamHeartbeatSeconds = &n
+	return Save()
+}
 
 // GetMaxPayloadBytes returns the configured request byte cap, falling back to
 // DefaultMaxPayloadBytes when unset or non-positive.

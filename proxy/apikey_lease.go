@@ -353,7 +353,7 @@ type leaseResponseWriter struct {
 }
 
 func wrapLeaseWriter(w http.ResponseWriter, ctx context.Context) http.ResponseWriter {
-	if _, ok := w.(*leaseResponseWriter); ok {
+	if findLeaseWriter(w) != nil {
 		return w
 	}
 	if ctx == nil {
@@ -394,8 +394,24 @@ func (w *leaseResponseWriter) Flush() {
 func (w *leaseResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func leaseContextFromWriter(w http.ResponseWriter) context.Context {
-	if lw, ok := w.(*leaseResponseWriter); ok {
+	if lw := findLeaseWriter(w); lw != nil {
 		return lw.ctx
+	}
+	return nil
+}
+
+// findLeaseWriter returns the lease writer in w's wrapper chain, looking through
+// writers that expose Unwrap (such as the SSE heartbeat writer), or nil.
+func findLeaseWriter(w http.ResponseWriter) *leaseResponseWriter {
+	for w != nil {
+		if lw, ok := w.(*leaseResponseWriter); ok {
+			return lw
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return nil
+		}
+		w = u.Unwrap()
 	}
 	return nil
 }

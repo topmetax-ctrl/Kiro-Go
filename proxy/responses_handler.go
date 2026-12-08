@@ -418,6 +418,12 @@ func (h *Handler) handleResponsesStream(
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
+	// Armed on the first byte. This handler writes response.created before any
+	// upstream attempt, so heartbeats may also cover the wait for the first
+	// account; a retry after that point never needed an untouched response.
+	w, keepalive := wrapSSEKeepalive(w, providererr.DialectResponses, true)
+	defer keepalive.Stop()
+
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		h.sendOpenAIError(w, 500, "server_error", "Streaming not supported")

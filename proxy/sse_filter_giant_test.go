@@ -12,6 +12,7 @@ package proxy
 
 import (
 	"bytes"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -101,13 +102,30 @@ func TestSSEFilterGiantFailedFrameReplaced(t *testing.T) {
 	}
 }
 
-// Garbage that never terminates a frame keeps the old replacement — the memory
-// bound is what that branch exists for.
+// Garbage that never terminates a frame is unclassifiable: the client gets the
+// public error, none of the garbage, and the relay ends — the memory bound is
+// what that branch exists for.
 func TestSSEFilterGiantGarbageReplaced(t *testing.T) {
-	frame := strings.Repeat("junk ", 30*1024) // no data:/event:, no \n\n
-	got := writeFilterInChunks(t, newTestFilter(), []byte(frame), 16*1024)
+	frame := []byte(strings.Repeat("junk ", 30*1024)) // no data:/event:, no \n\n
+	f := newTestFilter()
+	var err error
+	for p := frame; len(p) > 0 && err == nil; {
+		n := min(16*1024, len(p))
+		_, err = f.Write(p[:n])
+		p = p[n:]
+	}
+	if !errors.Is(err, errUnclassifiedLargeFrame) {
+		t.Fatalf("unclassified oversized frame must end the relay, got err=%v", err)
+	}
+	if _, err := f.Write([]byte("data: {}\n\n")); !errors.Is(err, errUnclassifiedLargeFrame) {
+		t.Fatalf("writes after the abort must keep failing, got %v", err)
+	}
+	got := f.dst.(*captureWriter).b.Bytes()
 	if !bytes.Contains(got, []byte(`"error"`)) {
 		t.Errorf("unterminated garbage must be replaced with the public error, got %.80s", got)
+	}
+	if bytes.Contains(got, []byte("junk")) {
+		t.Error("garbage bytes leaked to the client")
 	}
 }
 

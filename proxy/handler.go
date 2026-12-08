@@ -1251,6 +1251,11 @@ func (h *Handler) handleClaudeStream(ctx context.Context, w http.ResponseWriter,
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
+	// Heartbeats arm on the first byte (message_start), which is also where the
+	// stream guard commits, so pre-commit retries are unaffected.
+	w, keepalive := wrapSSEKeepalive(w, providererr.DialectClaude, true)
+	defer keepalive.Stop()
+
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		h.sendClaudeError(w, 500, "api_error", "Streaming not supported")
@@ -2671,6 +2676,10 @@ func (h *Handler) handleOpenAIStream(ctx context.Context, w http.ResponseWriter,
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+
+	// Armed on the first byte, the stream's commit point.
+	w, keepalive := wrapSSEKeepalive(w, providererr.DialectOpenAI, true)
+	defer keepalive.Stop()
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -5526,15 +5535,16 @@ func (h *Handler) apiGetStatus(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) apiGetSettings(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"apiKey":               config.GetApiKey(),
-		"requireApiKey":        config.IsApiKeyRequired(),
-		"port":                 config.GetPort(),
-		"host":                 config.GetHost(),
-		"allowOverUsage":       config.GetAllowOverUsage(),
-		"maxPayloadBytes":      config.GetMaxPayloadBytes(),
-		"managedSessions":      config.GetManagedSessionsEnabled(),
-		"publicModelCatalog":   config.GetPublicModelCatalogRaw(),
-		"resolvedModelCatalog": config.GetPublicModelCatalog(),
+		"apiKey":                 config.GetApiKey(),
+		"requireApiKey":          config.IsApiKeyRequired(),
+		"port":                   config.GetPort(),
+		"host":                   config.GetHost(),
+		"allowOverUsage":         config.GetAllowOverUsage(),
+		"maxPayloadBytes":        config.GetMaxPayloadBytes(),
+		"streamHeartbeatSeconds": config.GetStreamHeartbeatSeconds(),
+		"managedSessions":        config.GetManagedSessionsEnabled(),
+		"publicModelCatalog":     config.GetPublicModelCatalogRaw(),
+		"resolvedModelCatalog":   config.GetPublicModelCatalog(),
 	})
 }
 
@@ -6963,6 +6973,9 @@ func (h *Handler) apiUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		AllowOverUsage     *bool   `json:"allowOverUsage,omitempty"`
 		MaxPayloadBytes    *int    `json:"maxPayloadBytes,omitempty"`
 		PublicModelCatalog *string `json:"publicModelCatalog,omitempty"`
+		// StreamHeartbeatSeconds is a pointer so 0 (off) is distinguishable
+		// from "not sent".
+		StreamHeartbeatSeconds *int `json:"streamHeartbeatSeconds,omitempty"`
 		// ManagedSessions is a pointer so a page that does not know the field
 		// cannot silently turn the feature off by omitting it.
 		ManagedSessions *bool `json:"managedSessions,omitempty"`
@@ -6994,6 +7007,15 @@ func (h *Handler) apiUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	// value takes effect on the next request — no restart or pool reload needed.
 	if req.MaxPayloadBytes != nil {
 		if err := config.UpdateMaxPayloadBytes(*req.MaxPayloadBytes); err != nil {
+			w.WriteHeader(500)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+	}
+
+	// Read once per stream when it starts, so the next stream uses the new value.
+	if req.StreamHeartbeatSeconds != nil {
+		if err := config.UpdateStreamHeartbeatSeconds(*req.StreamHeartbeatSeconds); err != nil {
 			w.WriteHeader(500)
 			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 			return

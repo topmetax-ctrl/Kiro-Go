@@ -22,6 +22,7 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"kiro-go/providererr"
 	"strings"
 	"sync/atomic"
 )
@@ -663,69 +664,91 @@ type bigLineFilter struct {
 // newlines), so lexical state starts clean — and the head may already contain a
 // complete usage object, which is merged immediately.
 //
-// The head also contains the frame's root "type" field — every dialect leads
-// its envelope with it — which is probed HERE because a data-only oversized
+// The head also contains the frame's envelope — its root "type" (every dialect
+// leads with it) and, for an error frame, its root "error" — which is probed
+// HERE because a data-only oversized
 // terminal frame (some relays strip event: lines) would otherwise never settle
 // the turn: the filter streams the line through without buffering it, so
 // scanFrameMarkers never sees the frame, and a legitimate giant
-// response.completed would be recorded as a truncation. The probe is bounded:
-// it stops after the first few root keys, so it costs nothing regardless of
-// how long the line grows.
+// response.completed would be recorded as a truncation. The probe reads only
+// the head, so it costs the same however long the line grows.
 func (f *bigLineFilter) begin(s *usageScanner, head []byte) {
 	f.stop()
 	f.active = true
-	if kind, known := terminalFromTypeName(probeRootType(head)); known {
+	env := scanFrameEnvelope(head)
+	if kind, known := terminalFromTypeName(env.typ); known {
 		s.noteTerminal(kind)
+	} else if providererr.IsErrorEnvelope("", env.hasError, env.hasChoices, env.typ) {
+		// An oversized error frame — a chat {"error":…} included — failed the
+		// turn just as a small one does in scanFrameMarkers.
+		s.noteTerminal(terminalFailed)
 	}
 	f.feed(s, head)
 }
 
-// probeRootType reads the FIRST few root-level keys of a (possibly huge) JSON
-// object and returns the value of the "type" key if it appears among them.
-// Responses and Anthropic envelopes lead with "type", so in practice the very
-// first key answers; probing a few guards against cosmetic key-order variance.
-// Anything malformed, non-object, or without an early "type" returns "" — the
-// caller treats that as "no terminal signal", which is the pre-existing
-// behavior for unknown shapes.
-func probeRootType(head []byte) string {
-	// The scanner's oversized-line head still carries the SSE "data:" prefix;
-	// the filter-side caller may have already cut it. A json.Decoder skips
-	// leading whitespace itself, so only the prefix needs removing.
-	if rest, ok := bytes.CutPrefix(head, []byte("data:")); ok {
-		head = rest
+// frameEnvelope is what a frame payload's root keys say about it, as far as a
+// (possibly truncated) payload shows them: the inputs of
+// providererr.IsErrorEnvelope.
+type frameEnvelope struct {
+	hasError   bool
+	hasChoices bool
+	typ        string
+}
+
+// scanFrameEnvelope reads the root keys of a (possibly huge, possibly
+// truncated) JSON payload in wire order and records "error", "choices" and the
+// root "type". Nested values are skipped whole, so a "type" or "error" inside
+// one is never taken for the root's. A key whose value runs past the input is
+// still recorded. The SSE "data:" prefix, if present, is ignored.
+func scanFrameEnvelope(payload []byte) frameEnvelope {
+	if rest, ok := bytes.CutPrefix(payload, []byte("data:")); ok {
+		payload = rest
 	}
-	dec := json.NewDecoder(bytes.NewReader(head))
-	tok, err := dec.Token()
-	if err != nil {
-		return ""
-	}
-	if d, ok := tok.(json.Delim); !ok || d != '{' {
-		return ""
-	}
-	for i := 0; i < 8; i++ {
-		key, err := dec.Token()
-		if err != nil {
-			return ""
-		}
-		if d, ok := key.(json.Delim); ok && d == '}' {
-			return ""
-		}
-		name, ok := key.(string)
-		if !ok {
-			return ""
-		}
-		val, err := dec.Token()
-		if err != nil {
-			return ""
-		}
-		if name == "type" {
-			if s, ok := val.(string); ok {
-				return s
+	var env frameEnvelope
+	scanRootKeys(payload, func(key string, value json.RawMessage) bool {
+		switch key {
+		case "error":
+			env.hasError = true
+		case "choices":
+			env.hasChoices = true
+		case "type":
+			if value != nil {
+				_ = json.Unmarshal(value, &env.typ)
 			}
-			return ""
+		}
+		return false
+	})
+	return env
+}
+
+// scanRootKeys walks the root keys of a (possibly truncated) JSON object in
+// wire order, calling visit with each key and its raw value; visit returns
+// true to stop. When a value runs past the end of the input, visit gets that
+// key with a nil value and the walk ends. It also ends when the input is not
+// an object.
+func scanRootKeys(payload []byte, visit func(key string, value json.RawMessage) bool) {
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return
+	}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return
+		}
+		var value json.RawMessage
+		if dec.Decode(&value) != nil {
+			visit(key, nil)
+			return
+		}
+		if visit(key, value) {
+			return
 		}
 	}
-	return ""
 }
 
 // stop deactivates the filter. Usage objects that already closed were merged
@@ -1053,7 +1076,8 @@ func mergeUsage(dst *usageCounts, env usageEnvelope) {
 func (s *usageScanner) scanFrameMarkers(payload []byte) {
 	// Pre-filter: only frames mentioning one of these keys can move either flag,
 	// which skips the decode for keep-alive pings and similar noise.
-	if !bytes.Contains(payload, []byte("type")) && !bytes.Contains(payload, []byte("choices")) {
+	if !bytes.Contains(payload, []byte("type")) && !bytes.Contains(payload, []byte("choices")) &&
+		!bytes.Contains(payload, []byte(`"error"`)) {
 		return
 	}
 
@@ -1070,8 +1094,9 @@ func (s *usageScanner) scanFrameMarkers(payload []byte) {
 		// Error carries the upstream's own error identity from a mid-stream
 		// failure frame — Anthropic's {type:"error",error:{type:…}}, or OpenAI
 		// chat's top-level {"error":{code,type}}. Only the short type/code
-		// strings are read, never the message.
-		Error struct {
+		// strings are read, never the message. A pointer, so a root "error"
+		// carrying neither type nor code is still seen as present.
+		Error *struct {
 			Type string `json:"type"`
 			Code string `json:"code"`
 		} `json:"error"`
@@ -1095,6 +1120,16 @@ func (s *usageScanner) scanFrameMarkers(payload []byte) {
 		return
 	}
 
+	// OpenAI chat reports a mid-stream failure as a type-less root error
+	// object. Same rule as providererr's error-frame check: a root "error"
+	// without "choices" is a failure frame, and it settles the turn as failed
+	// so a finish_reason or [DONE] that follows cannot record a success.
+	if frame.Type == "" && frame.Error != nil && frame.Choices == nil {
+		s.noteTerminal(terminalFailed)
+		s.noteStreamErrCode(frame.Error.Type, frame.Error.Code)
+		return
+	}
+
 	switch frame.Type {
 	case "message_stop":
 		s.noteTerminal(terminalCompleted)
@@ -1110,7 +1145,9 @@ func (s *usageScanner) scanFrameMarkers(payload []byte) {
 		s.noteTerminal(terminalFailed)
 		// Anthropic/OpenAI chat put the error identity top-level; Responses'
 		// response.failed nests it under response.error.
-		s.noteStreamErrCode(frame.Error.Type, frame.Error.Code)
+		if frame.Error != nil {
+			s.noteStreamErrCode(frame.Error.Type, frame.Error.Code)
+		}
 		s.noteStreamErrCode(frame.Response.Error.Type, frame.Response.Error.Code)
 	case "response.incomplete":
 		// A limit ended the turn (incomplete_details.reason, e.g.
