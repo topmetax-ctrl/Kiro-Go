@@ -176,6 +176,9 @@
     // The callers leaderboard caches its rows for the IP text filter, so it
     // re-renders from cache on a language switch like the other tables.
     renderTopIps();
+    renderTopKeys();
+    renderTopModelProviders();
+    renderTopModels();
     renderApiKeys();
     // Inline stats and any expanded detail panels are innerHTML-built, so they
     // need an explicit re-render to pick up the new locale.
@@ -1120,11 +1123,11 @@
     const res = await api('/status');
     const d = await res.json();
     $('statAccounts').textContent = d.accounts || 0;
-    $('statRequests').textContent = d.totalRequests || 0;
-    $('statSuccess').textContent = d.successRequests || 0;
-    $('statFailed').textContent = d.failedRequests || 0;
+    $('statRequests').textContent = formatNum(d.totalRequests || 0);
+    $('statSuccess').textContent = formatNum(d.successRequests || 0);
+    $('statFailed').textContent = formatNum(d.failedRequests || 0);
     $('statTokens').textContent = formatNum(d.totalTokens || 0);
-    $('statCredits').textContent = (d.totalCredits || 0).toFixed(1);
+    $('statCredits').textContent = formatNumber(d.totalCredits || 0, 1);
     // Web Search tool stats — fire-and-forget, best-effort (card hidden if API absent)
     loadToolStats().catch(() => {});
   }
@@ -1135,9 +1138,9 @@
       const d = await res.json();
       const s = d.stats;
       if (!s) return;
-      $('statWebSearchUses').textContent = s.uses || 0;
-      $('statWebSearchExecs').textContent = s.executions || 0;
-      $('statWebSearchCache').textContent = s.cacheHits || 0;
+      $('statWebSearchUses').textContent = formatNum(s.uses || 0);
+      $('statWebSearchExecs').textContent = formatNum(s.executions || 0);
+      $('statWebSearchCache').textContent = formatNum(s.cacheHits || 0);
     } catch (e) { /* admin API absent or error — card stays zero */ }
   }
 
@@ -1406,10 +1409,20 @@
     if (diff < 86400) return Math.floor(diff / 3600) + t('time.hours');
     return Math.floor(diff / 86400) + t('time.days');
   }
+  // formatNum writes a count compactly: 950, 5.7K, 3.4M, 1.02B, 2.30T. K and M
+  // keep one decimal; B and T keep two, because one decimal there hides tens of
+  // millions. It moves up a unit as soon as the shown figure would read 1000, so
+  // 999,950 is 1.0M rather than 1000.0K and 999,950,000 is 1.00B.
+  const COMPACT_UNITS = ['K', 'M', 'B', 'T'];
+  const COMPACT_DIGITS = [1, 1, 2, 2];
   function formatNum(n) {
-    if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
-    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
-    return n.toString();
+    n = Number(n) || 0;
+    let v = Math.abs(n);
+    if (v < 1000) return String(n);
+    v /= 1000;
+    let i = 0;
+    while (i < COMPACT_UNITS.length - 1 && v >= 1000 - 0.5 / 10 ** COMPACT_DIGITS[i]) { v /= 1000; i++; }
+    return (n < 0 ? '-' : '') + v.toFixed(COMPACT_DIGITS[i]) + COMPACT_UNITS[i];
   }
   // appLocale is the locale of the language picked in the app, for numbers and
   // month names that should follow it rather than the browser's language.
@@ -1520,18 +1533,18 @@
           '<div class="account-usage">' +
           '<div class="usage-label">' + escapeHtml(t('accounts.mainQuota')) + '</div>' +
           '<div class="usage-bar"><div class="usage-fill ' + usageClass + '" data-usage-pct="' + escapeAttr(usagePct) + '"></div></div>' +
-          '<div class="usage-text"><span>' + (a.usageCurrent != null ? a.usageCurrent.toFixed(1) : 0) + ' / ' + (a.usageLimit != null ? a.usageLimit.toFixed(0) : 0) + '</span><span>' + usagePct.toFixed(1) + '%</span></div>' +
+          '<div class="usage-text"><span>' + (a.usageCurrent != null ? formatNumber(a.usageCurrent, 1) : 0) + ' / ' + (a.usageLimit != null ? formatNumber(a.usageLimit, 0) : 0) + '</span><span>' + usagePct.toFixed(1) + '%</span></div>' +
           '</div>' : '') +
         (a.trialUsageLimit > 0 ?
           '<div class="account-usage">' +
           '<div class="usage-label">' + escapeHtml(t('accounts.trialQuota')) + ' ' + escapeHtml(formatTrialExpiry(a.trialExpiresAt)) + '</div>' +
           '<div class="usage-bar"><div class="usage-fill ' + trialClass + '" data-usage-pct="' + escapeAttr(trialPct) + '"></div></div>' +
-          '<div class="usage-text"><span>' + (a.trialUsageCurrent != null ? a.trialUsageCurrent.toFixed(1) : 0) + ' / ' + (a.trialUsageLimit != null ? a.trialUsageLimit.toFixed(0) : 0) + '</span><span>' + trialPct.toFixed(1) + '%</span></div>' +
+          '<div class="usage-text"><span>' + (a.trialUsageCurrent != null ? formatNumber(a.trialUsageCurrent, 1) : 0) + ' / ' + (a.trialUsageLimit != null ? formatNumber(a.trialUsageLimit, 0) : 0) + '</span><span>' + trialPct.toFixed(1) + '%</span></div>' +
           '</div>' : '') +
         '<div class="account-stats">' +
-        '<div class="account-stat"><div class="account-stat-value">' + (a.requestCount || 0) + '</div><div class="account-stat-label">' + escapeHtml(t('accounts.requests')) + '</div></div>' +
+        '<div class="account-stat"><div class="account-stat-value">' + formatNum(a.requestCount || 0) + '</div><div class="account-stat-label">' + escapeHtml(t('accounts.requests')) + '</div></div>' +
         '<div class="account-stat"><div class="account-stat-value">' + formatNum(a.totalTokens || 0) + '</div><div class="account-stat-label">' + escapeHtml(t('accounts.tokens')) + '</div></div>' +
-        '<div class="account-stat"><div class="account-stat-value">' + (a.totalCredits || 0).toFixed(1) + '</div><div class="account-stat-label">' + escapeHtml(t('accounts.credits')) + '</div></div>' +
+        '<div class="account-stat"><div class="account-stat-value">' + formatNumber(a.totalCredits || 0, 1) + '</div><div class="account-stat-label">' + escapeHtml(t('accounts.credits')) + '</div></div>' +
         '<div class="account-stat"><div class="account-stat-value">' + escapeHtml(formatTokenExpiry(a.expiresAt)) + '</div><div class="account-stat-label">' + escapeHtml(t('accounts.expiry')) + '</div></div>' +
         '</div>' +
         '</div>';
@@ -1822,20 +1835,20 @@
       '<div class="detail-section"><h4>' + escapeHtml(t('detail.subscription')) + '</h4><div class="detail-grid">' +
       detailItem(t('detail.subscriptionType'), a.subscriptionTitle || (a.subscriptionType ? formatSubscriptionLabel(a.subscriptionType) : '-')) +
       detailItem(t('detail.tokenExpiry'), a.expiresAt ? new Date(a.expiresAt * 1000).toLocaleString() : '-') +
-      detailItem(t('detail.mainQuota'), (a.usageCurrent != null ? a.usageCurrent.toFixed(1) : 0) + ' / ' + (a.usageLimit != null ? a.usageLimit.toFixed(0) : 0)) +
+      detailItem(t('detail.mainQuota'), (a.usageCurrent != null ? formatNumber(a.usageCurrent, 1) : 0) + ' / ' + (a.usageLimit != null ? formatNumber(a.usageLimit, 0) : 0)) +
       detailItem(t('detail.resetDate'), a.nextResetDate || '-') +
       (a.trialUsageLimit > 0 ?
-        detailItem(t('detail.trialQuota'), (a.trialUsageCurrent != null ? a.trialUsageCurrent.toFixed(1) : 0) + ' / ' + a.trialUsageLimit.toFixed(0)) +
+        detailItem(t('detail.trialQuota'), (a.trialUsageCurrent != null ? formatNumber(a.trialUsageCurrent, 1) : 0) + ' / ' + formatNumber(a.trialUsageLimit, 0)) +
         detailItem(t('detail.trialStatus'), a.trialStatus || '-') +
         detailItem(t('detail.trialExpiry'), a.trialExpiresAt ? new Date(a.trialExpiresAt * 1000).toLocaleString() : '-')
         : '') +
       '</div></div>' +
 
       '<div class="detail-section"><h4>' + escapeHtml(t('detail.statistics')) + '</h4><div class="detail-grid">' +
-      detailItem(t('detail.requestCount'), a.requestCount || 0) +
-      detailItem(t('detail.errorCount'), a.errorCount || 0) +
+      detailItem(t('detail.requestCount'), formatNum(a.requestCount || 0)) +
+      detailItem(t('detail.errorCount'), formatNum(a.errorCount || 0)) +
       detailItem(t('detail.totalTokens'), formatNum(a.totalTokens || 0)) +
-      detailItem(t('detail.totalCredits'), (a.totalCredits || 0).toFixed(2)) +
+      detailItem(t('detail.totalCredits'), formatNumber(a.totalCredits || 0, 2)) +
       '</div></div>' +
 
       '<div class="detail-section">' +
@@ -2510,6 +2523,42 @@
   // rows the operator no longer remembers filtering out.
   let provSearch = '';
   let routeSearch = '';
+  // The rest of each list's view state: two narrowing filters, the sort, and the
+  // page. Filters follow the keyword rule above (per visit, never persisted). The
+  // sort and the page size hide nothing, so they are remembered per browser like
+  // the hidden-row disclosure below.
+  const LIST_SORTS = ['activity', 'requests', 'recent', 'name', 'newest'];
+  const LIST_PAGE_SIZES = [10, 20, 50, 100];
+  function readListPref(key, allowed, fallback) {
+    try {
+      const v = localStorage.getItem(key);
+      if (v !== null && allowed.includes(v)) return v;
+    } catch (e) { /* storage blocked: use the default */ }
+    return fallback;
+  }
+  function writeListPref(key, value) {
+    try { localStorage.setItem(key, String(value)); } catch (e) { /* storage blocked: not remembered */ }
+  }
+  function makeListView(prefKey) {
+    return {
+      prefKey,
+      status: '',    // '' | 'enabled' | 'disabled'
+      activity: '',  // '' | '24h' | '7d' | 'idle' | 'never'
+      sort: readListPref(prefKey + '_sort', LIST_SORTS, 'activity'),
+      pageSize: parseInt(readListPref(prefKey + '_page_size', LIST_PAGE_SIZES.map(String), '20'), 10),
+      page: 0,
+      // Rows toggled while a status filter is active. Same problem the route editor's
+      // routeTargetFilterKeep solves: switching a row off under "Enabled" would make it
+      // vanish under the cursor, before the operator can see or undo the click. They
+      // stay until a filter, the sort or the keyword is next touched.
+      keep: new Set(),
+      // Ids of the rows last drawn, in order. A stats load compares against it so the
+      // list is redrawn only when the new counters actually reorder what is on screen.
+      renderedSig: ''
+    };
+  }
+  const provListView = makeListView('kiro_prov_list');
+  const routeListView = makeListView('kiro_route_list');
   // Hidden providers are collapsed behind a "show hidden" disclosure rather than
   // dropped, so an operator can always get back to one. The expanded/collapsed
   // choice is a view preference, so it lives in localStorage; which providers are
@@ -2625,10 +2674,12 @@
       const d = await res.json();
       apiKeysCache = Array.isArray(d.apiKeys) ? d.apiKeys : [];
       apiKeysTotal = typeof d.total === 'number' ? d.total : apiKeysCache.length;
+      renderStoreHealth(d.storeHealth);
       renderApiKeys();
     } catch (e) {
       apiKeysCache = [];
       apiKeysTotal = 0;
+      renderStoreHealth(null);
       if (errEl) {
         errEl.textContent = t('apiKeys.loadFailed');
         errEl.classList.remove('hidden');
@@ -2639,10 +2690,41 @@
     }
   }
 
-  function formatNumber(n) {
+  // Write failures of the API key database since the last restart (corrupt
+  // file, failed settlements, lost history rows). Hidden while healthy and on
+  // backends that do not report storeHealth.
+  function renderStoreHealth(h) {
+    const el = $('apiKeysStoreWarning');
+    if (!el) return;
+    const span = el.querySelector('span');
+    if (!h || !h.status || h.status === 'ok') {
+      el.classList.add('hidden');
+      if (span) span.textContent = '';
+      return;
+    }
+    let text = t(h.status === 'corrupt' ? 'apiKeys.storeCorrupt' : 'apiKeys.storeDegraded',
+      formatNumber(h.usageErrors || 0), formatNumber(h.historyErrors || 0), formatNumber(h.cleanupErrors || 0));
+    if (h.lastErrorAt) text += ' ' + t('apiKeys.storeLastError', fmtUnixLocal(h.lastErrorAt), h.lastError || '');
+    if (span) span.textContent = text;
+    el.classList.remove('hidden');
+  }
+
+  // formatNumber writes a value that may carry decimals (credits, quota use).
+  // From 1,000 up it goes compact through formatNum like every other count in
+  // the admin UI. Below that it keeps `digits` decimals when given, otherwise the
+  // value as is, with up to four decimals for fractional credits.
+  function formatNumber(n, digits) {
     if (n == null || isNaN(n)) return '0';
-    if (Math.abs(n) >= 1 && Math.floor(n) === n) return Number(n).toLocaleString('en-US');
-    return Number(n).toLocaleString('en-US', { maximumFractionDigits: 4 });
+    n = Number(n);
+    const shown = digits != null ? Number(n.toFixed(digits)) : n;
+    if (Math.abs(shown) >= 1000) return formatNum(shown);
+    if (digits != null) return n.toFixed(digits);
+    if (Math.floor(n) === n) return String(n);
+    return n.toLocaleString('en-US', { maximumFractionDigits: 4 });
+  }
+  // formatExact writes the full figure for the tooltip of a compact cell.
+  function formatExact(n) {
+    return (Number(n) || 0).toLocaleString(appLocale(), { maximumFractionDigits: 4 });
   }
 
   function usageBar(used, limit) {
@@ -2681,17 +2763,19 @@
     return parts.length ? parts.join(' + ') : t('apiKeys.unlimited');
   }
 
-  function apiKeyUsedLabel(item) {
-    if (item.creditLimit > 0) return formatNumber(item.creditsUsed || 0) + ' / ' + formatNumber(item.creditLimit);
-    if (item.tokenLimit > 0) return formatNumber(item.tokensUsed || 0) + ' / ' + formatNumber(item.tokenLimit);
-    if (item.requestLimit > 0) return formatNumber(item.requestsCount || 0) + ' / ' + formatNumber(item.requestLimit);
-    return formatNumber(item.tokensUsed || 0);
+  function apiKeyUsedLabel(item, fmt) {
+    fmt = fmt || formatNumber;
+    if (item.creditLimit > 0) return fmt(item.creditsUsed || 0) + ' / ' + fmt(item.creditLimit);
+    if (item.tokenLimit > 0) return fmt(item.tokensUsed || 0) + ' / ' + fmt(item.tokenLimit);
+    if (item.requestLimit > 0) return fmt(item.requestsCount || 0) + ' / ' + fmt(item.requestLimit);
+    return fmt(item.tokensUsed || 0);
   }
 
-  function apiKeyRemainLabel(item) {
-    if (item.creditsRemaining != null) return formatNumber(item.creditsRemaining);
-    if (item.tokensRemaining != null) return formatNumber(item.tokensRemaining);
-    if (item.requestsRemaining != null) return formatNumber(item.requestsRemaining);
+  function apiKeyRemainLabel(item, fmt) {
+    fmt = fmt || formatNumber;
+    if (item.creditsRemaining != null) return fmt(item.creditsRemaining);
+    if (item.tokensRemaining != null) return fmt(item.tokensRemaining);
+    if (item.requestsRemaining != null) return fmt(item.requestsRemaining);
     return '—';
   }
 
@@ -2721,9 +2805,9 @@
         '<td class="font-mono text-xs">' + escapeHtml(item.keyMasked || '') + '</td>' +
         '<td>' + apiKeyStatusBadge(item) + '</td>' +
         '<td>' + escapeHtml(apiKeyQuotaLabel(item)) + '</td>' +
-        '<td>' + escapeHtml(apiKeyUsedLabel(item)) + usageBar(primaryUsed(item), primaryLimit(item)) + '</td>' +
-        '<td>' + escapeHtml(apiKeyRemainLabel(item)) + '</td>' +
-        '<td>' + escapeHtml(formatNumber(item.requestsCount || 0)) + '</td>' +
+        '<td title="' + escapeAttr(apiKeyUsedLabel(item, formatExact)) + '">' + escapeHtml(apiKeyUsedLabel(item)) + usageBar(primaryUsed(item), primaryLimit(item)) + '</td>' +
+        '<td title="' + escapeAttr(apiKeyRemainLabel(item, formatExact)) + '">' + escapeHtml(apiKeyRemainLabel(item)) + '</td>' +
+        '<td title="' + escapeAttr(formatExact(item.requestsCount || 0)) + '">' + escapeHtml(formatNumber(item.requestsCount || 0)) + '</td>' +
         '<td class="text-xs">' + escapeHtml(fmtUnixLocal(item.lastUsedAt)) + '</td>' +
         '<td class="text-xs">' + escapeHtml(fmtUnixLocal(item.expiresAt)) + '</td>' +
         '<td class="text-xs">' + escapeHtml(fmtUnixLocal(item.createdAt)) + '</td>' +
@@ -2786,30 +2870,17 @@
     const box = $('apiKeyForm_presets');
     if (!box) return;
     const presets = by === 'credits' ? [1, 5, 10, 20, 50, 100]
-      : by === 'tokens' ? [
-        { n: 5000000, label: '5' },
-        { n: 10000000, label: '10m' },
-        { n: 50000000, label: '50' },
-        { n: 100000000, label: '100' },
-        { n: 200000000, label: '200' },
-        { n: 1000000000, label: '1b' },
-        { n: 2000000000, label: '2b' }
-      ]
+      : by === 'tokens' ? [5e6, 1e7, 5e7, 1e8, 2e8, 1e9, 2e9]
       : by === 'requests' ? [100, 1000, 5000, 10000] : [];
-    box.innerHTML = presets.map((item) => {
-      const n = typeof item === 'object' ? item.n : item;
-      const label = typeof item === 'object' ? item.label : formatPreset(n, by);
-      return '<button type="button" class="ak-preset" data-preset="' + n + '">' + escapeHtml(label) + '</button>';
-    }).join('');
+    box.innerHTML = presets.map(n =>
+      '<button type="button" class="ak-preset" data-preset="' + n + '">' + escapeHtml(formatPreset(n)) + '</button>'
+    ).join('');
   }
-  function formatPreset(n, by) {
-    if (by === 'tokens') {
-      if (n >= 1000000000) return (n / 1000000000) + 'b';
-      if (n >= 1000000) return (n / 1000000) + 'm';
-      if (n >= 1000) return (n / 1000) + 'k';
-    }
-    if (n >= 1000) return (n / 1000) + 'K';
-    return String(n);
+  // formatPreset labels a quick-fill amount (5M, 1B, 5K). Presets are round
+  // numbers, so the label drops the trailing zeros that table cells keep for
+  // alignment.
+  function formatPreset(n) {
+    return formatNum(n).replace(/\.?0+(?=[KMBT]$)/, '');
   }
 
   function syncApiKeyModalMode() {
@@ -3380,12 +3451,11 @@
     return p ? (p.name || p.baseUrl || id) : id;
   }
 
+  // Each list paints its own stat lines from the stats already in memory, since
+  // fresh cards start empty and the first stats load can land before they exist.
   function renderUpstreams() {
     renderProviders();
     renderModelRoutes();
-    // Fresh cards start with an empty stat line, and the first stats load can
-    // land before they exist; fill it from the stats already in memory.
-    renderProviderInlineStats();
   }
 
   // providerCard renders one provider row. Hidden providers get the same markup —
@@ -3416,9 +3486,9 @@
           '<span class="font-semibold">' + name + '</span>' +
           disabled +
           hiddenBadge +
-          '<span class="text-xs muted-text font-mono">' + baseUrl + '</span>' +
+          '<span class="text-xs muted-text font-mono card-row-url">' + baseUrl + '</span>' +
         '</div>' +
-        '<div class="flex items-center gap-2">' +
+        '<div class="flex items-center gap-2 card-row-actions">' +
           '<label class="switch" title="' + escapeAttr(item.enabled ? t('accounts.disable') : t('accounts.enable')) + '">' +
             '<input type="checkbox" data-upstream-action="toggle" data-id="' + id + '"' + (item.enabled ? ' checked' : '') + ' />' +
             '<span class="slider"></span>' +
@@ -3710,67 +3780,224 @@
   }
 
 
+  // ---- List view model shared by the provider and route lists ----
+
+  const LIST_DAY_MS = 86400000;
+
+  // activityTier buckets a row by how recently it served traffic: 0 = in flight or
+  // within 24 h, 1 = within 7 days, 2 = within 30 days, 3 = older, 4 = never.
+  //
+  // The default sort orders by tier first and by lifetime requests only inside a
+  // tier. A single decay score was the alternative, and it ranks wrongly in the case
+  // that matters: a route serving traffic right now would sit below one idle for two
+  // weeks whenever the idle one has more lifetime requests. Tiers also make the order
+  // explainable from the stat line on each card.
+  function activityTier(stat, now) {
+    if (!stat) return 4;
+    if (stat.inFlight > 0) return 0;
+    // Counters loaded from an older stats file can carry requests without a time;
+    // they are old traffic, not "never used".
+    if (!stat.lastUsed) return stat.requests > 0 ? 3 : 4;
+    const age = now - stat.lastUsed;
+    if (age <= LIST_DAY_MS) return 0;
+    if (age <= 7 * LIST_DAY_MS) return 1;
+    if (age <= 30 * LIST_DAY_MS) return 2;
+    return 3;
+  }
+
+  function activityFilterMatches(filter, tier) {
+    switch (filter) {
+      case '24h': return tier === 0;
+      case '7d': return tier <= 1;
+      case 'idle': return tier === 3;
+      case 'never': return tier === 4;
+      default: return true;
+    }
+  }
+
+  // compareListRows returns the comparator for a sort key. Every key ends on config
+  // order, so equal rows keep a stable position across renders instead of trading
+  // places on each redraw.
+  function compareListRows(sort) {
+    const req = r => (r.stat && r.stat.requests) || 0;
+    const last = r => (r.stat && r.stat.lastUsed) || 0;
+    const byIndex = (a, b) => a.index - b.index;
+    switch (sort) {
+      case 'requests': return (a, b) => req(b) - req(a) || last(b) - last(a) || byIndex(a, b);
+      // Never-used rows have lastUsed 0, so they fall to the end on their own.
+      case 'recent': return (a, b) => last(b) - last(a) || req(b) - req(a) || byIndex(a, b);
+      case 'name': return (a, b) =>
+        a.name.localeCompare(b.name, appLocale(), { numeric: true, sensitivity: 'base' }) || byIndex(a, b);
+      // New providers and routes are appended to the config, so reverse config order
+      // is creation order, newest first. Neither carries a timestamp of its own.
+      case 'newest': return (a, b) => b.index - a.index;
+      default: return (a, b) => a.tier - b.tier || req(b) - req(a) || last(b) - last(a) || byIndex(a, b);
+    }
+  }
+
+  function listFiltering(view, kw) {
+    return !!(kw || view.status || view.activity);
+  }
+
+  // listRows filters and sorts one list. The returned rows carry what the sort and
+  // the pager need; the caller decides how to split and render them.
+  function listRows(items, view, kw, opts) {
+    const now = Date.now();
+    const stats = {};
+    (opts.stats || []).forEach(st => { stats[st[opts.statKey]] = st; });
+    const rows = [];
+    items.forEach((item, index) => {
+      if (kw && !opts.matches(item, kw)) return;
+      const stat = stats[item.id];
+      const tier = activityTier(stat, now);
+      if (!view.keep.has(item.id)) {
+        if (view.status === 'enabled' && !item.enabled) return;
+        if (view.status === 'disabled' && item.enabled) return;
+        if (!activityFilterMatches(view.activity, tier)) return;
+      }
+      rows.push({ item, id: item.id, index, stat, tier, name: opts.name(item) });
+    });
+    rows.sort(compareListRows(view.sort));
+    return rows;
+  }
+
+  // listPage clamps the view's page to what exists and slices it out. Clamping on
+  // read keeps the page valid after a delete or a filter shrinks the list, without
+  // every mutation having to remember to fix it.
+  function listPage(view, items) {
+    const pages = Math.max(1, Math.ceil(items.length / view.pageSize));
+    if (view.page >= pages) view.page = pages - 1;
+    if (view.page < 0) view.page = 0;
+    const start = view.page * view.pageSize;
+    return { page: view.page, pages, start, pageItems: items.slice(start, start + view.pageSize) };
+  }
+
+  // updateListPager refreshes the static pager under a list. It stays visible
+  // whenever the list is longer than the smallest page size, even if everything fits
+  // on one page: otherwise choosing 100 per page would hide the control needed to
+  // go back to 10.
+  function updateListPager(prefix, view, count, pg) {
+    const host = $(prefix + 'Pager');
+    if (!host) return;
+    host.hidden = count <= LIST_PAGE_SIZES[0];
+    const info = $(prefix + 'PageInfo');
+    if (info) {
+      info.textContent = t('upstreams.connsPageInfo',
+        String(count ? pg.start + 1 : 0),
+        String(Math.min(count, pg.start + view.pageSize)),
+        String(count));
+    }
+    const prev = host.querySelector('[data-list-page="prev"]');
+    const next = host.querySelector('[data-list-page="next"]');
+    if (prev) prev.disabled = view.page <= 0;
+    if (next) next.disabled = view.page >= pg.pages - 1;
+  }
+
+  function listNoMatchHtml(kw, view, keyword, noMatchKey) {
+    // The keyword message quotes the term; with a select narrowing the list too,
+    // quoting only the term would blame it for rows the select removed.
+    const msg = kw && !view.status && !view.activity
+      ? t(noMatchKey, keyword.trim())
+      : t('upstreams.noMatchFilters');
+    return '<div class="muted-text" style="padding:0.5rem 0;">' + escapeHtml(msg) + '</div>';
+  }
+
+  // providerListModel is everything renderProviders draws, computed apart from the
+  // DOM so a stats load can ask "would the order change?" without redrawing.
+  //
+  // Hidden providers keep their disclosure: paging runs over the shown rows followed,
+  // when the group is expanded, by the hidden ones, so the group still reads as one
+  // block at the end of the list rather than being interleaved by the sort.
+  function providerListModel() {
+    const view = provListView;
+    const kw = provSearch.trim().toLowerCase();
+    const filtering = listFiltering(view, kw);
+    const rows = listRows(upstreamCache.providers, view, kw, {
+      stats: forwardStats.providers, statKey: 'providerId',
+      matches: providerMatchesSearch,
+      name: p => (p.name || p.baseUrl || '').toLowerCase()
+    });
+    const shown = rows.filter(r => !r.item.hidden);
+    const hiddenOnes = rows.filter(r => r.item.hidden);
+    // Filtering is an explicit act of looking for providers, so a match that happens
+    // to be hidden is shown rather than left behind a count the operator would have
+    // to click. The stored preference is untouched, so clearing the filters restores
+    // the collapsed view.
+    const expandHidden = showHiddenProviders || (filtering && hiddenOnes.length > 0);
+    const items = expandHidden ? shown.concat(hiddenOnes) : shown;
+    return Object.assign({ kw, filtering, rows, shown, hiddenOnes, expandHidden, items }, listPage(view, items));
+  }
+
+  function listSignature(m) {
+    return m.page + '#' + m.items.length + '#' + m.pageItems.map(r => r.id).join('|');
+  }
+
   // Hidden providers are moved below a disclosure row instead of being dropped
   // from the DOM: the point of Hide is decluttering a long list, and a provider
   // you cannot see at all is one you cannot unhide.
   function renderProviders() {
     const list = $('upstreamsList');
     if (!list) return;
+    const view = provListView;
     const total = upstreamCache.providers.length;
     // The sidebar badge is how big the pool is without opening the view.
     setNavCount('forwarding/providers', total || '');
-    const kw = provSearch.trim().toLowerCase();
     const countEl = $('upstreamProvSearchCount');
     if (!total) {
       if (countEl) countEl.textContent = '';
       list.innerHTML = '<div class="muted-text" style="padding:0.5rem 0;">' + escapeHtml(t('upstreams.providersEmpty')) + '</div>';
+      view.renderedSig = '';
+      updateListPager('upstreams', view, 0, listPage(view, []));
       return;
     }
-    const matches = kw ? upstreamCache.providers.filter(p => providerMatchesSearch(p, kw)) : upstreamCache.providers;
+    const m = providerListModel();
     // The counter only appears while filtering: on an unfiltered list "31 of 31"
     // is noise, and the card count is already visible.
-    if (countEl) countEl.textContent = kw ? t('upstreams.provSearchCount', String(matches.length), String(total)) : '';
-    if (!matches.length) {
-      list.innerHTML = '<div class="muted-text" style="padding:0.5rem 0;">' +
-        escapeHtml(t('upstreams.provNoMatch', provSearch.trim())) + '</div>';
+    if (countEl) countEl.textContent = m.filtering ? t('upstreams.provSearchCount', String(m.rows.length), String(total)) : '';
+    view.renderedSig = listSignature(m);
+    updateListPager('upstreams', view, m.items.length, m);
+    if (!m.rows.length) {
+      list.innerHTML = listNoMatchHtml(m.kw, view, provSearch, 'upstreams.provNoMatch');
       return;
     }
-    const shown = matches.filter(p => !p.hidden);
-    const hiddenOnes = matches.filter(p => p.hidden);
-    // Searching is an explicit act of looking for one provider, so a match that
-    // happens to be hidden is shown rather than left behind a count the operator
-    // would have to click — with 17 of 31 providers hidden here, the collapsed case
-    // is the common one. The stored preference is untouched, so clearing the box
-    // restores the collapsed view.
-    const expandHidden = showHiddenProviders || (!!kw && hiddenOnes.length > 0);
-    let html = shown.map(providerCard).join('');
-    // Hiding every provider would otherwise leave a blank panel that looks like a
-    // load failure, so say what happened.
-    if (!shown.length && !expandHidden) {
-      html += '<div class="muted-text text-xs" style="padding:0.5rem 0;">' +
-        escapeHtml(t('upstreams.allHidden')) + '</div>';
-    }
-    if (hiddenOnes.length) {
-      // While filtering the divider is a label, not a control: the keyword is what
-      // decides visibility, so a toggle here would either be a dead click or fight
-      // the search. It goes back to being a button when the box is cleared.
-      const caret = expandHidden ? 'fa-chevron-down' : 'fa-chevron-right';
-      const label = kw
-        ? t('upstreams.provHiddenMatchCount', String(hiddenOnes.length))
-        : t('upstreams.hiddenCount', String(hiddenOnes.length));
-      html += kw
+    // While filtering the divider is a label, not a control: the filters are what
+    // decide visibility, so a toggle here would either be a dead click or fight
+    // them. It goes back to being a button when the filters are cleared.
+    const divider = () => {
+      const caret = m.expandHidden ? 'fa-chevron-down' : 'fa-chevron-right';
+      const label = m.filtering
+        ? t('upstreams.provHiddenMatchCount', String(m.hiddenOnes.length))
+        : t('upstreams.hiddenCount', String(m.hiddenOnes.length));
+      return m.filtering
         ? '<div class="btn btn-ghost btn-sm provider-hidden-toggle is-static">' +
             '<i class="fa-solid fa-chevron-down" aria-hidden="true"></i>' +
             escapeHtml(label) +
           '</div>'
         : '<button class="btn btn-ghost btn-sm provider-hidden-toggle" type="button"' +
-            ' data-upstream-toggle-hidden="1" aria-expanded="' + (expandHidden ? 'true' : 'false') + '">' +
+            ' data-upstream-toggle-hidden="1" aria-expanded="' + (m.expandHidden ? 'true' : 'false') + '">' +
             '<i class="fa-solid ' + caret + '" aria-hidden="true"></i>' +
             escapeHtml(label) +
           '</button>';
-      if (expandHidden) html += hiddenOnes.map(providerCard).join('');
+    };
+    let html = '';
+    // The divider opens the hidden block wherever it starts, including at the top of
+    // a later page, so a page made only of hidden rows still says what they are.
+    let dividerDrawn = false;
+    m.pageItems.forEach(r => {
+      if (r.item.hidden && !dividerDrawn) { html += divider(); dividerDrawn = true; }
+      html += providerCard(r.item);
+    });
+    // Hiding every provider would otherwise leave a blank panel that looks like a
+    // load failure, so say what happened.
+    if (!m.shown.length && !m.expandHidden) {
+      html += '<div class="muted-text text-xs" style="padding:0.5rem 0;">' +
+        escapeHtml(t('upstreams.allHidden')) + '</div>';
     }
+    // Collapsed, the disclosure is the end of the list, so it sits on the last page.
+    if (m.hiddenOnes.length && !m.expandHidden && m.page === m.pages - 1) html += divider();
     list.innerHTML = html;
+    // Fresh cards start with an empty stat line; fill it from the stats in memory.
+    renderProviderInlineStats();
   }
 
   // Matched against what identifies a provider on screen: its name and its base
@@ -3836,96 +4063,119 @@
     repaintProbes();
   }
 
+  // routeListModel mirrors providerListModel. Route counters are keyed by the
+  // config route id (the forwarder records route.ID), so a route deleted and
+  // re-created starts from zero, as it should.
+  function routeListModel() {
+    const view = routeListView;
+    const kw = routeSearch.trim().toLowerCase();
+    const rows = listRows(upstreamCache.routes, view, kw, {
+      stats: forwardStats.routes, statKey: 'routeId',
+      matches: routeMatchesSearch,
+      name: r => (r.model || '').toLowerCase()
+    });
+    return Object.assign({ kw, filtering: listFiltering(view, kw), rows, items: rows }, listPage(view, rows));
+  }
+
   function renderModelRoutes() {
     const list = $('modelRoutesList');
     if (!list) return;
+    const view = routeListView;
     const total = upstreamCache.routes.length;
     setNavCount('forwarding/routes', total || '');
-    const kw = routeSearch.trim().toLowerCase();
     const countEl = $('upstreamRouteSearchCount');
     if (!total) {
       if (countEl) countEl.textContent = '';
       list.innerHTML = '<div class="muted-text" style="padding:0.5rem 0;">' + escapeHtml(t('upstreams.routesEmpty')) + '</div>';
+      view.renderedSig = '';
+      updateListPager('modelRoutes', view, 0, listPage(view, []));
       return;
     }
-    const matches = kw ? upstreamCache.routes.filter(r => routeMatchesSearch(r, kw)) : upstreamCache.routes;
-    if (countEl) countEl.textContent = kw ? t('upstreams.routeSearchCount', String(matches.length), String(total)) : '';
-    if (!matches.length) {
-      list.innerHTML = '<div class="muted-text" style="padding:0.5rem 0;">' +
-        escapeHtml(t('upstreams.routeNoMatch', routeSearch.trim())) + '</div>';
+    const m = routeListModel();
+    if (countEl) countEl.textContent = m.filtering ? t('upstreams.routeSearchCount', String(m.rows.length), String(total)) : '';
+    view.renderedSig = listSignature(m);
+    updateListPager('modelRoutes', view, m.items.length, m);
+    if (!m.rows.length) {
+      list.innerHTML = listNoMatchHtml(m.kw, view, routeSearch, 'upstreams.routeNoMatch');
       return;
     }
-    list.innerHTML = matches.map(item => {
-      const id = escapeAttr(item.id || '');
-      const model = escapeHtml(item.model || '');
-      const disabled = !item.enabled
-        ? '<span class="text-xs" style="background:rgba(239,68,68,0.15);color:#ef4444;padding:1px 6px;border-radius:4px;">' + escapeHtml(t('upstreams.disabled')) + '</span>'
+    list.innerHTML = m.pageItems.map(r => routeCard(r.item)).join('');
+    renderRouteInlineStats();
+  }
+
+  function routeCard(item) {
+    const id = escapeAttr(item.id || '');
+    const model = escapeHtml(item.model || '');
+    const disabled = !item.enabled
+      ? '<span class="text-xs" style="background:rgba(239,68,68,0.15);color:#ef4444;padding:1px 6px;border-radius:4px;">' + escapeHtml(t('upstreams.disabled')) + '</span>'
+      : '';
+    // The target chain in try-order. The first is what a request normally uses;
+    // the rest are failover, so they are dimmed and arrow-chained rather than
+    // listed as equals.
+    const targets = routeTargets(item);
+    // A pool target ends the chain: the forwarder stops relaying there and the
+    // request falls through to the account pool, so anything listed after it is
+    // never tried. The modal marks those rows unreachable; this view has to agree
+    // or the two descriptions of one config contradict each other.
+    const poolAt = targets.findIndex(tg => tg.upstreamId === KIRO_POOL_ID && tg.enabled !== false);
+    // Targets hidden in the editor collapse into a single "+N" chip here instead
+    // of being listed: this view and the modal describe ONE config, so a target
+    // the operator tidied out of the editor must not reappear in full — but
+    // hiding never stops it being routed, so the chip has to say it is there.
+    const hiddenTargets = targets.filter(tg => tg.hidden);
+    const shown = [];
+    targets.forEach((tg, i) => {
+      if (tg.hidden) return;
+      const nm = escapeHtml(providerName(tg.upstreamId));
+      const rewrite = tg.targetModel ? '<span class="muted-text">:' + escapeHtml(tg.targetModel) + '</span>' : '';
+      const dead = poolAt >= 0 && i > poolAt;
+      const off = (tg.enabled === false || dead)
+        ? ' style="text-decoration:line-through;opacity:0.5;"'
+        : (i === 0 ? ' style="font-weight:600;"' : ' style="opacity:0.65;"');
+      const tip = dead
+        ? ' title="' + escapeAttr(t('upstreams.routeTargetUnreachableHint')) + '"'
         : '';
-      // The target chain in try-order. The first is what a request normally uses;
-      // the rest are failover, so they are dimmed and arrow-chained rather than
-      // listed as equals.
-      const targets = routeTargets(item);
-      // A pool target ends the chain: the forwarder stops relaying there and the
-      // request falls through to the account pool, so anything listed after it is
-      // never tried. The modal marks those rows unreachable; this view has to agree
-      // or the two descriptions of one config contradict each other.
-      const poolAt = targets.findIndex(tg => tg.upstreamId === KIRO_POOL_ID && tg.enabled !== false);
-      // Targets hidden in the editor collapse into a single "+N" chip here instead
-      // of being listed: this view and the modal describe ONE config, so a target
-      // the operator tidied out of the editor must not reappear in full — but
-      // hiding never stops it being routed, so the chip has to say it is there.
-      const hiddenTargets = targets.filter(tg => tg.hidden);
-      const shown = [];
-      targets.forEach((tg, i) => {
-        if (tg.hidden) return;
-        const nm = escapeHtml(providerName(tg.upstreamId));
-        const rewrite = tg.targetModel ? '<span class="muted-text">:' + escapeHtml(tg.targetModel) + '</span>' : '';
-        const dead = poolAt >= 0 && i > poolAt;
-        const off = (tg.enabled === false || dead)
-          ? ' style="text-decoration:line-through;opacity:0.5;"'
-          : (i === 0 ? ' style="font-weight:600;"' : ' style="opacity:0.65;"');
-        const tip = dead
-          ? ' title="' + escapeAttr(t('upstreams.routeTargetUnreachableHint')) + '"'
-          : '';
-        shown.push('<span class="text-xs font-mono"' + off + tip + '>' + nm + rewrite + '</span>');
-      });
-      const hiddenChip = hiddenTargets.length
-        ? '<span class="text-xs muted-text" title="' +
-            escapeAttr(t('upstreams.routeChainHiddenHint',
-              hiddenTargets.map(tg => providerName(tg.upstreamId)).join(', ')) +
-              // Same caveat as the editor's run marker: the chain reads top-first, so
-              // a hidden targets[0] means the target actually serving the route is the
-              // one not shown.
-              (targets[0] && targets[0].hidden ? ' · ' + t('upstreams.routeTargetHiddenPrimary') : '')) + '">' +
-            escapeHtml(t('upstreams.routeChainHidden', String(hiddenTargets.length))) + '</span>'
-        : '';
-      const chain = targets.length
-        ? shown.join(' <span class="muted-text text-xs">&rsaquo;</span> ')
-        : '<span class="text-xs" style="color:#ef4444;">' + escapeHtml(t('upstreams.routeNoTargets')) + '</span>';
-      const count = targets.length > 1
-        ? '<span class="text-xs muted-text" title="' + escapeAttr(t('upstreams.routeFailoverHint')) + '">(' + targets.length + ')</span>'
-        : '';
-      return '<div class="card" data-route-id="' + id + '" style="margin-top:0.5rem;padding:0.75rem;">' +
-        '<div class="flex items-center gap-2" style="flex-wrap:wrap;justify-content:space-between;">' +
-          '<div class="flex items-center gap-2" style="flex-wrap:wrap;">' +
-            '<span class="font-semibold font-mono">' + model + '</span>' +
-            '<span class="muted-text text-xs">&rarr;</span>' +
-            chain +
-            hiddenChip +
-            count +
-            disabled +
-          '</div>' +
-          '<div class="flex items-center gap-2">' +
-            '<label class="switch" title="' + escapeAttr(item.enabled ? t('accounts.disable') : t('accounts.enable')) + '">' +
-              '<input type="checkbox" data-route-action="toggle" data-id="' + id + '"' + (item.enabled ? ' checked' : '') + ' />' +
-              '<span class="slider"></span>' +
-            '</label>' +
-            '<button class="btn btn-outline btn-sm" type="button" data-route-action="edit" data-id="' + id + '">' + escapeHtml(t('upstreams.actionEdit')) + '</button>' +
-            '<button class="btn btn-danger btn-sm" type="button" data-route-action="delete" data-id="' + id + '">' + escapeHtml(t('upstreams.actionDelete')) + '</button>' +
-          '</div>' +
+      shown.push('<span class="text-xs font-mono"' + off + tip + '>' + nm + rewrite + '</span>');
+    });
+    const hiddenChip = hiddenTargets.length
+      ? '<span class="text-xs muted-text" title="' +
+          escapeAttr(t('upstreams.routeChainHiddenHint',
+            hiddenTargets.map(tg => providerName(tg.upstreamId)).join(', ')) +
+            // Same caveat as the editor's run marker: the chain reads top-first, so
+            // a hidden targets[0] means the target actually serving the route is the
+            // one not shown.
+            (targets[0] && targets[0].hidden ? ' · ' + t('upstreams.routeTargetHiddenPrimary') : '')) + '">' +
+          escapeHtml(t('upstreams.routeChainHidden', String(hiddenTargets.length))) + '</span>'
+      : '';
+    const chain = targets.length
+      ? shown.join(' <span class="muted-text text-xs">&rsaquo;</span> ')
+      : '<span class="text-xs" style="color:#ef4444;">' + escapeHtml(t('upstreams.routeNoTargets')) + '</span>';
+    const count = targets.length > 1
+      ? '<span class="text-xs muted-text" title="' + escapeAttr(t('upstreams.routeFailoverHint')) + '">(' + targets.length + ')</span>'
+      : '';
+    return '<div class="card" data-route-id="' + id + '" style="margin-top:0.5rem;padding:0.75rem;">' +
+      '<div class="flex items-center gap-2" style="flex-wrap:wrap;justify-content:space-between;">' +
+        '<div class="flex items-center gap-2" style="flex-wrap:wrap;">' +
+          '<span class="font-semibold font-mono">' + model + '</span>' +
+          '<span class="muted-text text-xs">&rarr;</span>' +
+          chain +
+          hiddenChip +
+          count +
+          disabled +
         '</div>' +
-      '</div>';
-    }).join('');
+        '<div class="flex items-center gap-2 card-row-actions">' +
+          '<label class="switch" title="' + escapeAttr(item.enabled ? t('accounts.disable') : t('accounts.enable')) + '">' +
+            '<input type="checkbox" data-route-action="toggle" data-id="' + id + '"' + (item.enabled ? ' checked' : '') + ' />' +
+            '<span class="slider"></span>' +
+          '</label>' +
+          '<button class="btn btn-outline btn-sm" type="button" data-route-action="edit" data-id="' + id + '">' + escapeHtml(t('upstreams.actionEdit')) + '</button>' +
+          '<button class="btn btn-danger btn-sm" type="button" data-route-action="delete" data-id="' + id + '">' + escapeHtml(t('upstreams.actionDelete')) + '</button>' +
+        '</div>' +
+      '</div>' +
+      // Same all-time stat line as a provider card: the default sort ranks routes
+      // by these numbers, so the order has to be readable from the list itself.
+      '<div class="text-xs muted-text font-mono" data-route-inline-for="' + id + '" style="margin-top:0.35rem;"></div>' +
+    '</div>';
   }
 
   // routeTargets normalizes a route to its target list. A route saved by an older
@@ -3994,13 +4244,6 @@
       missingSelect.value = storedPolicy === 'synthetic_request' ? storedPolicy : '';
       updateSessionMissingPolicyHint();
     }
-    // Same unset-stays-unset rule: only a catalog this build ships is selectable.
-    const catalogSelect = $('upstreamForm_capabilityCatalog');
-    if (catalogSelect) {
-      const storedCatalog = entry && typeof entry.capabilityCatalog === 'string'
-        ? entry.capabilityCatalog.trim().toLowerCase() : '';
-      catalogSelect.value = storedCatalog === 'anthropic' ? storedCatalog : '';
-    }
     openDialog('upstreamModal');
   }
 
@@ -4056,8 +4299,6 @@
     const sessionHeader = $('upstreamForm_sessionHeader').value.trim();
     const missingPolicySelect = $('upstreamForm_sessionMissingPolicy');
     const sessionMissingPolicy = missingPolicySelect ? missingPolicySelect.value : '';
-    const catalogSelect = $('upstreamForm_capabilityCatalog');
-    const capabilityCatalog = catalogSelect ? catalogSelect.value : '';
     if (!baseUrl) { toast(t('upstreams.baseUrlRequired'), 'error'); return; }
     if (priceInPerM < 0 || priceOutPerM < 0) { toast(t('upstreams.priceInvalid'), 'error'); return; }
     // A generated session needs a header to travel in; the server refuses this
@@ -4067,6 +4308,7 @@
       return;
     }
     const prev = JSON.parse(JSON.stringify(upstreamCache));
+    const creating = !upstreamEditingId;
     try {
       if (upstreamEditingId) {
         const p = upstreamCache.providers.find(x => x.id === upstreamEditingId);
@@ -4076,18 +4318,18 @@
           p.webSearchStrategy = webSearchStrategy;
           p.sessionHeader = sessionHeader;
           p.sessionMissingPolicy = sessionMissingPolicy;
-          p.capabilityCatalog = capabilityCatalog;
         }
       } else {
         upstreamCache.providers.push({
           id: '', name, baseUrl, apiKey, proxyURL, enabled, priceInPerM, priceOutPerM, webSearchStrategy,
-          sessionHeader, sessionMissingPolicy, capabilityCatalog
+          sessionHeader, sessionMissingPolicy
         });
       }
       await persistUpstreams();
       toast(t('common.saved'), 'success');
       closeUpstreamModal();
       await loadUpstreams();
+      if (creating) revealNewListItem('prov', prev.providers);
     } catch (e) {
       upstreamCache = prev;
       toast((e && e.message) || t('common.saveFailed'), 'error');
@@ -4098,6 +4340,7 @@
     const prev = JSON.parse(JSON.stringify(upstreamCache));
     const p = upstreamCache.providers.find(x => x.id === id);
     if (p) p.enabled = enabled;
+    if (provListView.status) provListView.keep.add(id);
     try {
       await persistUpstreams();
       renderUpstreams();
@@ -5833,6 +6076,7 @@
     });
     if (!targets.length) { toast(t('upstreams.providerRequired'), 'error'); return; }
     const prev = JSON.parse(JSON.stringify(upstreamCache));
+    const creating = !routeEditingId;
     try {
       if (routeEditingId) {
         const r = upstreamCache.routes.find(x => x.id === routeEditingId);
@@ -5853,6 +6097,7 @@
       toast(t('common.saved'), 'success');
       closeRouteModal();
       await loadUpstreams();
+      if (creating) revealNewListItem('route', prev.routes);
     } catch (e) {
       upstreamCache = prev;
       toast((e && e.message) || t('common.saveFailed'), 'error');
@@ -5863,6 +6108,7 @@
     const prev = JSON.parse(JSON.stringify(upstreamCache));
     const r = upstreamCache.routes.find(x => x.id === id);
     if (r) r.enabled = enabled;
+    if (routeListView.status) routeListView.keep.add(id);
     try {
       await persistUpstreams();
       renderUpstreams();
@@ -6015,9 +6261,6 @@
         showHiddenProviders = !showHiddenProviders;
         localStorage.setItem('kiro_show_hidden_providers', showHiddenProviders ? '1' : '0');
         renderProviders();
-        // Newly rendered rows start with an empty stat line; fill it from the
-        // stats already in memory instead of waiting for the next poll.
-        renderProviderInlineStats();
       });
       // The keys modal reuses the conn-action vocabulary but lives outside the
       // provider list, so it carries its own delegation. Bound on the whole modal:
@@ -6186,17 +6429,70 @@
         apply('');
       });
     };
+    // A new keyword is a new list: back to page 1, and rows held visible after a
+    // toggle are released (renderProviders repaints the stat lines itself).
     bindListSearch('upstreamProvSearch', v => {
       provSearch = v;
+      provListView.page = 0;
+      provListView.keep.clear();
       renderProviders();
-      // Cards come back with an empty stat line and the next poll can be seconds
-      // away, so repaint the stats already in memory.
-      renderProviderInlineStats();
     });
     bindListSearch('upstreamRouteSearch', v => {
       routeSearch = v;
+      routeListView.page = 0;
+      routeListView.keep.clear();
       renderModelRoutes();
     });
+    // The selects beside each box and the pager under each list. Selects commit one
+    // choice per interaction, so no debounce; the sort and page size are remembered.
+    const bindListControls = (prefix, pagerPrefix, view, render) => {
+      const listTop = () => {
+        // Turning a page from the pager at the bottom must land on the first card,
+        // not leave the operator looking at the end of the new page.
+        const card = $(pagerPrefix + 'Pager') && $(pagerPrefix + 'Pager').closest('.card');
+        if (card && card.getBoundingClientRect().top < 0) card.scrollIntoView({ block: 'start' });
+      };
+      [['Status', 'status'], ['Activity', 'activity'], ['Sort', 'sort']].forEach(([suffix, field]) => {
+        const el = $(prefix + suffix);
+        if (!el) return;
+        el.value = view[field];
+        syncCustomSelect(el);
+        el.addEventListener('change', () => {
+          view[field] = el.value;
+          if (field === 'sort') writeListPref(view.prefKey + '_sort', el.value);
+          view.page = 0;
+          view.keep.clear();
+          render();
+        });
+      });
+      const size = $(pagerPrefix + 'PageSize');
+      if (size) {
+        size.value = String(view.pageSize);
+        syncCustomSelect(size);
+        size.addEventListener('change', () => {
+          const n = parseInt(size.value, 10);
+          if (!LIST_PAGE_SIZES.includes(n)) return;
+          // Keep the first visible row on screen rather than jumping to page 1.
+          const first = view.page * view.pageSize;
+          view.pageSize = n;
+          view.page = Math.floor(first / n);
+          writeListPref(view.prefKey + '_page_size', n);
+          render();
+        });
+      }
+      const pager = $(pagerPrefix + 'Pager');
+      if (pager) {
+        pager.addEventListener('click', e => {
+          const btn = e.target.closest('[data-list-page]');
+          if (!btn || btn.disabled) return;
+          view.page += btn.dataset.listPage === 'next' ? 1 : -1;
+          render();
+          listTop();
+        });
+      }
+    };
+    bindListControls('upstreamProv', 'upstreams', provListView, renderProviders);
+    bindListControls('upstreamRoute', 'modelRoutes', routeListView, renderModelRoutes);
     // Third box, inside the route editor rather than on the tab: same shape, and
     // outside its list for the same reason.
     bindListSearch('routeTargetSearch', v => {
@@ -6701,10 +6997,17 @@
   let fwdSource = null;
   const fwdProviderNames = {}; // providerId -> name, for labeling events
 
+  // fwdFmtLatency writes a duration: 850 ms, 34.1s, then minutes and hours once
+  // the seconds would reach 60, so a long stream reads 4m 31s rather than 270.6s.
   function fwdFmtLatency(ms) {
     if (ms == null) return '-';
-    if (ms >= 1000) return (ms / 1000).toFixed(1) + 's';
-    return ms + ' ms';
+    if (Math.abs(ms) < 1000) return Math.round(ms) + ' ms';
+    const secs = ms / 1000;
+    if (secs < 59.95) return secs.toFixed(1) + 's';
+    const total = Math.round(secs);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor(total % 3600 / 60);
+    return h ? h + 'h ' + m + 'm' : m + 'm ' + total % 60 + 's';
   }
 
   function fwdFmtTime(ms) {
@@ -6735,6 +7038,7 @@
       renderForwardChart(d.timeseries || [], d.windowPercentiles || {});
       populateForwardProviderFilter();
       renderProviderInlineStats();
+      renderRouteInlineStats();
       refreshOpenProviderDetails('fwd');
     } catch (e) {
       // Non-fatal: dashboard just shows zeros.
@@ -6761,7 +7065,7 @@
     // hourly buckets do not count cancels on their own.
     const canceled = Math.max(0, total - ok - failed);
     const totalEl = $('statsSumRequests');
-    if (totalEl) totalEl.textContent = formatInt(total);
+    if (totalEl) { totalEl.textContent = formatNum(total); totalEl.title = formatInt(total); }
     const parts = [
       { tone: 'bc-ok', n: ok, label: t('forward.kpiSucceeded') },
       { tone: 'bc-fail', n: failed, label: t('forward.kpiFailed') },
@@ -6774,7 +7078,7 @@
         '<span class="fwd-share-seg ' + p.tone + '" style="flex:' + p.n + ' 1 0"></span>').join(''));
     }
     setHtmlIfChanged($('statsSumLegend'), parts.map(p =>
-      '<span class="fwd-kpi-li"><i class="bc-swatch ' + p.tone + '" aria-hidden="true"></i><b>' + escapeHtml(formatInt(p.n)) +
+      '<span class="fwd-kpi-li"><i class="bc-swatch ' + p.tone + '" aria-hidden="true"></i><b title="' + escapeAttr(formatInt(p.n)) + '">' + escapeHtml(formatNum(p.n)) +
         '</b> ' + escapeHtml(p.label) + ' <span class="muted-text">' + escapeHtml(formatShare(p.n, total)) + '</span></span>').join('') +
       '<span class="fwd-kpi-li fwd-kpi-avg muted-text" title="' + escapeAttr(t('forward.kpiAvgLatencyHint')) + '">' +
         escapeHtml(t('forward.kpiAvgLatency')) + ' <b>' + escapeHtml(total ? fwdFmtLatency(Math.round(latencySum / total)) : '—') + '</b></span>');
@@ -7155,10 +7459,10 @@
       chip = '<span class="fwd-state' + (alert ? ' fwd-state--alert' : '') + '" title="' +
         escapeAttr(t(alert ? 'forward.failAlertHint' : 'forward.failOkHint', threshold, String(FWD_ALERT_MIN_FAILED))) + '">' +
         '<i class="fa-solid ' + (alert ? 'fa-triangle-exclamation' : 'fa-circle-check') + '" aria-hidden="true"></i>' +
-        escapeHtml(t('forward.recentFailed', formatShare(failed, reqs), formatInt(failed))) + '</span>';
+        escapeHtml(t('forward.recentFailed', formatShare(failed, reqs), formatNum(failed))) + '</span>';
     }
     const cancel = canceled
-      ? '<span class="muted-text">' + escapeHtml(t('forward.recentCanceled', formatInt(canceled))) + '</span>' : '';
+      ? '<span class="muted-text">' + escapeHtml(t('forward.recentCanceled', formatNum(canceled))) + '</span>' : '';
     const lat = pct && pct.count
       ? '<span class="fwd-pcts" title="' + escapeAttr(t('forward.pctHint', formatInt(pct.count))) + '">' +
         ['p50', 'p95', 'p99'].map(k => '<span><span class="muted-text">' + k + '</span> <b>' +
@@ -7193,7 +7497,7 @@
       });
     }
     const countEl = $('fwdRecentRequests');
-    if (countEl) countEl.textContent = formatInt(reqs);
+    if (countEl) { countEl.textContent = formatNum(reqs); countEl.title = formatInt(reqs); }
     setHtmlIfChanged($('fwdRecentMetrics'), fwdRecentMetricsHtml(reqs, failed, canceled, pct));
     const spark = $('fwdRecentSpark');
     if (spark) {
@@ -7241,6 +7545,34 @@
     sel.value = cur;
   }
 
+  // fmtAgo renders a past moment relative to now, coarsely: the list stat lines
+  // only need to say which of two rows was used more recently, and the exact time
+  // is one hover away on the same text.
+  function fmtAgo(ms) {
+    const secs = Math.max(0, (Date.now() - ms) / 1000);
+    if (secs < 60) return t('upstreams.agoJustNow');
+    if (secs < 3600) return t('upstreams.agoMinutes', String(Math.floor(secs / 60)));
+    if (secs < 86400) return t('upstreams.agoHours', String(Math.floor(secs / 3600)));
+    return t('upstreams.agoDays', String(Math.floor(secs / 86400)));
+  }
+
+  // inlineStatHtml is the one-line all-time summary on a provider or route card.
+  // It ends on "last used", which together with the request count is exactly what
+  // the default list sort ranks by.
+  function inlineStatHtml(st, extra) {
+    let line = t('forward.inlineStat', formatNum(st.requests || 0), formatNum(st.success || 0), formatNum(st.failed || 0), fwdFmtLatency(st.avgLatencyMs));
+    const tokens = (st.inputTokens || 0) + (st.outputTokens || 0);
+    if (tokens) line += ' · ' + t('stats.inlineTokens', formatNum(tokens));
+    if (extra) line += extra;
+    // These are lifetime counters, unlike the range-scoped Stats rows.
+    let html = scopeAllTimeTag() + ' ' + escapeHtml(line);
+    if (st.lastUsed) {
+      html += ' · <span title="' + escapeAttr(fwdFmtWhen(st.lastUsed)) + '">' +
+        escapeHtml(t('upstreams.lastUsed', fmtAgo(st.lastUsed))) + '</span>';
+    }
+    return html;
+  }
+
   // Inline mini-stat line on each provider card.
   function renderProviderInlineStats() {
     const byId = {};
@@ -7248,13 +7580,77 @@
     qsa('#upstreamsList [data-fwd-inline-for]').forEach(el => {
       const p = byId[el.dataset.fwdInlineFor];
       if (!p || !p.requests) { setHtmlIfChanged(el, ''); return; }
-      let line = t('forward.inlineStat', String(p.requests), String(p.success), String(p.failed), fwdFmtLatency(p.avgLatencyMs));
-      const tokens = (p.inputTokens || 0) + (p.outputTokens || 0);
-      if (tokens) line += ' · ' + t('stats.inlineTokens', formatNum(tokens));
-      if (p.rpm) line += ' · ' + t('stats.inlineRpm', fwdFmtRate(p.rpm));
-      // These are lifetime counters, unlike the range-scoped Stats rows.
-      setHtmlIfChanged(el, scopeAllTimeTag() + ' ' + escapeHtml(line));
+      setHtmlIfChanged(el, inlineStatHtml(p, p.rpm ? ' · ' + t('stats.inlineRpm', fwdFmtRate(p.rpm)) : ''));
     });
+  }
+
+  // Inline mini-stat line on each route card, from the per-route counters that
+  // /forward-stats has always returned but no view used to show.
+  function renderRouteInlineStats() {
+    const byId = {};
+    (forwardStats.routes || []).forEach(r => { byId[r.routeId] = r; });
+    qsa('#modelRoutesList [data-route-inline-for]').forEach(el => {
+      const r = byId[el.dataset.routeInlineFor];
+      setHtmlIfChanged(el, r && r.requests ? inlineStatHtml(r, '') : '');
+    });
+  }
+
+  // clearListFilters resets one list to its unfiltered first page, boxes included.
+  function clearListFilters(kind) {
+    const isProv = kind === 'prov';
+    const view = isProv ? provListView : routeListView;
+    if (isProv) provSearch = ''; else routeSearch = '';
+    const box = $(isProv ? 'upstreamProvSearch' : 'upstreamRouteSearch');
+    if (box) box.value = '';
+    view.status = '';
+    view.activity = '';
+    view.page = 0;
+    view.keep.clear();
+    ['Status', 'Activity'].forEach(suffix => {
+      const el = $((isProv ? 'upstreamProv' : 'upstreamRoute') + suffix);
+      if (el) { el.value = ''; syncCustomSelect(el); }
+    });
+  }
+
+  // revealNewListItem shows a provider or route the operator just created. With no
+  // traffic yet it ranks in the "never used" tier, i.e. on the last page of the
+  // default sort, so without this the row they meant to add keys or targets to
+  // would vanish on save. Filters that exclude it are cleared, its page is opened,
+  // and the card flashes once.
+  function revealNewListItem(kind, before) {
+    const isProv = kind === 'prov';
+    const seen = new Set((before || []).map(x => x.id));
+    const added = (isProv ? upstreamCache.providers : upstreamCache.routes).find(x => x.id && !seen.has(x.id));
+    if (!added) return;
+    const view = isProv ? provListView : routeListView;
+    const model = isProv ? providerListModel : routeListModel;
+    let at = model().items.findIndex(r => r.id === added.id);
+    if (at < 0) {
+      clearListFilters(kind);
+      at = model().items.findIndex(r => r.id === added.id);
+    }
+    if (at < 0) return;
+    view.page = Math.floor(at / view.pageSize);
+    if (isProv) renderProviders(); else renderModelRoutes();
+    const el = document.querySelector(isProv
+      ? '#upstreamsList [data-upstream-id="' + cssEscape(added.id) + '"]'
+      : '#modelRoutesList [data-route-id="' + cssEscape(added.id) + '"]');
+    if (!el) return;
+    el.scrollIntoView({ block: 'nearest' });
+    el.classList.add('is-just-added');
+    setTimeout(() => el.classList.remove('is-just-added'), 1600);
+  }
+
+  // resortListIfStale redraws a list after fresh counters arrive, but only when they
+  // change the rows on screen or their order. Called once per visit to the view
+  // (from its route enter hook), never from background refreshes: a list that
+  // reshuffles on its own moves the card the operator is about to click.
+  function resortListIfStale(kind) {
+    if (kind === 'prov') {
+      if (upstreamCache.providers.length && listSignature(providerListModel()) !== provListView.renderedSig) renderProviders();
+    } else if (upstreamCache.routes.length && listSignature(routeListModel()) !== routeListView.renderedSig) {
+      renderModelRoutes();
+    }
   }
 
   // ===== Per-provider detail panel =====
@@ -7288,7 +7684,7 @@
 
   function fwdFmtRate(n) {
     if (!n) return '0';
-    return n >= 10 ? Math.round(n).toString() : n.toFixed(1);
+    return n >= 10 ? formatNum(Math.round(n)) : n.toFixed(1);
   }
 
   // fwdFmtPct renders a success rate. The API sends -1 for "no traffic yet",
@@ -7437,9 +7833,7 @@
   // unknown, never as zero.
   function fwdFmtTokens(n) {
     if (n == null) return '—';
-    if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
-    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
-    return String(n);
+    return formatNum(n);
   }
 
   // fwdTokenCell renders an IN/OUT cell, strictly tri-state. The nested usage
@@ -7650,10 +8044,10 @@
         // Cancellations are counted in neither ok nor failed, so show them
         // explicitly — otherwise the two numbers silently fail to add up.
         d.canceled
-          ? t('stats.tileOkFailCanceled', String(d.success || 0), String(d.failed || 0), String(d.canceled))
-          : t('stats.tileOkFail', String(d.success || 0), String(d.failed || 0))) +
+          ? t('stats.tileOkFailCanceled', formatNum(d.success || 0), formatNum(d.failed || 0), formatNum(d.canceled))
+          : t('stats.tileOkFail', formatNum(d.success || 0), formatNum(d.failed || 0))) +
       metricTile(t('stats.tileSuccessRate'), fwdFmtPct(d.successRate),
-        d.failStreak ? t('stats.tileStreak', String(d.failStreak)) : '') +
+        d.failStreak ? t('stats.tileStreak', formatNum(d.failStreak)) : '') +
       metricTile(t('stats.tileTokens'), formatNum((d.inputTokens || 0) + (d.outputTokens || 0)),
         t('stats.tileTokenSplit', formatNum(d.inputTokens || 0), formatNum(d.outputTokens || 0))) +
       costTile(d.costUsd, isPool, payload) +
@@ -7676,7 +8070,7 @@
       // 87% over 340 observable requests cannot read as 87% over all traffic.
       (d.cacheObservedRequests
         ? metricTile(t('stats.tileCacheHit'), fwdFmtPct(d.cacheHitRate),
-            t('stats.tileCacheHitSub', formatNum(d.cacheReadInputTokens || 0), String(d.cacheObservedRequests)))
+            t('stats.tileCacheHitSub', formatNum(d.cacheReadInputTokens || 0), formatNum(d.cacheObservedRequests)))
         : '');
 
     // When headline numbers are scoped to a time window, show a badge so the
@@ -7936,12 +8330,47 @@
   // heading and note (both are built in JS, not via data-i18n).
   let statsTrendLast = { buckets: [], unit: 'hour', minuteSinceMs: 0 };
 
+  // Top page state. The range is shared by every leaderboard tab; 0 means
+  // all-time, and 24 h is the default, matching the selected option in the
+  // markup. The open tab is remembered (it hides nothing); a tab whose rows
+  // predate the current range reloads when it is next shown.
+  let topHours = 24;
+  const TOP_TABS = ['ips', 'keys', 'models'];
+  let topTab = readListPref('kiro_top_tab', TOP_TABS, 'ips');
+  const topLoadedHours = { ips: null, keys: null, models: null };
+
   // Callers-by-IP tab state. The fetched leaderboard is cached so the IP text
-  // filter re-renders client-side without refetching; 0 means all-time.
-  let topIpsHours = 0;
+  // filter re-renders client-side without refetching.
   let topIpsQuery = '';
   let topIpsCache = [];
   let topIpsTrustProxy = false;
+  // The server's geo data source ({name, url, builtAt}); null when it has no
+  // databases (or predates them), which hides the Network column.
+  let topIpsGeoSource = null;
+  // The server's geo updater state (running, last error, auto-monthly); null on
+  // a server without one, which hides the download button.
+  let topIpsGeoUpdate = null;
+  // The rows the table shows: topIpsCache with IPv6 addresses folded per /64
+  // (groupTopIps). Rebuilt on every fetch, not on every render.
+  let topIpsRows = [];
+  // Expanded /64 network rows. Not remembered: a reload starts folded.
+  const topIpsOpenNets = new Set();
+  // Every row on screen (single IPs, networks, their addresses) by its key, so
+  // the agent popover finds the row it was opened from.
+  let topIpsIndex = new Map();
+  // Sort and pager, the Stats-table header sort plus the provider list's pager.
+  // Like those, the sort and page size are remembered (they hide nothing); the
+  // page is not.
+  const TOP_IPS_SORTS = ['ip', 'network', 'ua', 'requests', 'okPct', 'tokens', 'avg', 'lastUsed'];
+  const topIpsSort = {
+    key: readListPref('kiro_top_ips_sort', TOP_IPS_SORTS, 'requests'),
+    desc: readListPref('kiro_top_ips_sort_dir', ['asc', 'desc'], 'desc') === 'desc'
+  };
+  const topIpsView = {
+    prefKey: 'kiro_top_ips',
+    pageSize: parseInt(readListPref('kiro_top_ips_page_size', LIST_PAGE_SIZES.map(String), '20'), 10),
+    page: 0
+  };
 
   // statsSortValue projects a provider row onto its sort key. tokens is derived
   // rather than stored, and lastUsed sorts unused providers last regardless of
@@ -8721,59 +9150,1062 @@
   }
 
   // loadTopIps fetches the per-source-IP leaderboard for the selected range and
-  // renders it. Failures leave the previous table in place rather than blanking
-  // the panel. The range filter is server-side (an all-time aggregate cannot be
-  // re-cut by time), while the IP text filter is client-side over the fetched
-  // leaderboard, so typing never refetches.
+  // renders it. The range filter is server-side (an all-time aggregate cannot be
+  // re-cut by time); the text filter, the sort and the pager run client-side over
+  // the fetched rows, so typing, sorting and paging never refetch.
+  //
+  // Every IP in the range is fetched (limit 0), not a top slice: sorting by "last
+  // used" or filtering for an agent over the 50 busiest would silently miss the
+  // quiet caller that is the answer. The server caps its table at 5000 IPs.
   async function loadTopIps() {
     try {
-      const params = new URLSearchParams({ limit: '50' });
-      if (topIpsHours > 0) params.set('hours', String(topIpsHours));
+      const params = new URLSearchParams({ limit: '0' });
+      if (topHours > 0) params.set('hours', String(topHours));
+      topLoadedHours.ips = topHours;
       const res = await api('/top-ips?' + params.toString());
       if (!res.ok) throw new Error('http ' + res.status);
       const d = await res.json();
       topIpsCache = Array.isArray(d.ips) ? d.ips : [];
       topIpsTrustProxy = !!d.trustProxy;
+      topIpsGeoSource = d.geo && typeof d.geo === 'object' ? d.geo : null;
+      topIpsGeoUpdate = d.geoUpdate && typeof d.geoUpdate === 'object' ? d.geoUpdate : null;
     } catch (e) {
       topIpsCache = [];
+      topIpsGeoSource = null;
     }
+    topIpsRows = groupTopIps(topIpsCache);
+    renderTopIps();
+    // A download started elsewhere (another tab, the monthly check) is
+    // followed too, so the page shows its outcome.
+    if (topIpsGeoUpdate && topIpsGeoUpdate.running) pollGeoUpdate();
+  }
+
+  // ipSortKey turns an address into a fixed-width string that sorts in address
+  // order with a plain comparison: IPv4 first, octets zero-padded; then IPv6 with
+  // "::" expanded and every group padded to four hex digits. A text sort would put
+  // 14.x after 101.x, and a numeric collator misreads hex groups (0a00 < 0900).
+  function ipSortKey(addr) {
+    const a = String(addr || '').toLowerCase();
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(a)) return '4:' + a.split('.').map(o => o.padStart(3, '0')).join('.');
+    if (a.includes(':')) {
+      const halves = a.split('::');
+      const head = halves[0] ? halves[0].split(':') : [];
+      const tail = halves.length > 1 && halves[1] ? halves[1].split(':') : [];
+      const fill = halves.length > 1 ? Array(Math.max(0, 8 - head.length - tail.length)).fill('0') : [];
+      return '6:' + head.concat(fill, tail).map(g => g.padStart(4, '0')).join(':');
+    }
+    return '9:' + a;
+  }
+
+  // ---- IPv6 networks ----
+  // An IPv6 device picks the last 64 bits of its address itself and rotates them
+  // (privacy addresses), so one home or phone line shows up as several addresses
+  // inside the same /64. Addresses sharing a /64 fold into one network row, the
+  // IPv6 counterpart of a household behind one NATed IPv4 address; the row
+  // expands to the individual addresses.
+  function ipv6Net64(addr) {
+    const a = String(addr || '');
+    // IPv4-mapped ("::ffff:1.2.3.4") and zoned addresses are not public /64s.
+    if (!a.includes(':') || a.includes('.') || a.includes('%')) return '';
+    return ipSortKey(a).slice(2).split(':').slice(0, 4)
+      .map(g => g.replace(/^0+(?=.)/, '')).join(':') + '::/64';
+  }
+
+  // mergeIpGroup sums the addresses of one /64 into a network row. Latency is
+  // request-weighted; agents merge per string (counts add, newest sighting wins).
+  // Geo comes from the busiest address: one /64 is one connection, one owner.
+  function mergeIpGroup(net, members) {
+    const sum = k => members.reduce((s, m) => s + (m[k] || 0), 0);
+    const requests = sum('requests');
+    const latency = members.reduce((s, m) => s + (m.requests ? (m.avgLatencyMs || 0) * m.requests : 0), 0);
+    let agents;
+    // Same "no agents key" contract as a single row: an old server sends none.
+    if (members.some(m => Array.isArray(m.agents))) {
+      const byUa = new Map();
+      members.forEach(m => (m.agents || []).forEach(a => {
+        const ua = a.ua || '';
+        const cur = byUa.get(ua) || { ua, requests: 0, lastUsed: 0 };
+        cur.requests += a.requests || 0;
+        cur.lastUsed = Math.max(cur.lastUsed, a.lastUsed || 0);
+        byUa.set(ua, cur);
+      }));
+      agents = Array.from(byUa.values()).sort((a, b) => b.requests - a.requests || b.lastUsed - a.lastUsed);
+    }
+    const busiest = members.reduce((b, m) => ((m.requests || 0) > (b.requests || 0) ? m : b), members[0]);
+    return {
+      ip: net,
+      members,
+      requests,
+      success: sum('success'),
+      failed: sum('failed'),
+      canceled: sum('canceled'),
+      totalTokens: sum('totalTokens'),
+      costUsd: sum('costUsd'),
+      avgLatencyMs: requests ? Math.round(latency / requests) : 0,
+      lastUsed: members.reduce((t, m) => Math.max(t, m.lastUsed || 0), 0),
+      agents,
+      geo: busiest.geo
+    };
+  }
+
+  // groupTopIps folds IPv6 addresses that share a /64; a /64 seen through one
+  // address only stays a plain row with its full address.
+  function groupTopIps(rows) {
+    const nets = new Map();
+    const out = [];
+    rows.forEach(r => {
+      const net = ipv6Net64(r.ip);
+      if (!net) { out.push(r); return; }
+      if (!nets.has(net)) nets.set(net, []);
+      nets.get(net).push(r);
+    });
+    nets.forEach((members, net) => out.push(members.length > 1 ? mergeIpGroup(net, members) : members[0]));
+    return out;
+  }
+
+  // ---- Network column ----
+  // countryName localises an ISO country code with the browser's own region
+  // names, so the server sends codes only.
+  let topIpsRegionNames = null;
+  let topIpsRegionLocale = '';
+  function countryName(code) {
+    if (!code) return '';
+    try {
+      if (!topIpsRegionNames || topIpsRegionLocale !== appLocale()) {
+        topIpsRegionLocale = appLocale();
+        topIpsRegionNames = new Intl.DisplayNames([topIpsRegionLocale], { type: 'region' });
+      }
+      return topIpsRegionNames.of(code) || code;
+    } catch (e) {
+      return code;
+    }
+  }
+
+  // topIpGeoParts is what the Network cell shows: the owner (organisation, else
+  // its AS number) and the place (locality when the data has one, province or
+  // state, country). The locality is where the carrier places the address block,
+  // so the column hint calls it an estimate.
+  function topIpGeoParts(geo) {
+    if (!geo) return null;
+    if (geo.private) return { name: t('stats.geoPrivate'), place: '', private: true };
+    return {
+      name: geo.org || (geo.asn ? 'AS' + geo.asn : ''),
+      place: [geo.city, geo.region, countryName(geo.country)].filter(Boolean).join(', ')
+    };
+  }
+
+  function topIpGeoText(geo) {
+    const p = topIpGeoParts(geo);
+    if (!p) return '';
+    return [p.name, p.place, geo.country, geo.asn ? 'AS' + geo.asn : '', geo.hosting ? t('stats.geoHosting') : '']
+      .filter(Boolean).join(' ');
+  }
+
+  function topIpGeoHtml(geo) {
+    const p = topIpGeoParts(geo);
+    if (!p || (!p.name && !p.place)) return '<span class="muted-text">—</span>';
+    if (p.private) return '<span class="muted-text">' + escapeHtml(p.name) + '</span>';
+    const title = [geo.asn ? 'AS' + geo.asn : '', geo.org, p.place].filter(Boolean).join(' · ');
+    const main = p.name || p.place;
+    const sub = p.name ? p.place : '';
+    // The Datacenter tag rides on the second line, so it never cuts the owner.
+    const tag = geo.hosting
+      ? '<span class="stats-tag stats-tag--dc" title="' + escapeAttr(t('stats.geoHostingHint')) + '">' +
+          escapeHtml(t('stats.geoHosting')) + '</span>'
+      : '';
+    return '<div class="top-ips-geo" title="' + escapeAttr(title) + '">' +
+        '<div class="top-ips-geo-name">' + escapeHtml(main) + '</div>' +
+        (sub || tag
+          ? '<div class="top-ips-geo-sub text-xs muted-text">' + tag +
+              (sub ? '<span class="top-ips-geo-place">' + escapeHtml(sub) + '</span>' : '') + '</div>'
+          : '') +
+      '</div>';
+  }
+
+  // topIpMatches is the text filter: address (a network's own addresses too),
+  // any agent, or the network owner and place.
+  function topIpMatches(row, q) {
+    if ((row.ip || '').toLowerCase().includes(q)) return true;
+    if ((row.members || []).some(m => (m.ip || '').toLowerCase().includes(q))) return true;
+    if ((row.agents || []).some(a => (a.ua || '').toLowerCase().includes(q))) return true;
+    // Place names carry Vietnamese accents ("Tây Mỗ"), so the match ignores them.
+    return foldPlain(topIpGeoText(row.geo)).includes(foldPlain(q));
+  }
+
+  // topIpSortValue projects an IP row onto a sort key. null is "no value" (no
+  // agent recorded, no request to average) and sorts last in both directions,
+  // so reversing a column never brings the blanks to the top.
+  function topIpSortValue(ip, key) {
+    switch (key) {
+      case 'ip': return ipSortKey(String(ip.ip || '').replace(/\/\d+$/, ''));
+      case 'network': {
+        const p = topIpGeoParts(ip.geo);
+        return p && (p.name || p.place) ? [p.name, p.place].filter(Boolean).join(' ') : null;
+      }
+      case 'ua': {
+        const first = (ip.agents || [])[0];
+        return first && first.ua ? first.ua : null;
+      }
+      case 'okPct': return ip.requests ? (ip.success || 0) / ip.requests : null;
+      case 'tokens': return ip.totalTokens || 0;
+      case 'avg': return ip.requests ? (ip.avgLatencyMs || 0) : null;
+      case 'lastUsed': return ip.lastUsed || null;
+      default: return ip.requests || 0;
+    }
+  }
+
+  // sortedTopIps orders rows by the active column. Ties fall back to request
+  // volume, then the address, so equal rows keep their place across renders.
+  // Agent strings use a numeric collator, so claude-cli/2.1.99 sorts before 2.1.280.
+  function sortedTopIps(rows) {
+    const key = topIpsSort.key;
+    const dir = topIpsSort.desc ? -1 : 1;
+    const coll = new Intl.Collator(appLocale(), { numeric: true, sensitivity: 'base' });
+    return rows.slice().sort((a, b) => {
+      const av = topIpSortValue(a, key);
+      const bv = topIpSortValue(b, key);
+      if (av === null || bv === null) {
+        if (av !== bv) return av === null ? 1 : -1;
+      } else {
+        const c = key === 'ip' ? (av < bv ? -1 : av > bv ? 1 : 0)
+          : typeof av === 'string' ? coll.compare(av, bv) : av - bv;
+        if (c) return c * dir;
+      }
+      return (b.requests || 0) - (a.requests || 0) || coll.compare(a.ip || '', b.ip || '');
+    });
+  }
+
+  function setTopIpsSort(key) {
+    if (!TOP_IPS_SORTS.includes(key)) return;
+    if (key === topIpsSort.key) {
+      topIpsSort.desc = !topIpsSort.desc;
+    } else {
+      topIpsSort.key = key;
+      // Text reads best A→Z; every numeric column reads best largest-first.
+      topIpsSort.desc = key !== 'ip' && key !== 'ua' && key !== 'network';
+    }
+    writeListPref('kiro_top_ips_sort', topIpsSort.key);
+    writeListPref('kiro_top_ips_sort_dir', topIpsSort.desc ? 'desc' : 'asc');
+    topIpsView.page = 0;
     renderTopIps();
   }
 
   function renderTopIps() {
     const body = $('topIpsBody');
     if (!body) return;
+    // The rows the popover points into are about to be replaced.
+    closeTopIpAgents(false);
     const note = $('statsTopIpsNote');
     if (note) note.textContent = topIpsTrustProxy ? t('stats.topIpsProxyOn') : '';
     const q = topIpsQuery.trim().toLowerCase();
-    const ips = q ? topIpsCache.filter(ip => (ip.ip || '').toLowerCase().includes(q)) : topIpsCache;
+    // The filter matches the agent and the network too: "which IPs run curl" and
+    // "who calls from a datacenter" are as common as "what is 1.2.3.4".
+    const rows = sortedTopIps(q ? topIpsRows.filter(r => topIpMatches(r, q)) : topIpsRows);
+    // A server that predates agent tracking sends no `agents` key at all; the
+    // column stays hidden there rather than showing a row of dashes that reads
+    // as "these callers sent no User-Agent". Same for geo without databases.
+    const showUa = topIpsCache.some(ip => Array.isArray(ip.agents));
+    const showGeo = !!topIpsGeoSource;
+    qsa('#topIpsTable .top-ips-ua-col').forEach(th => { th.hidden = !showUa; });
+    qsa('#topIpsTable .top-ips-geo-col').forEach(th => { th.hidden = !showGeo; });
+    qsa('#topIpsTable th[data-ips-sort]').forEach(th => {
+      const active = th.dataset.ipsSort === topIpsSort.key;
+      th.classList.toggle('sorted', active);
+      th.classList.toggle('desc', active && topIpsSort.desc);
+      th.setAttribute('aria-sort', active ? (topIpsSort.desc ? 'descending' : 'ascending') : 'none');
+    });
+    renderTopIpsGeoCredit();
+    const cols = 6 + (showUa ? 1 : 0) + (showGeo ? 1 : 0);
+    // Counts are addresses, not rows: a folded network is still N callers.
+    const addrs = r => (r.members ? r.members.length : 1);
     const countEl = $('topIpsCount');
     if (countEl) {
+      const nets = topIpsRows.filter(r => r.members).length;
       countEl.textContent = q
-        ? t('stats.topIpsCountFiltered', String(ips.length), String(topIpsCache.length))
-        : t('stats.topIpsCount', String(ips.length));
+        ? t('stats.topIpsCountFiltered', String(rows.reduce((n, r) => n + addrs(r), 0)), String(topIpsCache.length))
+        : nets
+          ? t('stats.topIpsCountGrouped', String(topIpsCache.length), String(nets))
+          : t('stats.topIpsCount', String(topIpsCache.length));
     }
-    if (!ips.length) {
-      body.innerHTML = '<tr><td colspan="6" class="muted-text" style="padding:1rem;text-align:center;">' +
+    const pg = listPage(topIpsView, rows);
+    updateListPager('topIps', topIpsView, rows.length, pg);
+    topIpsIndex = new Map();
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="' + cols + '" class="muted-text" style="padding:1rem;text-align:center;">' +
         escapeHtml(q ? t('stats.topIpsNoMatch') : t('stats.topIpsEmpty')) + '</td></tr>';
       return;
     }
-    body.innerHTML = ips.map(ip => {
+    const statCells = ip => {
       const ok = ip.requests ? (100 * (ip.success || 0) / ip.requests) : -1;
-      return '<tr>' +
-        '<td><span class="stats-name font-mono">' + escapeHtml(ip.ip || '—') + '</span></td>' +
+      return (showUa ? '<td class="top-ips-ua">' + topIpAgentsHtml(ip) + '</td>' : '') +
         '<td class="num">' + escapeHtml(formatNum(ip.requests || 0)) + '</td>' +
         '<td class="num">' + escapeHtml(fwdFmtPct(ok)) + '</td>' +
         '<td class="num">' + escapeHtml(ip.totalTokens ? formatNum(ip.totalTokens) : '—') + '</td>' +
         '<td class="num">' + escapeHtml(ip.requests ? fwdFmtLatency(ip.avgLatencyMs) : '—') + '</td>' +
-        '<td class="num">' + escapeHtml(ip.lastUsed ? fwdFmtWhen(ip.lastUsed) : '—') + '</td>' +
+        '<td class="num">' + escapeHtml(ip.lastUsed ? fwdFmtWhen(ip.lastUsed) : '—') + '</td>';
+    };
+    body.innerHTML = pg.pageItems.map(ip => {
+      topIpsIndex.set(ip.ip || '', ip);
+      if (!ip.members) {
+        return '<tr>' +
+          '<td><span class="stats-name font-mono">' + escapeHtml(ip.ip || '—') + '</span></td>' +
+          (showGeo ? '<td>' + topIpGeoHtml(ip.geo) + '</td>' : '') +
+          statCells(ip) + '</tr>';
+      }
+      // A search for one of its addresses opens the network, so the hit shows.
+      const hit = q && !(ip.ip || '').toLowerCase().includes(q) &&
+        ip.members.some(m => (m.ip || '').toLowerCase().includes(q));
+      const open = hit || topIpsOpenNets.has(ip.ip);
+      const head = '<tr class="top-ips-net">' +
+        '<td><button type="button" class="top-ips-net-btn" data-ip-net="' + escapeAttr(ip.ip) + '"' +
+          ' aria-expanded="' + (open ? 'true' : 'false') + '" title="' + escapeAttr(t('stats.ipNetHint')) + '">' +
+          '<i class="fa-solid fa-chevron-right top-ips-net-caret" aria-hidden="true"></i>' +
+          '<span class="stats-name font-mono">' + escapeHtml(ip.ip) + '</span>' +
+          '<span class="fwd-chip">' + escapeHtml(t('stats.ipNetCount', String(ip.members.length))) + '</span>' +
+        '</button></td>' +
+        (showGeo ? '<td>' + topIpGeoHtml(ip.geo) + '</td>' : '') +
+        statCells(ip) + '</tr>';
+      if (!open) return head;
+      // Addresses repeat the network's owner only where it differs.
+      const netGeo = topIpGeoText(ip.geo);
+      return head + sortedTopIps(ip.members).map(m => {
+        topIpsIndex.set(m.ip || '', m);
+        const match = q && (m.ip || '').toLowerCase().includes(q);
+        return '<tr class="top-ips-member' + (match ? ' is-match' : '') + '">' +
+          '<td><span class="top-ips-member-ip font-mono">' + escapeHtml(m.ip || '—') + '</span></td>' +
+          (showGeo ? '<td>' + (topIpGeoText(m.geo) === netGeo ? '' : topIpGeoHtml(m.geo)) + '</td>' : '') +
+          statCells(m) + '</tr>';
+      }).join('');
+    }).join('');
+  }
+
+  // The licence of the default data (DB-IP Lite, CC BY 4.0) asks for a credit
+  // line linking to the source; the date shows how old the download is. A
+  // server that can download the data adds the update button here, or, before
+  // the first download, an offer to fetch it.
+  function renderTopIpsGeoCredit() {
+    const el = $('topIpsGeoCredit');
+    if (!el) return;
+    const src = topIpsGeoSource;
+    const upd = topIpsGeoUpdate;
+    el.hidden = !src && !upd;
+    if (el.hidden) { el.innerHTML = ''; return; }
+    let text;
+    if (src) {
+      const url = /^https:\/\//.test(src.url || '') ? src.url : '';
+      const label = 'IP Geolocation by ' + (src.name || 'DB-IP');
+      text = (url
+        ? '<a href="' + escapeAttr(url) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(label) + '</a>'
+        : escapeHtml(label)) +
+        (src.builtAt ? ' · ' + escapeHtml(t('stats.geoBuilt', new Date(src.builtAt).toLocaleDateString(appLocale()))) : '') +
+        (upd && upd.autoMonthly
+          ? ' · <span class="top-ips-geo-auto" title="' + escapeAttr(t('stats.geoAutoMonthlyHint')) + '">' +
+              escapeHtml(t('stats.geoAutoMonthly')) + '</span>'
+          : '');
+    } else {
+      text = escapeHtml(t('stats.geoMissing'));
+    }
+    let html = '<span>' + text + '</span>';
+    if (upd) {
+      const running = !!upd.running;
+      const label = running ? t('stats.geoUpdating') : (src ? t('stats.geoUpdate') : t('stats.geoInstall'));
+      html += '<button type="button" class="btn btn-outline btn-xs" data-geo-update' +
+          ' title="' + escapeAttr(t('stats.geoUpdateHint')) + '"' + (running ? ' disabled aria-busy="true"' : '') + '>' +
+          '<i class="fa-solid fa-rotate' + (running ? ' fa-spin' : '') + '" aria-hidden="true"></i>' +
+          '<span>' + escapeHtml(label) + '</span></button>';
+      if (upd.lastError && !running) {
+        html += '<span class="top-ips-geo-error">' + escapeHtml(t('stats.geoUpdateFailed', upd.lastError)) + '</span>';
+      }
+    }
+    el.innerHTML = html;
+  }
+
+  // startGeoUpdate asks the server to download the geo data; the download runs
+  // there (about 70 MB), and pollGeoUpdate follows it.
+  async function startGeoUpdate() {
+    try {
+      const res = await api('/geoip/update', { method: 'POST' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const d = await res.json();
+      if (d.status) topIpsGeoUpdate = d.status;
+    } catch (e) {
+      toastError(t('stats.geoUpdateFailed', e.message || String(e)));
+      return;
+    }
+    renderTopIpsGeoCredit();
+    pollGeoUpdate();
+  }
+
+  // pollGeoUpdate checks a running download every 2 s. When it ends it reports
+  // the outcome and reloads the table, so new data shows without a refresh.
+  // One poller at a time.
+  let topIpsGeoPoll = null;
+  function pollGeoUpdate() {
+    if (topIpsGeoPoll) return;
+    const tick = async () => {
+      let d = null;
+      try {
+        const res = await api('/geoip/status');
+        if (res.ok) d = await res.json();
+      } catch (e) {
+        // A dropped poll is retried on the next tick.
+      }
+      if (d && d.status) {
+        topIpsGeoUpdate = d.status;
+        if (!d.status.running) {
+          topIpsGeoPoll = null;
+          if (d.status.lastError) toastError(t('stats.geoUpdateFailed', d.status.lastError));
+          else toastPrimary(t('stats.geoUpdated'));
+          loadTopIps();
+          return;
+        }
+        renderTopIpsGeoCredit();
+      }
+      topIpsGeoPoll = setTimeout(tick, 2000);
+    };
+    topIpsGeoPoll = setTimeout(tick, 2000);
+  }
+
+  // topIpAgentsHtml renders the agents one IP presented: the busiest one (what
+  // the caller mostly runs) cut to the column, the rest behind a "+N" chip. The
+  // whole cell is a button opening the full list, even for a single agent, whose
+  // string is often longer than the column.
+  function uaLabel(ua) {
+    return ua ? ua : t('stats.uaNone');
+  }
+  function topIpAgentsHtml(ip) {
+    const agents = ip.agents || [];
+    if (!agents.length) return '<span class="muted-text">—</span>';
+    const first = agents[0];
+    return '<button type="button" class="top-ips-ua-btn" data-ip-agents="' + escapeAttr(ip.ip || '') + '"' +
+      ' aria-haspopup="dialog" aria-expanded="false" title="' + escapeAttr(t('stats.uaShowAll')) + '">' +
+      '<span class="top-ips-ua-main font-mono' + (first.ua ? '' : ' muted-text') + '">' + escapeHtml(uaLabel(first.ua)) + '</span>' +
+      (agents.length > 1 ? '<span class="fwd-chip">+' + (agents.length - 1) + '</span>' : '') +
+      '</button>';
+  }
+
+  // ---- User-Agent popover ----
+  // One fixed-position element on <body>: the table sits in a horizontal scroller
+  // that would clip anything positioned inside it. It shows a snapshot of one IP
+  // and closes whenever the rows behind it are redrawn, the route changes, or its
+  // trigger scrolls out of view, so it never points at a row that is gone.
+  let topIpAgentsPop = null;
+  let topIpAgentsTrigger = null;
+
+  function topIpAgentsPopHtml(ip) {
+    const q = topIpsQuery.trim().toLowerCase();
+    const agents = ip.agents || [];
+    const items = agents.map(a => {
+      const match = q && (a.ua || '').toLowerCase().includes(q);
+      return '<li class="ua-pop-item' + (match ? ' is-match' : '') + '">' +
+        '<div class="ua-pop-ua font-mono' + (a.ua ? '' : ' muted-text') + '">' + escapeHtml(uaLabel(a.ua)) + '</div>' +
+        '<div class="ua-pop-meta text-xs muted-text"' + (a.lastUsed ? ' title="' + escapeAttr(fwdFmtWhen(a.lastUsed)) + '"' : '') + '>' +
+          escapeHtml(t('stats.uaSeen', formatNum(a.requests || 0), a.lastUsed ? fmtAgo(a.lastUsed) : '—')) +
+        '</div>' +
+      '</li>';
+    }).join('');
+    // Agents are not kept per time bucket: a windowed view can only say which
+    // agents were seen in it, so say so when a window is selected.
+    const note = topHours > 0
+      ? '<p class="ua-pop-note text-xs muted-text">' + escapeHtml(t('stats.uaPopWindowNote')) + '</p>'
+      : '';
+    return '<div class="ua-pop-head">' +
+        '<div class="ua-pop-title">' +
+          '<span class="font-mono">' + escapeHtml(ip.ip || '—') + '</span>' +
+          (agents.length > 1 ? '<span class="text-xs muted-text">' + escapeHtml(t('stats.uaPopCount', String(agents.length))) + '</span>' : '') +
+        '</div>' +
+        '<button type="button" class="btn btn-ghost btn-xs ua-pop-close" data-ua-pop-close' +
+          ' aria-label="' + escapeAttr(t('common.close')) + '" title="' + escapeAttr(t('common.close')) + '">' +
+          '<i class="fa-solid fa-xmark" aria-hidden="true"></i></button>' +
+      '</div>' +
+      '<ul class="ua-pop-list">' + items + '</ul>' + note;
+  }
+
+  function placeTopIpAgents() {
+    const pop = topIpAgentsPop;
+    const trigger = topIpAgentsTrigger;
+    if (!pop || pop.hidden || !trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    // A trigger scrolled out of sight leaves a popover pointing at nothing.
+    if (!trigger.isConnected || rect.bottom < 0 || rect.top > window.innerHeight) {
+      closeTopIpAgents(false);
+      return;
+    }
+    const gap = 6;
+    // Measure at the natural height, not the cap left by the last placement.
+    pop.style.maxHeight = '';
+    const width = Math.min(pop.offsetWidth, window.innerWidth - 16);
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    const below = window.innerHeight - rect.bottom - gap;
+    const above = rect.top - gap;
+    const openUp = below < pop.offsetHeight && above > below;
+    pop.style.left = Math.round(left) + 'px';
+    pop.style.maxHeight = Math.round(Math.max(120, (openUp ? above : below) - 8)) + 'px';
+    pop.style.top = openUp ? 'auto' : Math.round(rect.bottom + gap) + 'px';
+    pop.style.bottom = openUp ? Math.round(window.innerHeight - rect.top + gap) + 'px' : 'auto';
+  }
+
+  function openTopIpAgents(trigger) {
+    const ip = topIpsIndex.get(trigger.dataset.ipAgents || '');
+    if (!ip) return;
+    openTopPop(trigger, t('stats.uaPopTitle', ip.ip || ''), topIpAgentsPopHtml(ip));
+  }
+
+  // openTopPop shows one row's detail list (an IP's agents, a key's source IPs)
+  // in the shared popover, anchored to the cell that opened it.
+  function openTopPop(trigger, label, html) {
+    closeTopIpAgents(false);
+    if (!topIpAgentsPop) {
+      topIpAgentsPop = document.createElement('div');
+      topIpAgentsPop.id = 'topIpsAgentsPop';
+      topIpAgentsPop.className = 'ua-pop';
+      topIpAgentsPop.setAttribute('role', 'dialog');
+      topIpAgentsPop.tabIndex = -1;
+      topIpAgentsPop.hidden = true;
+      document.body.appendChild(topIpAgentsPop);
+    }
+    const pop = topIpAgentsPop;
+    pop.setAttribute('aria-label', label);
+    pop.innerHTML = html;
+    pop.hidden = false;
+    topIpAgentsTrigger = trigger;
+    trigger.setAttribute('aria-expanded', 'true');
+    placeTopIpAgents();
+    // Focus moves in so a screen reader reads the list and Escape lands here;
+    // closing hands it back to the trigger.
+    pop.focus({ preventScroll: true });
+  }
+
+  function closeTopIpAgents(restoreFocus) {
+    const pop = topIpAgentsPop;
+    if (!pop || pop.hidden) return;
+    pop.hidden = true;
+    const trigger = topIpAgentsTrigger;
+    topIpAgentsTrigger = null;
+    if (trigger) {
+      trigger.setAttribute('aria-expanded', 'false');
+      if (restoreFocus && trigger.isConnected) trigger.focus();
+    }
+  }
+
+  // ---- Top page tabs ----
+  // openTop runs on entering the page: it shows the remembered tab and loads it.
+  function openTop() {
+    showTopTab(topTab, false);
+    loadTopTab(topTab);
+  }
+
+  function loadTopTab(tab) {
+    if (tab === 'keys') loadTopKeys();
+    else if (tab === 'models') loadTopModels();
+    else loadTopIps();
+  }
+
+  // ---- Shared list mechanics for the Top Keys / Top Models tables ----
+  // Each table keeps a sort ({key, desc}, remembered per browser), a pager view
+  // and a header row of th[data-top-sort]. Top IPs predates these and keeps its
+  // own copy (it also folds IPv6 networks).
+  function makeTopSort(prefKey, allowed, textKeys) {
+    return {
+      prefKey, allowed, textKeys,
+      key: readListPref(prefKey + '_sort', allowed, 'requests'),
+      desc: readListPref(prefKey + '_sort_dir', ['asc', 'desc'], 'desc') === 'desc'
+    };
+  }
+  function makeTopView(prefKey) {
+    return {
+      prefKey,
+      pageSize: parseInt(readListPref(prefKey + '_page_size', LIST_PAGE_SIZES.map(String), '20'), 10),
+      page: 0
+    };
+  }
+
+  // toggleTopSort applies a header click: the same column reverses, a new one
+  // starts in its natural direction (text A-Z, numbers largest first).
+  function toggleTopSort(sort, key) {
+    if (!sort.allowed.includes(key)) return false;
+    if (key === sort.key) {
+      sort.desc = !sort.desc;
+    } else {
+      sort.key = key;
+      sort.desc = !sort.textKeys.includes(key);
+    }
+    writeListPref(sort.prefKey + '_sort', sort.key);
+    writeListPref(sort.prefKey + '_sort_dir', sort.desc ? 'desc' : 'asc');
+    return true;
+  }
+
+  // sortTopRows orders rows by valueOf(row, sort.key). null is "no value" and
+  // sorts last in both directions; ties fall back to volume, then idOf.
+  function sortTopRows(rows, sort, valueOf, idOf) {
+    const dir = sort.desc ? -1 : 1;
+    const coll = new Intl.Collator(appLocale(), { numeric: true, sensitivity: 'base' });
+    return rows.slice().sort((a, b) => {
+      const av = valueOf(a, sort.key);
+      const bv = valueOf(b, sort.key);
+      if (av === null || bv === null) {
+        if (av !== bv) return av === null ? 1 : -1;
+      } else {
+        const c = typeof av === 'string' ? coll.compare(av, bv) : av - bv;
+        if (c) return c * dir;
+      }
+      return (b.requests || 0) - (a.requests || 0) || coll.compare(idOf(a), idOf(b));
+    });
+  }
+
+  // topStatValue covers the columns every leaderboard row shares.
+  function topStatValue(row, key) {
+    switch (key) {
+      case 'okPct': return row.requests ? (row.success || 0) / row.requests : null;
+      case 'tokens': return row.totalTokens || 0;
+      case 'avg': return row.requests ? (row.avgLatencyMs || 0) : null;
+      case 'lastUsed': return row.lastUsed || null;
+      default: return row.requests || 0;
+    }
+  }
+
+  // topStatCells renders those shared columns, in table order.
+  function topStatCells(row) {
+    const ok = row.requests ? (100 * (row.success || 0) / row.requests) : -1;
+    return '<td class="num">' + escapeHtml(formatNum(row.requests || 0)) + '</td>' +
+      '<td class="num">' + escapeHtml(fwdFmtPct(ok)) + '</td>' +
+      '<td class="num">' + escapeHtml(row.totalTokens ? formatNum(row.totalTokens) : '—') + '</td>' +
+      '<td class="num">' + escapeHtml(row.requests ? fwdFmtLatency(row.avgLatencyMs) : '—') + '</td>' +
+      '<td class="num">' + escapeHtml(row.lastUsed ? fwdFmtWhen(row.lastUsed) : '—') + '</td>';
+  }
+
+  function syncTopSortHeaders(tableId, sort) {
+    qsa('#' + tableId + ' th[data-top-sort]').forEach(th => {
+      const active = th.dataset.topSort === sort.key;
+      th.classList.toggle('sorted', active);
+      th.classList.toggle('desc', active && sort.desc);
+      th.setAttribute('aria-sort', active ? (sort.desc ? 'descending' : 'ascending') : 'none');
+    });
+  }
+
+  // topTableMessage fills the body with one centred line (empty, no match, or a
+  // server without the endpoint).
+  function topTableMessage(body, cols, msg) {
+    body.innerHTML = '<tr><td colspan="' + cols + '" class="muted-text" style="padding:1rem;text-align:center;">' +
+      escapeHtml(msg) + '</td></tr>';
+  }
+
+  // fetchTopRows loads one leaderboard for the shared range. null means the
+  // server has no such endpoint (404); an empty list covers every other failure.
+  async function fetchTopRows(path, field) {
+    const params = new URLSearchParams({ limit: '0' });
+    if (topHours > 0) params.set('hours', String(topHours));
+    try {
+      const res = await api(path + '?' + params.toString());
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error('http ' + res.status);
+      const d = await res.json();
+      return Array.isArray(d[field]) ? d[field] : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  // bindTopList wires one table's header sort (click, Enter, Space), its pager
+  // and page size; onClick gets every other click in the table first.
+  function bindTopList(o) {
+    const table = $(o.tableId);
+    if (table) {
+      table.addEventListener('click', e => {
+        const th = e.target.closest('th[data-top-sort]');
+        if (th) {
+          if (toggleTopSort(o.sort, th.dataset.topSort)) { o.view.page = 0; o.render(); }
+          return;
+        }
+        if (o.onClick) o.onClick(e);
+      });
+      table.addEventListener('keydown', e => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        const th = e.target.closest('th[data-top-sort]');
+        if (!th) return;
+        e.preventDefault();
+        if (toggleTopSort(o.sort, th.dataset.topSort)) { o.view.page = 0; o.render(); }
+      });
+    }
+    const size = $(o.pagerId + 'PageSize');
+    if (size) {
+      size.value = String(o.view.pageSize);
+      syncCustomSelect(size);
+      size.addEventListener('change', () => {
+        const n = parseInt(size.value, 10);
+        if (!LIST_PAGE_SIZES.includes(n)) return;
+        // Keep the first visible row on screen rather than jumping to page 1.
+        const first = o.view.page * o.view.pageSize;
+        o.view.pageSize = n;
+        o.view.page = Math.floor(first / n);
+        writeListPref(o.view.prefKey + '_page_size', n);
+        o.render();
+      });
+    }
+    const pager = $(o.pagerId + 'Pager');
+    if (pager) {
+      pager.addEventListener('click', e => {
+        const btn = e.target.closest('[data-list-page]');
+        if (!btn || btn.disabled) return;
+        o.view.page += btn.dataset.listPage === 'next' ? 1 : -1;
+        o.render();
+        const card = pager.closest('.card');
+        if (card && card.getBoundingClientRect().top < 0) card.scrollIntoView({ block: 'start' });
+      });
+    }
+  }
+
+  // topSeenCellHtml is the cell for a row's related list (a key's IPs, a model's
+  // providers): the busiest entry, a "+N" chip for the rest, the whole cell a
+  // button opening the full list, like the User-Agent cell.
+  function topSeenCellHtml(attr, id, items, label, hint) {
+    if (!items.length) return '<span class="muted-text">—</span>';
+    return '<button type="button" class="top-ips-ua-btn" ' + attr + '="' + escapeAttr(id) + '"' +
+      ' aria-haspopup="dialog" aria-expanded="false" title="' + escapeAttr(hint) + '">' +
+      '<span class="top-ips-ua-main">' + label(items[0]) + '</span>' +
+      (items.length > 1 ? '<span class="fwd-chip">+' + (items.length - 1) + '</span>' : '') +
+      '</button>';
+  }
+
+  // topPopHtml is the popover body for those lists: a title, the items, and the
+  // windowed-count note when a range is selected.
+  function topPopHtml(title, countText, itemsHtml, windowNote) {
+    const note = topHours > 0
+      ? '<p class="ua-pop-note text-xs muted-text">' + escapeHtml(windowNote) + '</p>'
+      : '';
+    return '<div class="ua-pop-head">' +
+        '<div class="ua-pop-title">' +
+          '<span>' + escapeHtml(title) + '</span>' +
+          (countText ? '<span class="text-xs muted-text">' + escapeHtml(countText) + '</span>' : '') +
+        '</div>' +
+        '<button type="button" class="btn btn-ghost btn-xs ua-pop-close" data-ua-pop-close' +
+          ' aria-label="' + escapeAttr(t('common.close')) + '" title="' + escapeAttr(t('common.close')) + '">' +
+          '<i class="fa-solid fa-xmark" aria-hidden="true"></i></button>' +
+      '</div>' +
+      '<ul class="ua-pop-list">' + itemsHtml + '</ul>' + note;
+  }
+
+  function topSeenMetaHtml(x) {
+    return '<div class="ua-pop-meta text-xs muted-text"' + (x.lastUsed ? ' title="' + escapeAttr(fwdFmtWhen(x.lastUsed)) + '"' : '') + '>' +
+      escapeHtml(t('stats.uaSeen', formatNum(x.requests || 0), x.lastUsed ? fmtAgo(x.lastUsed) : '—')) +
+      '</div>';
+  }
+
+  // showTopTab switches the visible leaderboard (the WAI-ARIA tabs pattern: one
+  // tab in the tab order, arrows move between them). A tab loaded under another
+  // range reloads; one already current is shown from its cached rows.
+  function showTopTab(tab, load) {
+    if (!TOP_TABS.includes(tab)) return;
+    closeTopIpAgents(false);
+    topTab = tab;
+    writeListPref('kiro_top_tab', tab);
+    qsa('#topTabs [data-top-tab]').forEach(btn => {
+      const on = btn.dataset.topTab === tab;
+      btn.setAttribute('aria-selected', String(on));
+      btn.tabIndex = on ? 0 : -1;
+      const pane = $(btn.getAttribute('aria-controls'));
+      if (pane) pane.hidden = !on;
+    });
+    // The Trust Proxy note is about resolving caller IPs, which both tabs show.
+    if (load && topLoadedHours[tab] !== topHours) loadTopTab(tab);
+  }
+
+  // ---- Top Keys ----
+  // Per-key rows come from /top-keys (the live metrics store, same counters as
+  // Top IPs). Each key's current name and status come from the API Keys list,
+  // fetched alongside it; the row's own name is the fallback that still labels a
+  // deleted key. A server without the endpoint leaves the tab with a notice.
+  let topKeysCache = [];
+  let topKeysSupported = true;
+  // API Keys list by id; null when it could not be loaded. Complete is false when
+  // the server returned only a page of the keys, in which case a key missing from
+  // it cannot be called deleted.
+  let topKeysRegistry = null;
+  let topKeysRegistryComplete = false;
+  let topKeysQuery = '';
+  let topKeysStatus = '';
+  let topKeysIndex = new Map();
+  const topKeysSort = makeTopSort('kiro_top_keys',
+    ['name', 'status', 'ips', 'requests', 'okPct', 'tokens', 'avg', 'lastUsed'], ['name', 'status']);
+  const topKeysView = makeTopView('kiro_top_keys');
+  // The API Keys list caps one page at 200 (Service.List).
+  const TOP_KEYS_REGISTRY_LIMIT = 200;
+
+  async function loadTopKeys() {
+    topLoadedHours.keys = topHours;
+    const [rows, regRes] = await Promise.all([
+      fetchTopRows('/top-keys', 'keys'),
+      api('/api-keys?limit=' + TOP_KEYS_REGISTRY_LIMIT).catch(() => null)
+    ]);
+    topKeysSupported = rows !== null;
+    topKeysCache = rows || [];
+    try {
+      if (!regRes || !regRes.ok) throw new Error('http ' + (regRes ? regRes.status : 0));
+      const d = await regRes.json();
+      const list = Array.isArray(d.apiKeys) ? d.apiKeys : [];
+      topKeysRegistry = new Map(list.map(k => [k.id, k]));
+      topKeysRegistryComplete = list.length >= (typeof d.total === 'number' ? d.total : list.length);
+    } catch (e) {
+      topKeysRegistry = null;
+      topKeysRegistryComplete = false;
+    }
+    renderTopKeys();
+  }
+
+  // topKeyInfo resolves what a row shows about its key: the API Keys entry when
+  // there is one, else the name it last ran under, and whether it is the unkeyed
+  // row or a key since deleted.
+  function topKeyInfo(row) {
+    const id = row.keyId || '';
+    if (!id) return { kind: 'unkeyed', name: t('top.keyUnkeyed'), entry: null };
+    const entry = topKeysRegistry ? topKeysRegistry.get(id) : null;
+    if (entry) return { kind: 'key', name: entry.name || t('apiKeys.unnamed'), entry };
+    const deleted = !!topKeysRegistry && topKeysRegistryComplete;
+    return { kind: deleted ? 'deleted' : 'unknown', name: row.name || id.slice(0, 8), entry: null };
+  }
+
+  // topKeyStatus is the status filter's value for a row: the API Keys status, or
+  // deleted / unkeyed for the rows that have none.
+  function topKeyStatus(row) {
+    const info = topKeyInfo(row);
+    if (info.kind === 'key') return info.entry.status || (info.entry.enabled ? 'active' : 'disabled');
+    return info.kind === 'unknown' ? '' : info.kind;
+  }
+
+  function topKeyMatches(row, q) {
+    const info = topKeyInfo(row);
+    const hay = [info.name, row.name, row.keyId, info.entry && info.entry.keyMasked];
+    if (hay.some(v => v && String(v).toLowerCase().includes(q))) return true;
+    return (row.ips || []).some(x => (x.ip || '').toLowerCase().includes(q));
+  }
+
+  function topKeySortValue(row, key) {
+    switch (key) {
+      case 'name': return topKeyInfo(row).name.toLowerCase();
+      case 'status': return topKeyStatus(row) || null;
+      case 'ips': return (row.ips || []).length || null;
+      default: return topStatValue(row, key);
+    }
+  }
+
+  function topKeyNameHtml(row, info) {
+    if (info.kind === 'unkeyed') {
+      return '<span class="top-keys-name muted-text" title="' + escapeAttr(t('top.keyUnkeyedHint')) + '">' +
+        escapeHtml(info.name) + '</span>';
+    }
+    const masked = info.entry && info.entry.keyMasked
+      ? '<div class="top-keys-masked font-mono text-xs muted-text">' + escapeHtml(info.entry.keyMasked) + '</div>'
+      : '';
+    const tag = info.kind === 'deleted'
+      ? '<span class="stats-tag stats-tag--orphan" title="' + escapeAttr(t('top.keyDeletedHint')) + '">' + escapeHtml(t('top.keyDeleted')) + '</span>'
+      : '';
+    return '<div class="top-keys-name"><span class="stats-name">' + escapeHtml(info.name) + '</span>' + tag + '</div>' + masked;
+  }
+
+  function topKeyStatusHtml(info) {
+    if (info.kind === 'key') return apiKeyStatusBadge(info.entry);
+    return '<span class="muted-text">—</span>';
+  }
+
+  function topKeyIpsPopHtml(row, info) {
+    const q = topKeysQuery.trim().toLowerCase();
+    const ips = row.ips || [];
+    const items = ips.map(x => {
+      const match = q && (x.ip || '').toLowerCase().includes(q);
+      return '<li class="ua-pop-item' + (match ? ' is-match' : '') + '">' +
+        '<button type="button" class="ua-pop-link font-mono" data-top-goto-ip="' + escapeAttr(x.ip || '') + '"' +
+          ' title="' + escapeAttr(t('top.ipShowInIps')) + '">' + escapeHtml(x.ip || '—') + '</button>' +
+        topSeenMetaHtml(x) +
+      '</li>';
+    }).join('');
+    return topPopHtml(info.name, ips.length > 1 ? t('top.ipsPopCount', String(ips.length)) : '',
+      items, t('top.ipsPopWindowNote'));
+  }
+
+  function openTopKeyIps(trigger) {
+    const row = topKeysIndex.get(trigger.dataset.keyIps || '');
+    if (!row) return;
+    const info = topKeyInfo(row);
+    openTopPop(trigger, t('top.ipsPopTitle', info.name), topKeyIpsPopHtml(row, info));
+  }
+
+  // showIpInTop switches to Top IPs filtered to one address, the way back from
+  // a key to the caller behind it.
+  function showIpInTop(ip) {
+    topIpsQuery = ip;
+    topIpsView.page = 0;
+    const input = $('topIpsFilterIp');
+    if (input) input.value = ip;
+    showTopTab('ips', true);
+    renderTopIps();
+  }
+
+  // openTopKeyInApiKeys opens the key's edit dialog on the API Keys page, the
+  // page that owns the key; Top Keys only reads it.
+  function openTopKeyInApiKeys(id) {
+    const entry = topKeysRegistry && topKeysRegistry.get(id);
+    if (!entry) return;
+    navigateThen('apikeys', () => openApiKeyModal(entry, 'edit'));
+  }
+
+  function renderTopKeys() {
+    const body = $('topKeysBody');
+    if (!body) return;
+    closeTopIpAgents(false);
+    syncTopSortHeaders('topKeysTable', topKeysSort);
+    const q = topKeysQuery.trim().toLowerCase();
+    const rows = sortTopRows(topKeysCache.filter(r =>
+      (!q || topKeyMatches(r, q)) && (!topKeysStatus || topKeyStatus(r) === topKeysStatus)),
+    topKeysSort, topKeySortValue, r => r.keyId || '');
+    const countEl = $('topKeysCount');
+    if (countEl) {
+      countEl.textContent = !topKeysSupported ? ''
+        : (q || topKeysStatus)
+          ? t('top.keysCountFiltered', String(rows.length), String(topKeysCache.length))
+          : t('top.keysCount', String(topKeysCache.length));
+    }
+    const pg = listPage(topKeysView, rows);
+    updateListPager('topKeys', topKeysView, rows.length, pg);
+    topKeysIndex = new Map();
+    if (!rows.length) {
+      topTableMessage(body, 9, !topKeysSupported ? t('top.keysUnsupported')
+        : (q || topKeysStatus) ? t('top.keysNoMatch') : t('top.keysEmpty'));
+      return;
+    }
+    body.innerHTML = pg.pageItems.map(row => {
+      topKeysIndex.set(row.keyId || '', row);
+      const info = topKeyInfo(row);
+      const action = info.kind === 'key'
+        ? '<button type="button" class="btn btn-ghost btn-xs" data-top-key-open="' + escapeAttr(row.keyId) + '"' +
+            ' title="' + escapeAttr(t('top.keyOpen')) + '" aria-label="' + escapeAttr(t('top.keyOpen') + ': ' + info.name) + '">' +
+            '<i class="fa-solid fa-pen-to-square" aria-hidden="true"></i></button>'
+        : '';
+      return '<tr>' +
+        '<td>' + topKeyNameHtml(row, info) + '</td>' +
+        '<td>' + topKeyStatusHtml(info) + '</td>' +
+        '<td class="top-ips-ua">' + topSeenCellHtml('data-key-ips', row.keyId || '', row.ips || [],
+          x => '<span class="font-mono">' + escapeHtml(x.ip) + '</span>', t('top.ipsShowAll')) + '</td>' +
+        topStatCells(row) +
+        '<td class="top-keys-act">' + action + '</td>' +
         '</tr>';
     }).join('');
   }
 
-  function openTopIps() {
-    loadTopIps();
+  // ---- Top Models ----
+  // Per client model (the name callers ask for, which routes match on), from
+  // /top-models, with the provider/model pairs that served it. The provider
+  // filter offers the providers present in the loaded rows.
+  let topModelsCache = [];
+  let topModelsSupported = true;
+  let topModelsQuery = '';
+  let topModelsProvider = '';
+  let topModelsIndex = new Map();
+  const topModelsSort = makeTopSort('kiro_top_models',
+    ['model', 'served', 'requests', 'okPct', 'tokens', 'avg', 'lastUsed'], ['model', 'served']);
+  const topModelsView = makeTopView('kiro_top_models');
+
+  async function loadTopModels() {
+    topLoadedHours.models = topHours;
+    const rows = await fetchTopRows('/top-models', 'models');
+    topModelsSupported = rows !== null;
+    topModelsCache = rows || [];
+    renderTopModelProviders();
+    renderTopModels();
   }
+
+  function servedLabel(x) {
+    return (x.provider || '—') + ' · ' + (x.model || '—');
+  }
+
+  // renderTopModelProviders rebuilds the provider select from the loaded rows.
+  // A selected provider with no rows in the new range stays selected (and
+  // listed), so a range change never quietly widens the filter.
+  function renderTopModelProviders() {
+    const sel = $('topModelsProvider');
+    if (!sel) return;
+    const names = new Set();
+    topModelsCache.forEach(r => (r.served || []).forEach(x => { if (x.provider) names.add(x.provider); }));
+    if (topModelsProvider) names.add(topModelsProvider);
+    const coll = new Intl.Collator(appLocale(), { numeric: true, sensitivity: 'base' });
+    sel.innerHTML = '<option value="">' + escapeHtml(t('top.providerAll')) + '</option>' +
+      Array.from(names).sort(coll.compare).map(n =>
+        '<option value="' + escapeAttr(n) + '">' + escapeHtml(n) + '</option>').join('');
+    sel.value = topModelsProvider;
+    syncCustomSelect(sel);
+  }
+
+  function topModelMatches(row, q) {
+    if ((row.model || '').toLowerCase().includes(q)) return true;
+    return (row.served || []).some(x => servedLabel(x).toLowerCase().includes(q));
+  }
+
+  function topModelSortValue(row, key) {
+    switch (key) {
+      case 'model': return (row.model || '').toLowerCase();
+      case 'served': {
+        const first = (row.served || [])[0];
+        return first ? servedLabel(first).toLowerCase() : null;
+      }
+      default: return topStatValue(row, key);
+    }
+  }
+
+  function servedItemHtml(x) {
+    return '<span class="top-models-prov">' + escapeHtml(x.provider || '—') + '</span>' +
+      '<span class="font-mono">' + escapeHtml(x.model || '—') + '</span>';
+  }
+
+  function openTopModelServed(trigger) {
+    const row = topModelsIndex.get(trigger.dataset.modelServed || '');
+    if (!row) return;
+    const q = topModelsQuery.trim().toLowerCase();
+    const served = row.served || [];
+    const items = served.map(x => {
+      const match = (q && servedLabel(x).toLowerCase().includes(q)) || (topModelsProvider && x.provider === topModelsProvider);
+      return '<li class="ua-pop-item' + (match ? ' is-match' : '') + '">' +
+        '<div class="ua-pop-ua">' + servedItemHtml(x) + '</div>' + topSeenMetaHtml(x) + '</li>';
+    }).join('');
+    openTopPop(trigger, t('top.servedPopTitle', row.model || ''),
+      topPopHtml(row.model || '', served.length > 1 ? t('top.servedPopCount', String(served.length)) : '',
+        items, t('top.servedPopWindowNote')));
+  }
+
+  function renderTopModels() {
+    const body = $('topModelsBody');
+    if (!body) return;
+    closeTopIpAgents(false);
+    syncTopSortHeaders('topModelsTable', topModelsSort);
+    const q = topModelsQuery.trim().toLowerCase();
+    const prov = topModelsProvider;
+    const rows = sortTopRows(topModelsCache.filter(r =>
+      (!q || topModelMatches(r, q)) && (!prov || (r.served || []).some(x => x.provider === prov))),
+    topModelsSort, topModelSortValue, r => r.model || '');
+    const countEl = $('topModelsCount');
+    if (countEl) {
+      countEl.textContent = !topModelsSupported ? ''
+        : (q || prov)
+          ? t('top.modelsCountFiltered', String(rows.length), String(topModelsCache.length))
+          : t('top.modelsCount', String(topModelsCache.length));
+    }
+    const pg = listPage(topModelsView, rows);
+    updateListPager('topModels', topModelsView, rows.length, pg);
+    topModelsIndex = new Map();
+    if (!rows.length) {
+      topTableMessage(body, 7, !topModelsSupported ? t('top.modelsUnsupported')
+        : (q || prov) ? t('top.modelsNoMatch') : t('top.modelsEmpty'));
+      return;
+    }
+    body.innerHTML = pg.pageItems.map(row => {
+      topModelsIndex.set(row.model || '', row);
+      return '<tr>' +
+        '<td><span class="stats-name font-mono">' + escapeHtml(row.model || '—') + '</span></td>' +
+        '<td class="top-ips-ua">' + topSeenCellHtml('data-model-served', row.model || '', row.served || [],
+          servedItemHtml, t('top.servedShowAll')) + '</td>' +
+        topStatCells(row) +
+        '</tr>';
+    }).join('');
+  }
+
 
   function openStats() {
     loadForwardStats();
@@ -9038,22 +10470,193 @@
 
     // Callers-by-IP tab: the range refetches (the time cut happens server-side),
     // the IP filter re-renders from the cached leaderboard without refetching.
+    // A new range or filter is a new list, so both go back to page 1; a refresh
+    // keeps the page (listPage clamps it if the list shrank).
+    // The range is shared: the open tab reloads now, the other when it is shown.
     const ipsRange = $('topIpsRangeSelect');
     if (ipsRange) {
       ipsRange.addEventListener('change', () => {
-        topIpsHours = parseInt(ipsRange.value, 10) || 0;
-        loadTopIps();
+        topHours = parseInt(ipsRange.value, 10) || 0;
+        topIpsView.page = 0;
+        topKeysView.page = 0;
+        topModelsView.page = 0;
+        loadTopTab(topTab);
       });
     }
+    const topTabs = $('topTabs');
+    if (topTabs) {
+      topTabs.addEventListener('click', e => {
+        const btn = e.target.closest('[data-top-tab]');
+        if (btn) showTopTab(btn.dataset.topTab, true);
+      });
+      topTabs.addEventListener('keydown', e => {
+        const keys = { ArrowLeft: -1, ArrowRight: 1, Home: 'first', End: 'last' };
+        if (!(e.key in keys)) return;
+        e.preventDefault();
+        const i = TOP_TABS.indexOf(topTab);
+        const step = keys[e.key];
+        const next = step === 'first' ? 0 : step === 'last' ? TOP_TABS.length - 1
+          : (i + step + TOP_TABS.length) % TOP_TABS.length;
+        showTopTab(TOP_TABS[next], true);
+        const btn = topTabs.querySelector('[data-top-tab="' + TOP_TABS[next] + '"]');
+        if (btn) btn.focus();
+      });
+    }
+    const keysFilter = $('topKeysFilter');
+    if (keysFilter) {
+      keysFilter.addEventListener('input', () => {
+        topKeysQuery = keysFilter.value;
+        topKeysView.page = 0;
+        renderTopKeys();
+      });
+    }
+    const keysStatus = $('topKeysStatus');
+    if (keysStatus) {
+      keysStatus.addEventListener('change', () => {
+        topKeysStatus = keysStatus.value;
+        topKeysView.page = 0;
+        renderTopKeys();
+      });
+    }
+    bindTopList({
+      tableId: 'topKeysTable', pagerId: 'topKeys', sort: topKeysSort, view: topKeysView, render: renderTopKeys,
+      onClick: e => {
+        const open = e.target.closest('[data-top-key-open]');
+        if (open) { openTopKeyInApiKeys(open.dataset.topKeyOpen); return; }
+        const trigger = e.target.closest('[data-key-ips]');
+        if (!trigger) return;
+        if (topIpAgentsTrigger === trigger) closeTopIpAgents(true);
+        else openTopKeyIps(trigger);
+      }
+    });
+    const modelsFilter = $('topModelsFilter');
+    if (modelsFilter) {
+      modelsFilter.addEventListener('input', () => {
+        topModelsQuery = modelsFilter.value;
+        topModelsView.page = 0;
+        renderTopModels();
+      });
+    }
+    const modelsProvider = $('topModelsProvider');
+    if (modelsProvider) {
+      modelsProvider.addEventListener('change', () => {
+        topModelsProvider = modelsProvider.value;
+        topModelsView.page = 0;
+        renderTopModels();
+      });
+    }
+    bindTopList({
+      tableId: 'topModelsTable', pagerId: 'topModels', sort: topModelsSort, view: topModelsView, render: renderTopModels,
+      onClick: e => {
+        const trigger = e.target.closest('[data-model-served]');
+        if (!trigger) return;
+        if (topIpAgentsTrigger === trigger) closeTopIpAgents(true);
+        else openTopModelServed(trigger);
+      }
+    });
     const ipsFilter = $('topIpsFilterIp');
     if (ipsFilter) {
       ipsFilter.addEventListener('input', () => {
         topIpsQuery = ipsFilter.value;
+        topIpsView.page = 0;
         renderTopIps();
       });
     }
     const ipsRefresh = $('topIpsRefreshBtn');
-    if (ipsRefresh) ipsRefresh.addEventListener('click', loadTopIps);
+    if (ipsRefresh) ipsRefresh.addEventListener('click', () => loadTopTab(topTab));
+    const geoCredit = $('topIpsGeoCredit');
+    if (geoCredit) {
+      geoCredit.addEventListener('click', e => {
+        const btn = e.target.closest('[data-geo-update]');
+        if (btn && !btn.disabled) startGeoUpdate();
+      });
+    }
+
+    // Header sort and the agent popover trigger, delegated: the body is rebuilt on
+    // every render, the header is static.
+    const ipsTable = $('topIpsTable');
+    if (ipsTable) {
+      ipsTable.addEventListener('click', e => {
+        const th = e.target.closest('th[data-ips-sort]');
+        if (th) { setTopIpsSort(th.dataset.ipsSort); return; }
+        const netBtn = e.target.closest('[data-ip-net]');
+        if (netBtn) {
+          const net = netBtn.dataset.ipNet;
+          if (netBtn.getAttribute('aria-expanded') === 'true') topIpsOpenNets.delete(net);
+          else topIpsOpenNets.add(net);
+          renderTopIps();
+          // The row was rebuilt; keep the keyboard on its toggle.
+          const again = qsa('#topIpsBody [data-ip-net]').find(b => b.dataset.ipNet === net);
+          if (again) again.focus();
+          return;
+        }
+        const trigger = e.target.closest('[data-ip-agents]');
+        if (!trigger) return;
+        if (topIpAgentsTrigger === trigger) closeTopIpAgents(true);
+        else openTopIpAgents(trigger);
+      });
+      ipsTable.addEventListener('keydown', e => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        const th = e.target.closest('th[data-ips-sort]');
+        if (!th) return;
+        e.preventDefault();
+        setTopIpsSort(th.dataset.ipsSort);
+      });
+    }
+    const ipsPageSize = $('topIpsPageSize');
+    if (ipsPageSize) {
+      ipsPageSize.value = String(topIpsView.pageSize);
+      syncCustomSelect(ipsPageSize);
+      ipsPageSize.addEventListener('change', () => {
+        const n = parseInt(ipsPageSize.value, 10);
+        if (!LIST_PAGE_SIZES.includes(n)) return;
+        // Keep the first visible row on screen rather than jumping to page 1.
+        const first = topIpsView.page * topIpsView.pageSize;
+        topIpsView.pageSize = n;
+        topIpsView.page = Math.floor(first / n);
+        writeListPref('kiro_top_ips_page_size', n);
+        renderTopIps();
+      });
+    }
+    const ipsPager = $('topIpsPager');
+    if (ipsPager) {
+      ipsPager.addEventListener('click', e => {
+        const btn = e.target.closest('[data-list-page]');
+        if (!btn || btn.disabled) return;
+        topIpsView.page += btn.dataset.listPage === 'next' ? 1 : -1;
+        renderTopIps();
+        // Turning a page from the pager at the bottom lands on the first row.
+        const card = ipsPager.closest('.card');
+        if (card && card.getBoundingClientRect().top < 0) card.scrollIntoView({ block: 'start' });
+      });
+    }
+    // The popover closes on a click outside it, Escape, Tab out of it, the close
+    // button, or a route change; it follows its trigger on scroll and resize.
+    document.addEventListener('click', e => {
+      if (!topIpAgentsPop || topIpAgentsPop.hidden) return;
+      if (e.target.closest('[data-ua-pop-close]')) { closeTopIpAgents(true); return; }
+      const gotoIp = e.target.closest('[data-top-goto-ip]');
+      if (gotoIp) { closeTopIpAgents(false); showIpInTop(gotoIp.dataset.topGotoIp); return; }
+      if (e.target.closest('#topIpsAgentsPop') || e.target.closest('[data-ip-agents]') ||
+        e.target.closest('[data-key-ips]') || e.target.closest('[data-model-served]')) return;
+      closeTopIpAgents(false);
+    });
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Escape' || !topIpAgentsPop || topIpAgentsPop.hidden) return;
+      e.preventDefault();
+      closeTopIpAgents(true);
+    });
+    document.addEventListener('focusout', e => {
+      if (!topIpAgentsPop || topIpAgentsPop.hidden || !topIpAgentsPop.contains(e.target)) return;
+      const next = e.relatedTarget;
+      if (next && (topIpAgentsPop.contains(next) || next === topIpAgentsTrigger)) return;
+      // A null relatedTarget is a click on plain text or the page; the click
+      // handler above decides that one.
+      if (next) closeTopIpAgents(false);
+    });
+    window.addEventListener('scroll', placeTopIpAgents, true);
+    window.addEventListener('resize', placeTopIpAgents);
+    window.addEventListener('hashchange', () => closeTopIpAgents(false));
   }
 
   // Client models in the event log, from the last events response.
@@ -9147,7 +10750,7 @@
       body.innerHTML = items.map(fwdEventRow).join('');
     }
     const countEl = $('fwdEventsCount');
-    if (countEl) countEl.textContent = t('forward.eventsCount', String(fwdEventsTotal));
+    if (countEl) countEl.textContent = t('forward.eventsCount', formatNum(fwdEventsTotal));
     updateForwardPagination();
   }
 
@@ -9392,6 +10995,11 @@
     if (e.connectionName) overview.add(t('forward.detailConnection'), escapeHtml(e.connectionName));
     if (e.accountLabel || e.accountId) overview.add(t('forward.detailAccount'), escapeHtml(e.accountLabel || e.accountId));
     if (e.apiKeyName || e.apiKeyId) overview.add(t('forward.detailApiKey'), escapeHtml(e.apiKeyName || e.apiKeyId));
+    // Who called: the source IP and the User-Agent. The server omits an empty
+    // agent, and events recorded before agents were tracked have none either, so
+    // the row appears only when there is an agent to show.
+    if (e.clientIp) overview.add(t('forward.detailClientIp'), mono(e.clientIp));
+    if (e.userAgent) overview.add(t('stats.colUserAgent'), mono(e.userAgent));
     overview.add(t('forward.detailEndpoint'), escapeHtml(e.endpoint || '—'));
     overview.add(t('forward.detailCost'), fwdCostHtml(e.costUsd, isPool, isPool ? null : fwdProviderPriced(e.providerId)));
 
@@ -9533,7 +11141,7 @@
     const info = $('fwdPageInfo');
     const from = fwdEventsTotal === 0 ? 0 : fwdEventsOffset + 1;
     const to = Math.min(fwdEventsOffset + fwdEventsLimit, fwdEventsTotal);
-    if (info) info.textContent = t('forward.pageInfo', String(from), String(to), String(fwdEventsTotal));
+    if (info) info.textContent = t('forward.pageInfo', formatInt(from), formatInt(to), formatInt(fwdEventsTotal));
     const prev = $('fwdPrevBtn');
     const next = $('fwdNextBtn');
     if (prev) prev.disabled = fwdEventsOffset <= 0;
@@ -9844,11 +11452,16 @@
   function tokenOptSelect(name, value) {
     tokenOptRadios(name).forEach(el => { el.checked = el.value === value; });
   }
+  // tokenOptBytes writes a byte size in binary units, moving up a unit as soon as
+  // the one-decimal figure would read 1024 (1.0 MB, never 1024.0 KB).
+  const BYTE_UNITS = ['KB', 'MB', 'GB', 'TB'];
   function tokenOptBytes(n) {
     n = Number(n) || 0;
-    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
-    if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
-    return n + ' B';
+    if (n < 1024) return n + ' B';
+    let v = n;
+    let i = -1;
+    while (v >= 1023.95 && i < BYTE_UNITS.length - 1) { v /= 1024; i++; }
+    return v.toFixed(1) + ' ' + BYTE_UNITS[i];
   }
   function tokenOptBadge(id, cls, text) {
     const el = $(id);
@@ -9994,23 +11607,23 @@
     (m.counters || []).forEach(c => {
       const e = per[c.engine] || (per[c.engine] = { applied: 0, skipped: 0, error: 0, observed: 0, reasons: [] });
       e[c.outcome] = (e[c.outcome] || 0) + c.count;
-      if (c.reason && c.outcome !== 'applied') e.reasons.push(c.reason + ' ' + c.count);
+      if (c.reason && c.outcome !== 'applied') e.reasons.push(c.reason + ' ' + formatNum(c.count));
     });
     h += '<div class="tokenopt-sub">' + escapeHtml(t('tokenOpt.rt.metrics')) + '</div><dl class="tokenopt-kv">';
     Object.keys(per).sort().forEach(name => {
       const e = per[name];
-      h += row(name, escapeHtml(t('tokenOpt.rt.applied') + ' ' + e.applied + ' · ' + t('tokenOpt.rt.skipped') + ' ' + e.skipped + ' · ' + t('tokenOpt.rt.errors') + ' ' + e.error) +
-        (e.observed ? escapeHtml(' · ' + t('tokenOpt.state.observing') + ' ' + e.observed) : '') +
+      h += row(name, escapeHtml(t('tokenOpt.rt.applied') + ' ' + formatNum(e.applied) + ' · ' + t('tokenOpt.rt.skipped') + ' ' + formatNum(e.skipped) + ' · ' + t('tokenOpt.rt.errors') + ' ' + formatNum(e.error)) +
+        (e.observed ? escapeHtml(' · ' + t('tokenOpt.state.observing') + ' ' + formatNum(e.observed)) : '') +
         (e.reasons.length ? ' <span class="tokenopt-result font-mono">' + escapeHtml(e.reasons.join(', ')) + '</span>' : ''));
     });
     const saving = m.bytesBefore > 0 ? ' (−' + Math.round((1 - m.bytesAfter / m.bytesBefore) * 100) + '%)' : '';
-    h += row(t('tokenOpt.rt.replaced'), escapeHtml(String(m.replaced)));
+    h += row(t('tokenOpt.rt.replaced'), escapeHtml(formatNum(m.replaced)));
     h += row(t('tokenOpt.rt.bytes'), escapeHtml(tokenOptBytes(m.bytesBefore) + ' → ' + tokenOptBytes(m.bytesAfter) + saving));
-    h += row(t('tokenOpt.rt.estTokens'), escapeHtml(String(m.estTokensSaved)));
-    h += row(t('tokenOpt.rt.engineTokens'), escapeHtml(String(m.engineTokensSaved)));
+    h += row(t('tokenOpt.rt.estTokens'), escapeHtml(formatNum(m.estTokensSaved)));
+    h += row(t('tokenOpt.rt.engineTokens'), escapeHtml(formatNum(m.engineTokensSaved)));
     if (m.observedBytesSaved > 0) h += row(t('tokenOpt.rt.observed'), escapeHtml(tokenOptBytes(m.observedBytesSaved)));
-    h += row(t('tokenOpt.rt.latency'), escapeHtml(m.avgDurationMs.toFixed(0) + ' / ' + m.maxDurationMs + ' ms'));
-    if (m.phantomSavings > 0) h += row(t('tokenOpt.rt.phantom'), escapeHtml(String(m.phantomSavings)));
+    h += row(t('tokenOpt.rt.latency'), escapeHtml(fwdFmtLatency(m.avgDurationMs) + ' / ' + fwdFmtLatency(m.maxDurationMs)));
+    if (m.phantomSavings > 0) h += row(t('tokenOpt.rt.phantom'), escapeHtml(formatNum(m.phantomSavings)));
     h += '</dl><small>' + escapeHtml(t('tokenOpt.rt.provenance')) + '</small>';
 
     // Recent decisions
@@ -11084,6 +12697,7 @@
   }
   function formatCredit(n) {
     if (typeof n !== 'number' || !isFinite(n)) return '0';
+    if (Math.abs(n) >= 999.95) return formatNum(Math.round(n));
     return Number.isInteger(n) ? String(n) : n.toFixed(1);
   }
   async function importSsoToken() {
@@ -11853,14 +13467,17 @@
       id: 'forwarding', labelKey: 'tabs.forwarding', icon: 'fa-diagram-project', children: [
         // The pool list carries per-provider counters, so it needs the stats
         // payload but not the event stream.
-        { id: 'forwarding/providers', labelKey: 'upstreams.providersTitle', panel: 'fwdPaneProviders', key: 'p', enter: () => loadForwardStats() },
-        // Routes render from upstreamCache, which loadSettings already filled.
-        { id: 'forwarding/routes', labelKey: 'upstreams.routesTitle', panel: 'fwdPaneRoutes', key: 'r' },
+        // Entering also re-sorts once: the default order ranks by those counters.
+        { id: 'forwarding/providers', labelKey: 'upstreams.providersTitle', panel: 'fwdPaneProviders', key: 'p', enter: () => loadForwardStats().then(() => resortListIfStale('prov')) },
+        // Routes render from upstreamCache, which loadSettings already filled; the
+        // stats payload carries the per-route counters for the stat line and sort.
+        { id: 'forwarding/routes', labelKey: 'upstreams.routesTitle', panel: 'fwdPaneRoutes', key: 'r', enter: () => loadForwardStats().then(() => resortListIfStale('route')) },
         { id: 'forwarding/activity', labelKey: 'forward.paneActivity', panel: 'fwdPaneActivity', key: 'e', stream: 'forward', enter: () => enterForwardActivity() },
         { id: 'forwarding/analytics', labelKey: 'tabs.stats', panel: 'tabStats', key: 't', stream: 'forward', enter: () => openStats() },
-        // The callers leaderboard lives on its own tab with its own range/text
-        // filters rather than as a fixed card under Stats.
-        { id: 'forwarding/callers', labelKey: 'tabs.topIps', panel: 'tabTopIps', key: 'w', stream: 'forward', enter: () => openTopIps() },
+        // The caller leaderboards (Top IPs, Top Keys, ...) share one page with a
+        // tab per dimension rather than a sidebar row each. The route id and the
+        // panel id predate the tabs and stay, so old links keep working.
+        { id: 'forwarding/callers', labelKey: 'tabs.top', panel: 'tabTopIps', key: 'w', stream: 'forward', enter: () => openTop() },
       ],
     },
     { id: 'console', labelKey: 'tabs.console', icon: 'fa-terminal', panel: 'tabConsole', key: 'c', stream: 'console', ownScroller: 'consoleOutput' },
@@ -12990,7 +14607,7 @@
     html += statsCard(t('api.statsSuccessReqs'), formatNum(d.successRequests || 0), 'success');
     html += statsCard(t('api.statsFailedReqs'), formatNum(d.failedRequests || 0), 'danger');
     html += statsCard(t('api.statsTotalTokens'), formatNum(d.totalTokens || 0), '');
-    html += statsCard(t('api.statsTotalCredits'), (d.totalCredits || 0).toFixed(2), 'info');
+    html += statsCard(t('api.statsTotalCredits'), formatNumber(d.totalCredits || 0, 2), 'info');
     html += '</div>';
     if (d.uptime !== undefined) {
       html += '<div class="stats-view-uptime"><i class="fa-solid fa-clock"></i> ' + escapeHtml(t('api.statsUptime')) + ': <strong>' + escapeHtml(formatUptime(d.uptime)) + '</strong></div>';

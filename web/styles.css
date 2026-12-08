@@ -479,7 +479,8 @@ select.custom-select-native {
   min-width: 0;
 }
 .toolbar .custom-select,
-.card-actions .custom-select {
+.card-actions .custom-select,
+.top-tabs-bar .custom-select {
   flex: 0 0 auto;
   /* At least the width the select's w-N class asks for (enhanceCustomSelect),
      growing for a longer label (other languages) instead of cutting it off. */
@@ -2927,6 +2928,391 @@ img.brand-icon {
   flex: 0 0 auto;
   width: auto;
   min-width: 10rem;
+}
+/* The action row of a provider or route card wraps instead of pushing the page
+   sideways: a provider has eight controls, wider than a phone. A long base URL
+   breaks anywhere for the same reason. */
+.card-row-actions {
+  flex-wrap: wrap;
+}
+.card-row-url {
+  overflow-wrap: anywhere;
+}
+/* Route chains are long runs of mono "provider:model" tokens; let each break. */
+[data-route-id] .font-mono {
+  overflow-wrap: anywhere;
+}
+/* Top IPs User-Agent cell: the current agent on one line, cut with an ellipsis
+   (the full list is on the tooltip), and a +N chip for the others. */
+/* Narrower once the Network column sits beside it, so Requests stays in view
+   on a laptop screen; the popover has the whole string. */
+.top-ips-ua {
+  max-width: 18rem;
+}
+.top-ips-ua-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  max-width: 100%;
+  min-width: 0;
+}
+.top-ips-ua-main {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+/* The cell is a button that opens the full agent list. It keeps the look of
+   plain cell text; the chip and a dotted underline on hover mark it clickable. */
+.top-ips-ua-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0.125rem 0.25rem;
+  margin: -0.125rem -0.25rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.top-ips-ua-btn:hover .top-ips-ua-main {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.top-ips-ua-btn:hover .fwd-chip,
+.top-ips-ua-btn[aria-expanded="true"] .fwd-chip {
+  border-color: var(--foreground);
+}
+.top-ips-ua-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+/* Sortable headers are focusable (Enter sorts), so they need a visible focus. */
+#topKeysTable th[data-top-sort]:focus-visible,
+#topModelsTable th[data-top-sort]:focus-visible,
+#topIpsTable th[data-ips-sort]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+  color: var(--foreground);
+}
+/* Top page: one tab per leaderboard, the shared range select at the right of
+   the tab row. Underlined tabs rather than the segmented control, because they
+   switch the whole panel below and not a setting. */
+.top-tabs-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  margin-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+.top-tabs-bar > .custom-select,
+.top-tabs-bar > select {
+  margin-bottom: 0.375rem;
+}
+.subtabs {
+  display: flex;
+  gap: 0.25rem;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  margin-bottom: -1px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.subtab:hover {
+  color: var(--foreground);
+}
+.subtab[aria-selected="true"] {
+  color: var(--foreground);
+  border-bottom-color: var(--primary);
+}
+.subtab:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+.subtab .fa-solid {
+  font-size: 0.75rem;
+}
+/* Top Keys: the key's name with the masked key under it, and an edit button
+   that opens the key on the API Keys page. */
+.top-keys-name {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  white-space: nowrap;
+}
+.top-keys-masked {
+  margin-top: 0.125rem;
+  white-space: nowrap;
+}
+#topKeysTable td.top-keys-act,
+#topKeysTable th.top-keys-act {
+  width: 1%;
+  text-align: right;
+}
+/* Contains the header's visually hidden label: absolutely positioned, it would
+   otherwise sit outside the table's scroller and widen the page on a phone. */
+#topKeysTable th.top-keys-act {
+  position: relative;
+}
+/* Top Models "served by": the provider, then the upstream model in mono. */
+.top-models-prov {
+  margin-right: 0.375rem;
+  font-weight: 500;
+}
+/* An address in a key's IP list: a link-styled button that opens it in Top IPs. */
+.ua-pop-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 0.8125rem;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.ua-pop-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ua-pop-link:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+  border-radius: var(--radius-sm);
+}
+/* The agent list for one IP. Fixed to the viewport (the table scrolls sideways
+   and would clip it) and placed by placeTopIpAgents. Same surface as the other
+   popovers; the dialog layer (100-200) is above page content only. */
+.ua-pop {
+  position: fixed;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  width: min(30rem, calc(100vw - 16px));
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+}
+.ua-pop[hidden] {
+  display: none;
+}
+.ua-pop:focus {
+  outline: none;
+}
+.ua-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0 0 0.375rem 0.25rem;
+  border-bottom: 1px solid var(--border);
+}
+.ua-pop-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-width: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ua-pop-list {
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.ua-pop-item {
+  padding: 0.5rem 0.25rem;
+  border-radius: var(--radius-sm);
+}
+.ua-pop-item + .ua-pop-item {
+  border-top: 1px solid var(--border);
+}
+.ua-pop-item.is-match {
+  background: var(--muted);
+}
+/* The whole string, wrapped: seeing it uncut is the point of the popover. */
+.ua-pop-ua {
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.ua-pop-meta {
+  margin-top: 0.125rem;
+}
+.ua-pop-note {
+  margin: 0.375rem 0 0;
+  padding: 0.375rem 0.25rem 0;
+  border-top: 1px solid var(--border);
+}
+/* Top IPs Network column: the owner on the first line; the Datacenter tag for
+   hosting networks, then province and country, under it. Both lines cut with an
+   ellipsis; the full text is on the cell tooltip. */
+.top-ips-geo {
+  max-width: 12rem;
+  min-width: 0;
+}
+.top-ips-geo-sub {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+}
+.top-ips-geo-name,
+.top-ips-geo-place {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.stats-tag--dc {
+  flex: none;
+  margin-left: 0;
+  background: rgba(245, 158, 11, 0.15);
+  color: #d97706;
+  cursor: help;
+}
+/* A folded IPv6 /64: the address cell is a toggle that lists its addresses
+   underneath, indented and tinted so they read as part of the network row. */
+.top-ips-net-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.125rem 0.25rem;
+  margin: -0.125rem -0.25rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.top-ips-net-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.top-ips-net-caret {
+  width: 0.75rem;
+  font-size: 0.65rem;
+  color: var(--muted-foreground);
+  transition: transform 0.15s ease;
+}
+.top-ips-net-btn[aria-expanded="true"] .top-ips-net-caret {
+  transform: rotate(90deg);
+}
+.top-ips-net-btn:hover .stats-name {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.top-ips-member > td {
+  background: color-mix(in srgb, var(--foreground) 2.5%, transparent);
+}
+.top-ips-member.is-match > td {
+  background: var(--muted);
+}
+.top-ips-member-ip {
+  display: inline-block;
+  padding-left: 1.125rem;
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+.top-ips-geo-credit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.625rem;
+  margin: 0.5rem 0 0;
+}
+.top-ips-geo-auto {
+  cursor: help;
+}
+.top-ips-geo-error {
+  color: var(--destructive);
+  overflow-wrap: anywhere;
+}
+.top-ips-geo-credit a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .top-ips-net-caret {
+    transition: none;
+  }
+}
+/* Provider and route list toolbar: the shared .toolbar row (Accounts, API keys),
+   spaced from the hint text above it. Cards below carry their own top margin. */
+.list-toolbar {
+  margin-top: 0.75rem;
+  padding-bottom: 0.25rem;
+}
+/* Pager under a long card list: same centred prev / range / next shape as the key
+   pool and the activity log, plus the page-size select at the end. */
+.list-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+.list-pager[hidden] {
+  display: none;
+}
+.list-pager .custom-select {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: var(--cs-width, 5rem);
+}
+/* A just-created provider or route, after its page is opened: one flash so the eye
+   finds it among cards that were all redrawn at once. Same accent as a moved row in
+   the route editor. */
+.provider-card.is-just-added,
+[data-route-id].is-just-added {
+  animation: route-target-moved 1.4s ease-out 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .provider-card.is-just-added,
+  [data-route-id].is-just-added {
+    animation: none;
+    border-color: var(--border-focus);
+  }
+}
+@media (max-width: 720px) {
+  .list-toolbar input[type="text"] {
+    width: 100% !important;
+    flex: 1 1 100%;
+  }
 }
 /* Hidden providers stay in the list, below a disclosure, so they can always be
    unhidden. They are dimmed rather than restyled: every control still works, and
