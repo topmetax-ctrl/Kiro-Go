@@ -1386,7 +1386,7 @@
   "top.ipShowInIps": "Show this IP in Top IPs",
   "stats.colIp": "IP address",
   "stats.colNetwork": "Network",
-  "stats.colNetworkHint": "Owner network (ASN) and approximate province or state of the IP. Not a street address: mobile IPs often resolve to the carrier's regional hub.",
+  "stats.colNetworkHint": "Owner network (ASN) and the approximate area of the IP: ward or former district when known, then province or state. It is where the carrier places the address block, not a street address: mobile IPs often resolve to the carrier's regional hub.",
   "stats.geoPrivate": "Local network",
   "stats.geoHosting": "Datacenter",
   "stats.geoHostingHint": "This network belongs to a hosting or cloud provider: the caller is likely behind a VPN, a proxy or a server, not a home or mobile line.",

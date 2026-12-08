@@ -1386,7 +1386,7 @@
   "top.ipShowInIps": "在 IP 排行中查看此 IP",
   "stats.colIp": "IP 地址",
   "stats.colNetwork": "网络",
-  "stats.colNetworkHint": "IP 所属网络（ASN）及大致省份/州。并非街道地址：移动网络 IP 通常定位到运营商的区域枢纽。",
+  "stats.colNetworkHint": "IP 所属网络（ASN）及大致区域：已知时显示街道/乡镇或原区县，其后为省份/州。这是运营商放置该 IP 段的位置，并非街道地址：移动网络 IP 通常定位到运营商的区域枢纽。",
   "stats.geoPrivate": "局域网",
   "stats.geoHosting": "数据中心",
   "stats.geoHostingHint": "该网络属于托管或云服务商：调用方很可能经由 VPN、代理或服务器，而非家庭宽带或移动网络。",

@@ -9140,14 +9140,15 @@
   }
 
   // topIpGeoParts is what the Network cell shows: the owner (organisation, else
-  // its AS number) and the place (province or state, country). Nothing finer:
-  // below the province, IP location is a guess.
+  // its AS number) and the place (locality when the data has one, province or
+  // state, country). The locality is where the carrier places the address block,
+  // so the column hint calls it an estimate.
   function topIpGeoParts(geo) {
     if (!geo) return null;
     if (geo.private) return { name: t('stats.geoPrivate'), place: '', private: true };
     return {
       name: geo.org || (geo.asn ? 'AS' + geo.asn : ''),
-      place: [geo.region, countryName(geo.country)].filter(Boolean).join(', ')
+      place: [geo.city, geo.region, countryName(geo.country)].filter(Boolean).join(', ')
     };
   }
 
@@ -9185,7 +9186,8 @@
     if ((row.ip || '').toLowerCase().includes(q)) return true;
     if ((row.members || []).some(m => (m.ip || '').toLowerCase().includes(q))) return true;
     if ((row.agents || []).some(a => (a.ua || '').toLowerCase().includes(q))) return true;
-    return topIpGeoText(row.geo).toLowerCase().includes(q);
+    // Place names carry Vietnamese accents ("Tây Mỗ"), so the match ignores them.
+    return foldPlain(topIpGeoText(row.geo)).includes(foldPlain(q));
   }
 
   // topIpSortValue projects an IP row onto a sort key. null is "no value" (no

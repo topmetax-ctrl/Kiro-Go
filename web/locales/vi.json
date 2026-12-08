@@ -1386,7 +1386,7 @@
   "top.ipShowInIps": "Xem IP này trong Top IP",
   "stats.colIp": "Địa chỉ IP",
   "stats.colNetwork": "Nhà mạng",
-  "stats.colNetworkHint": "Nhà mạng (ASN) và tỉnh/thành ước lượng từ IP. Không phải địa chỉ nhà: IP 4G thường ra vị trí trung tâm của nhà mạng.",
+  "stats.colNetworkHint": "Nhà mạng (ASN) và khu vực ước lượng từ IP: phường/xã hoặc quận/huyện cũ (nếu có), rồi tỉnh/thành. Đây là nơi nhà mạng đặt dải IP, không phải địa chỉ nhà: IP 4G thường ra vị trí trung tâm của nhà mạng.",
   "stats.geoPrivate": "Mạng nội bộ",
   "stats.geoHosting": "Datacenter",
   "stats.geoHostingHint": "Mạng này thuộc nhà cung cấp hosting/cloud: người gọi nhiều khả năng đi qua VPN, proxy hoặc máy chủ, không phải mạng gia đình hay 4G.",
