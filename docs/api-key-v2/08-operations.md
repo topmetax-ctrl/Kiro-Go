@@ -18,7 +18,9 @@
 ## Useful log lines
 
 - `[ApiKey] store ready; imported N, already present M, skipped K`
-- `[ApiKey] failed to commit usage for key <id>`
+- `[ApiKey] settle <outcome> for key <id>: <err>` (also `commit <outcome> for key …` and `commit usage for key …`): nothing was recorded for that request
+- the same lines ending in `usage recorded, request history not saved: <err>`: usage counted, event or hourly row missing
+- `[ApiKey] retention cleanup failed: <err>`
 - `[ApiKey] retention removed N events…`
 
 Never includes the secret.
@@ -37,6 +39,28 @@ the process and let SQLite checkpoint; only then consider an offline
 
 Retention cleanup runs hourly (`DELETE … LIMIT 500` loops) and is logged
 when it removes rows.
+
+## Corruption
+
+Symptoms: `database disk image is malformed (11)` in the `[ApiKey]` log lines,
+and the API Keys page warns that the database is corrupt (`storeHealth.status`
+= `corrupt`). Usage keeps counting while the damage is limited to history
+tables or indexes; request history and retention cleanup stop.
+
+- Diagnose on a byte copy (`cp apikeys.db apikeys.db-wal <tmp>/`), then
+  `sqlite3 <tmp>/apikeys.db 'PRAGMA quick_check;'`.
+- Never open the live `apikeys.db` with `sqlite3` from the macOS host while the
+  container runs. With a Docker Desktop bind mount the host and the container
+  do not share SQLite locks or the `-shm` memory map, so a host connection can
+  checkpoint or reset the WAL under the running writer.
+- Repair with the process stopped: back up the files, rebuild with
+  `sqlite3 apikeys.db .recover | sqlite3 recovered.db`, drop `lost_and_found`,
+  compare row counts and content per table, check `PRAGMA integrity_check`,
+  swap the file in, remove the old `-wal`/`-shm`, start. Do not `VACUUM` (it
+  may renumber rowids). `REINDEX` cannot fix a corrupt index because it has to
+  read the damaged pages.
+- After a long corruption, the first retention cleanup deletes the backlog of
+  expired events; the backup keeps them.
 
 ## Backup / restore
 

@@ -371,6 +371,7 @@ func (s *Service) Cleanup() (events int, hours int, err error) {
 	defer func() {
 		NoteCleanup(time.Since(start), events+hours)
 		ObserveSQL(err, err != nil)
+		noteStoreError(storeOpCleanup, err)
 	}()
 	now := s.now().UTC()
 	eventCut := now.Add(-s.retain).Unix()

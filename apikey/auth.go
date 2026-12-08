@@ -2,6 +2,7 @@ package apikey
 
 import (
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 
@@ -83,6 +84,7 @@ func (s *Service) Authenticate(secret string, reserve bool) (Record, error) {
 				return Record{}, ae
 			}
 			ObserveSQL(err, true)
+			noteStoreError(storeOpUsage, err)
 			IncAuth(false)
 			return Record{}, err
 		}
@@ -157,7 +159,28 @@ func (s *Service) addRejected(id string) error {
 
 // Commit reconciles a reserved inference (or an unreserved lookup-only path)
 // and persists a metadata event plus hourly bucket.
+//
+// The usage ledger (usage counters, reservation release, last-used time) and
+// the history rows (request event, hourly bucket) normally commit in one
+// transaction. When a history write fails, the ledger is committed on its own
+// and Commit returns a *HistoryError: usage is recorded, history is not. Any
+// other error means nothing was recorded. Both are counted in
+// StoreHealthSnapshot.
 func (s *Service) Commit(keyID string, in CommitInput) error {
+	err := s.commit(keyID, in)
+	if err == nil || errors.Is(err, ErrNotFound) {
+		return err
+	}
+	var he *HistoryError
+	if errors.As(err, &he) {
+		noteStoreError(storeOpHistory, he.Err)
+	} else {
+		noteStoreError(storeOpUsage, err)
+	}
+	return err
+}
+
+func (s *Service) commit(keyID string, in CommitInput) error {
 	if s == nil || keyID == "" {
 		return nil
 	}
@@ -217,14 +240,11 @@ func (s *Service) Commit(keyID string, in CommitInput) error {
 		totalInc = 1
 	}
 
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	bump := func(p string) error {
-		_, err := tx.Exec(`UPDATE api_key_usage SET
+	// ledger writes what quota enforcement and the portal totals read: the
+	// usage rows, the reservation release and the last-used time.
+	ledger := func(tx *sql.Tx) error {
+		bump := func(p string) error {
+			_, err := tx.Exec(`UPDATE api_key_usage SET
 			requests_reserved = MAX(0, requests_reserved - 1),
 			requests_total = requests_total + ?,
 			requests_success = requests_success + ?,
@@ -237,22 +257,21 @@ func (s *Service) Commit(keyID string, in CommitInput) error {
 			credits = credits + ?,
 			last_used_at = ?
 			WHERE key_id=? AND period=?`,
-			totalInc, succ, fail, cancel, rej, addIn, addOut, addTokens, addCredits, now.Unix(), keyID, p)
-		return err
-	}
-	if err := bump(period); err != nil {
-		return err
-	}
-	if period != PeriodLifetime {
-		if err := ensureUsageTx(tx, keyID, PeriodLifetime); err != nil {
+				totalInc, succ, fail, cancel, rej, addIn, addOut, addTokens, addCredits, now.Unix(), keyID, p)
 			return err
 		}
-		if err := bump(PeriodLifetime); err != nil {
+		if err := bump(period); err != nil {
 			return err
 		}
-	}
-	_, err = tx.Exec(`UPDATE api_keys SET last_used_at=?, updated_at=? WHERE id=?`, now.Unix(), now.Unix(), keyID)
-	if err != nil {
+		if period != PeriodLifetime {
+			if err := ensureUsageTx(tx, keyID, PeriodLifetime); err != nil {
+				return err
+			}
+			if err := bump(PeriodLifetime); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(`UPDATE api_keys SET last_used_at=?, updated_at=? WHERE id=?`, now.Unix(), now.Unix(), keyID)
 		return err
 	}
 
@@ -273,20 +292,21 @@ func (s *Service) Commit(keyID string, in CommitInput) error {
 	} else {
 		ttfbVal = 0
 	}
-	res, err := tx.Exec(`INSERT INTO request_events(
+	insertEvent := func(ex sqlExecer) (int64, error) {
+		res, err := ex.Exec(`INSERT INTO request_events(
 		request_id,key_id,ts,endpoint,client_model,effective_model,status_code,status,
 		input_tokens,output_tokens,total_tokens,credits,latency_ms,ttfb_ms,ttfb_known,stream,cancelled,error_code,sanitized_error,
 		usage_source,usage_estimated)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		in.RequestID, keyID, now.Unix(), in.Endpoint, in.ClientModel, in.EffectiveModel, in.StatusCode, outcome,
-		addIn, addOut, addTokens, addCredits, in.LatencyMs, ttfbVal, ttfbKnown, boolInt(in.Stream), boolInt(outcome == OutcomeCancelled),
-		in.ErrorCode, sanitizeError(in.SanitizedError), source, boolInt(in.UsageEstimated))
-	if err != nil {
-		ObserveSQL(err, true)
-		IncEventPersistError()
-		return err
+			in.RequestID, keyID, now.Unix(), in.Endpoint, in.ClientModel, in.EffectiveModel, in.StatusCode, outcome,
+			addIn, addOut, addTokens, addCredits, in.LatencyMs, ttfbVal, ttfbKnown, boolInt(in.Stream), boolInt(outcome == OutcomeCancelled),
+			in.ErrorCode, sanitizeError(in.SanitizedError), source, boolInt(in.UsageEstimated))
+		if err != nil {
+			return 0, err
+		}
+		id, _ := res.LastInsertId()
+		return id, nil
 	}
-	eventID, _ := res.LastInsertId()
 
 	hour := now.Truncate(time.Hour).Unix()
 	var hs, hf, hc, hr, hourReq int64
@@ -310,7 +330,8 @@ func (s *Service) Commit(keyID string, in CommitInput) error {
 		ttfbInc = ttfbVal
 		ttfbN = 1
 	}
-	_, err = tx.Exec(`INSERT INTO usage_hourly(key_id,hour_utc,requests,requests_success,requests_failed,requests_cancelled,requests_rejected,
+	upsertHour := func(ex sqlExecer) error {
+		_, err := ex.Exec(`INSERT INTO usage_hourly(key_id,hour_utc,requests,requests_success,requests_failed,requests_cancelled,requests_rejected,
 		input_tokens,output_tokens,total_tokens,credits,latency_ms_sum,ttfb_ms_sum,ttfb_count)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(key_id,hour_utc) DO UPDATE SET
@@ -326,14 +347,62 @@ func (s *Service) Commit(keyID string, in CommitInput) error {
 			latency_ms_sum = latency_ms_sum + excluded.latency_ms_sum,
 			ttfb_ms_sum = ttfb_ms_sum + excluded.ttfb_ms_sum,
 			ttfb_count = ttfb_count + excluded.ttfb_count`,
-		keyID, hour, hourReq, hs, hf, hc, hr, addIn, addOut, addTokens, addCredits, in.LatencyMs, ttfbInc, ttfbN)
+			keyID, hour, hourReq, hs, hf, hc, hr, addIn, addOut, addTokens, addCredits, in.LatencyMs, ttfbInc, ttfbN)
+		return err
+	}
+
+	// Normal path: ledger and history commit together in one transaction.
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		ObserveSQL(err, true)
-		IncEventPersistError()
+	if err := ledger(tx); err != nil {
+		_ = tx.Rollback()
 		return err
+	}
+	eventID, evErr := insertEvent(tx)
+	var hourErr error
+	if evErr == nil {
+		hourErr = upsertHour(tx)
+	}
+	var historyErr error
+	if evErr == nil && hourErr == nil {
+		if err := tx.Commit(); err != nil {
+			ObserveSQL(err, true)
+			IncEventPersistError()
+			return err
+		}
+	} else {
+		// A history write failed. SQLite aborts the whole transaction once a
+		// write hits a corrupt page (even ROLLBACK TO a savepoint does not
+		// recover it), so start over: commit the ledger on its own, then retry
+		// each history row by itself. A broken request_events index then costs
+		// only the event row, never the usage.
+		_ = tx.Rollback()
+		tx, err = s.db.Begin()
+		if err != nil {
+			return err
+		}
+		if err := ledger(tx); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			ObserveSQL(err, true)
+			IncEventPersistError()
+			return err
+		}
+		if eventID, evErr = insertEvent(s.db); evErr != nil {
+			ObserveSQL(evErr, true)
+			IncEventPersistError()
+			historyErr = evErr
+		}
+		if hourErr = upsertHour(s.db); hourErr != nil {
+			ObserveSQL(hourErr, true)
+			if historyErr == nil {
+				historyErr = hourErr
+			}
+		}
 	}
 	if rec.Usage.RequestsReserved > 0 {
 		DecReservationsActive()
@@ -344,5 +413,13 @@ func (s *Service) Commit(keyID string, in CommitInput) error {
 			s.publishPortal(ev)
 		}
 	}
+	if historyErr != nil {
+		return &HistoryError{Err: historyErr}
+	}
 	return nil
+}
+
+// sqlExecer is the Exec method shared by *sql.DB and *sql.Tx.
+type sqlExecer interface {
+	Exec(query string, args ...any) (sql.Result, error)
 }

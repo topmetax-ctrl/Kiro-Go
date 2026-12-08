@@ -31,6 +31,23 @@ Credits are never estimated. They are recorded only from a Kiro `meteringEvent`.
 
 `rejected` ignores any token fields on Commit.
 
+## Settlement writes
+
+`Commit` writes two groups of rows:
+
+- The ledger: the `api_key_usage` rows (period and lifetime), the reservation
+  release and `api_keys.last_used_at`. Quota checks and the portal totals read
+  only these rows.
+- The history: one `request_events` row and the `usage_hourly` bucket.
+
+Normally both groups commit in one transaction. When a history write fails,
+the transaction is rolled back, the ledger is committed again on its own, and
+each history row is retried by itself. A fresh transaction is required because
+SQLite aborts a whole transaction once a write hits a corrupt page; even
+`ROLLBACK TO` a savepoint does not make it usable again. `Commit` then returns
+`*apikey.HistoryError` ("usage recorded, request history not saved: …") and
+the usage stays recorded. Any other error means nothing was recorded.
+
 ## Strict mode (V1)
 
 - Request limit: always exact reservation when set.
@@ -64,3 +81,18 @@ labels such as apiKeyID or requestID):
 - `SQLiteBusyErrors` / `SQLiteWriteErrors`
 
 `ObservabilitySnapshot()` dumps these for tests and diagnostics.
+
+## Store health
+
+`apikey.StoreHealthSnapshot()` counts key-store write failures since process
+start. `GET /admin/api/api-keys` returns it as `storeHealth`, and the admin
+API Keys page shows a warning while `status` is not `ok`.
+
+| Field | Meaning |
+|---|---|
+| `status` | `corrupt` after any SQLite corruption error (stays until restart), `degraded` within 1 h of another write error, else `ok` |
+| `usageErrors` | Settlements or reservations that recorded nothing |
+| `historyErrors` | Settlements whose usage was recorded but whose event or hourly row was not |
+| `cleanupErrors` | Failed hourly retention runs |
+| `corruptErrors` | Errors with SQLite code `SQLITE_CORRUPT` or `SQLITE_NOTADB` |
+| `lastErrorAt` / `lastErrorOp` / `lastError` | Unix time, class (`usage`, `history`, `cleanup`) and message of the latest error |

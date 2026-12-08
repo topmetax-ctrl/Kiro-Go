@@ -127,7 +127,11 @@ func (h *Handler) apiListApiKeys(w http.ResponseWriter, r *http.Request) {
 		for i, rec := range items {
 			out[i] = toApiKeyViewRecord(rec, h.keys.HasPortalToken(rec.Key.ID))
 		}
-		json.NewEncoder(w).Encode(map[string]interface{}{"apiKeys": out, "total": total})
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"apiKeys":     out,
+			"total":       total,
+			"storeHealth": apikey.StoreHealthSnapshot(),
+		})
 		return
 	}
 	entries := config.ListApiKeys()

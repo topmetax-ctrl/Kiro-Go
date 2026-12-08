@@ -2025,7 +2025,7 @@ func (h *Handler) recordSuccessForApiKey(ctx context.Context, apiKeyID string, i
 	}
 	if h.keys != nil {
 		if err := h.keys.Commit(apiKeyID, in); err != nil {
-			logger.Warnf("[ApiKey] failed to commit usage for key %s: %v", apiKeyID, err)
+			logger.Warnf("[ApiKey] commit usage for key %s: %v", apiKeyID, err)
 		}
 		return
 	}

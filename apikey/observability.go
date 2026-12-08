@@ -236,6 +236,7 @@ func ObservabilitySnapshot() Snapshot {
 // UnsettledReservations()==0 should call this in t.Cleanup if they expect a
 // deliberate unsettled event.
 func ResetObservabilityForTest() {
+	resetStoreHealth()
 	authOK.Store(0)
 	authFail.Store(0)
 	quotaRejectTokens.Store(0)

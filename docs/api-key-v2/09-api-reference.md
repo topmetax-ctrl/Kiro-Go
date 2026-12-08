@@ -4,7 +4,7 @@ See [03-api-contract.md](03-api-contract.md) for envelopes and field lists.
 
 ## Admin (password: `X-Admin-Password` or `admin_password` cookie)
 
-- `GET /admin/api/api-keys?q&status&quota&usage&sort&offset&limit`
+- `GET /admin/api/api-keys?q&status&quota&usage&sort&offset&limit` returns `{apiKeys, total, storeHealth}`; `storeHealth` is described in [13-accounting-telemetry.md](13-accounting-telemetry.md#store-health)
 - `POST /admin/api/api-keys`
 - `POST /admin/api/api-keys/batch` `{count,name?,enabled?,tokenLimit?,creditLimit?,requestLimit?,expiresAt?,resetPolicy?,enforcementMode?}`
 - `GET|PUT|DELETE /admin/api/api-keys/{id}`
