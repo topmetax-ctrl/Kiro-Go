@@ -478,7 +478,8 @@ select.custom-select-native {
   width: 100%;
   min-width: 0;
 }
-.toolbar .custom-select {
+.toolbar .custom-select,
+.card-actions .custom-select {
   flex: 0 0 auto;
   /* At least the width the select's w-N class asks for (enhanceCustomSelect),
      growing for a longer label (other languages) instead of cutting it off. */
@@ -1242,7 +1243,9 @@ label:has(> .switch) > span {
   display: flex;
   flex-direction: column;
 }
-.app-main > .container {
+/* The open panel takes the spare height, so the footer stays at the bottom of
+   a short page. Closed panels are display:none and take nothing. */
+.app-main > .tab-content {
   flex: 1 0 auto;
 }
 /* Room for the floating scroll pill (SCROLL_NAV_ROOM in app.js). A spacer after
@@ -1404,12 +1407,17 @@ img.brand-icon {
   padding: 1.5rem;
 }
 
-/* Stats grid */
+/* Kiro pool summary at the top of Accounts > Pool. The panel's own gap spaces
+   it from the card below, so it carries no margin. */
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0.625rem;
-  margin-bottom: 1.125rem;
+}
+@media (max-width: 1024px) {
+  .stats-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 @media (max-width: 640px) {
   .stats-grid {
@@ -3245,8 +3253,9 @@ img.brand-icon {
 .conn-preview-ready { color: #16a34a; }
 .conn-preview-ambiguous { color: #d97706; }
 .conn-preview-duplicate, .conn-preview-invalid { color: var(--muted-foreground); }
-/* Activity KPI strip: an all-time row and a last-60-minutes row, each naming its
-   own window. Text keeps the text colors; the swatches and bar carry identity. */
+/* KPI strip: the last-60-minutes row on Activity and the range totals on Stats,
+   each naming its own window. Text keeps the text colors; the swatches and bar
+   carry identity. */
 .fwd-kpi {
   margin-top: 0.75rem;
   border: 1px solid var(--border);
@@ -4640,6 +4649,20 @@ details.fwd-detail-section[open] > summary.fwd-detail-title {
     padding: 0;
     height: 2.5rem;
   }
+  /* A select and the Stats provider filter take a full row: in a third of the
+     row their labels overflow into the next cell. The select's w-N width is a
+     desktop minimum only. */
+  .card-actions .custom-select {
+    width: 100%;
+    min-width: 0;
+  }
+  .card-actions > .custom-select,
+  .card-actions > .stats-pf {
+    grid-column: 1 / -1;
+  }
+  .card-actions > .stats-pf > .btn {
+    width: 100%;
+  }
   .card-actions > .btn .btn-text {
     display: none;
   }
@@ -4856,10 +4879,9 @@ details.fwd-detail-section[open] > summary.fwd-detail-title {
   #mainPage.sidebar-open .sidebar-backdrop {
     display: block;
   }
+  /* Room for the floating sidebar toggle above the open panel. */
   .app-main {
     margin-left: 0;
-  }
-  .container {
     padding-top: 3.75rem;
   }
 }

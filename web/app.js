@@ -182,7 +182,7 @@
     renderProviderInlineStats();
     renderScopeTags();
     if (fwdChartLast) renderForwardChart(fwdChartLast.series, fwdChartLast.pct);
-    if (fwdStatsLast) renderForwardStatCards(fwdStatsLast);
+    renderStatsSummary();
     populateForwardModelFilter();
     // The nav hints, the sheet and the palette all render labels through t(),
     // so they need the same nudge as the other innerHTML-built surfaces.
@@ -6621,7 +6621,6 @@
       // The filter badge counts against the provider universe, which just changed.
       updateStatsPfLabel();
       renderScopeTags();
-      renderForwardStatCards(d);
       renderForwardChart(d.timeseries || [], d.windowPercentiles || {});
       populateForwardProviderFilter();
       renderProviderInlineStats();
@@ -6631,40 +6630,43 @@
     }
   }
 
-  // Last stats payload, kept so a language switch can rebuild the KPI strip.
-  let fwdStatsLast = null;
-
-  // renderForwardStatCards fills the all-time row of the Activity KPI strip: the
-  // request total, its split into succeeded / failed / canceled (a bar and a
-  // legend that add up to the total) and the lifetime average latency.
-  function renderForwardStatCards(d) {
-    fwdStatsLast = d;
-    const o = d.overall || {};
-    const total = o.requests || 0;
-    const ok = o.success || 0;
-    const failed = o.failed || 0;
+  // renderStatsSummary fills the totals row on Stats: the requests of the
+  // providers shown (selected range and provider filter), their split into
+  // succeeded / failed / canceled (a bar and a legend that add up to the total)
+  // and the request-weighted average latency. With All time selected the rows
+  // are the lifetime counters, so the row equals the all-time overall figures.
+  function renderStatsSummary() {
+    const rows = statsFilteredRows();
+    let total = 0, ok = 0, failed = 0, latencySum = 0;
+    rows.forEach(p => {
+      const n = p.requests || 0;
+      total += n;
+      ok += p.success || 0;
+      failed += p.failed || 0;
+      latencySum += (p.avgLatencyMs || 0) * n;
+    });
     // Whatever is neither a success nor a failure is a client cancel. Deriving it
-    // keeps the three parts summing to the total, also for counters saved before
-    // cancels were counted on their own.
+    // keeps the three parts summing to the total, also for windowed rows, whose
+    // hourly buckets do not count cancels on their own.
     const canceled = Math.max(0, total - ok - failed);
-    const totalEl = $('fwdStatRequests');
+    const totalEl = $('statsSumRequests');
     if (totalEl) totalEl.textContent = formatInt(total);
     const parts = [
       { tone: 'bc-ok', n: ok, label: t('forward.kpiSucceeded') },
       { tone: 'bc-fail', n: failed, label: t('forward.kpiFailed') },
       { tone: 'bc-cancel', n: canceled, label: t('forward.kpiCanceled') }
     ];
-    const bar = $('fwdShareBar');
+    const bar = $('statsSumBar');
     if (bar) {
       bar.setAttribute('aria-label', t('forward.shareAria', formatInt(ok), formatInt(failed), formatInt(canceled)));
       setHtmlIfChanged(bar, parts.filter(p => p.n).map(p =>
         '<span class="fwd-share-seg ' + p.tone + '" style="flex:' + p.n + ' 1 0"></span>').join(''));
     }
-    setHtmlIfChanged($('fwdShareLegend'), parts.map(p =>
+    setHtmlIfChanged($('statsSumLegend'), parts.map(p =>
       '<span class="fwd-kpi-li"><i class="bc-swatch ' + p.tone + '" aria-hidden="true"></i><b>' + escapeHtml(formatInt(p.n)) +
         '</b> ' + escapeHtml(p.label) + ' <span class="muted-text">' + escapeHtml(formatShare(p.n, total)) + '</span></span>').join('') +
       '<span class="fwd-kpi-li fwd-kpi-avg muted-text" title="' + escapeAttr(t('forward.kpiAvgLatencyHint')) + '">' +
-        escapeHtml(t('forward.kpiAvgLatency')) + ' <b>' + escapeHtml(fwdFmtLatency(o.avgLatencyMs || 0)) + '</b></span>');
+        escapeHtml(t('forward.kpiAvgLatency')) + ' <b>' + escapeHtml(total ? fwdFmtLatency(Math.round(latencySum / total)) : '—') + '</b></span>');
   }
 
   // Last chart payload, kept so a language switch can redraw the text built in JS.
@@ -7275,7 +7277,16 @@
     };
   }
   function statsRangeLabelOf(r) {
-    return r.custom ? fmtRangeLabel(r.custom.from, r.custom.to) : rangeLabel(r.hours);
+    return r.custom ? fmtRangeLabel(r.custom.from, r.custom.to) : (r.hours ? rangeLabel(r.hours) : t('stats.rangeAll'));
+  }
+  // statsRangeIsAll: the All time choice, stored as hours 0 with no custom window.
+  function statsRangeIsAll(r) {
+    return !r.custom && !r.hours;
+  }
+  // statsRangeTag tags figures with their range; All time gets the lifetime tag,
+  // which says the counters are saved to disk.
+  function statsRangeTag(r) {
+    return statsRangeIsAll(r) ? scopeAllTimeTag() : scopeRangeTag(statsRangeLabelOf(r));
   }
 
   // statsRangeInMemory: ranges that reach back less than two hours are served
@@ -7284,7 +7295,7 @@
   function statsRangeInMemory() {
     return statsCustomRange
       ? statsCustomRange.from >= Date.now() - 120 * 60000
-      : statsHistoryHours * 60 <= 120;
+      : statsHistoryHours > 0 && statsHistoryHours * 60 <= 120;
   }
 
   // statsWindowScope is the scope of the data behind the Stats table, recorded
@@ -7298,7 +7309,6 @@
   // on a language switch.
   function renderScopeTags() {
     const set = (id, html) => setHtmlIfChanged($(id), html);
-    set('fwdKpiScope', scopeAllTimeTag());
     // The per-minute series starts empty on a restart; the memory tag shows only
     // while that leaves the 60-minute row short of a full hour.
     const r = forwardStats.retention;
@@ -7307,7 +7317,7 @@
     set('fwdEventsScope', scopeMemoryTag('log'));
     const sc = statsWindowScope;
     set('statsScopeLine', sc
-      ? scopeRangeTag(statsRangeLabelOf(sc.range)) + (sc.inMemory ? scopeMemoryTag('mem') : '')
+      ? statsRangeTag(sc.range) + (sc.inMemory ? scopeMemoryTag('mem') : '')
       : scopeAllTimeTag());
   }
 
@@ -7808,6 +7818,9 @@
   let statsSortKey = 'requests';
   let statsSortDesc = true;
   let statsHistoryHours = 1;
+  // Hourly rollups are kept 30 days (metrics hourWindowHours); the trend for
+  // All time shows that much.
+  const STATS_HISTORY_MAX_HOURS = 720;
   // Last trend payload, kept so a language switch can re-render the chart
   // heading and note (both are built in JS, not via data-i18n).
   let statsTrendLast = { buckets: [], unit: 'hour', minuteSinceMs: 0 };
@@ -8262,10 +8275,13 @@
     const note = $('statsTrendNote');
     // Per-minute buckets live only in memory, so say when they begin instead of
     // letting an empty 1-hour chart read as "no traffic" after a restart.
+    // All time draws the 30 days of hourly history; the totals above go further back.
     if (note) {
-      note.textContent = !isMinute ? '' : (minuteSinceMs
-        ? t('stats.trendMinuteNoteSince', fwdFmtSince(minuteSinceMs))
-        : t('stats.trendMinuteNote'));
+      note.textContent = !isMinute
+        ? (!statsCustomRange && !statsHistoryHours ? t('stats.trendAllNote') : '')
+        : (minuteSinceMs
+          ? t('stats.trendMinuteNoteSince', fwdFmtSince(minuteSinceMs))
+          : t('stats.trendMinuteNote'));
     }
     if (!host) return;
     const series = buckets || [];
@@ -8321,7 +8337,7 @@
     // The range this request asks for, captured now so the card's tag names the
     // data that comes back even if the selector moves meanwhile.
     const range = statsRangeSnapshot();
-    const params = new URLSearchParams(statsRangeParams());
+    const params = new URLSearchParams(statsRangeParams('cache'));
     if (statsSelectedProviders.size) params.set('provider', Array.from(statsSelectedProviders).join(','));
     let d = null;
     try {
@@ -8384,7 +8400,7 @@
     const set = (id, html) => { const el = $(id); if (el) el.innerHTML = html; };
     const ret = (d && d.retention) || forwardStats.retention;
     const cap = ret && ret.eventRingCapacity ? formatNum(ret.eventRingCapacity) : '—';
-    set('cacheScope', (d && d.range ? scopeRangeTag(statsRangeLabelOf(d.range)) : '') + (d && d.coverageFrom
+    set('cacheScope', (d && d.range && !statsRangeIsAll(d.range) ? scopeRangeTag(statsRangeLabelOf(d.range)) : '') + (d && d.coverageFrom
       ? scopeTag('log', t('scope.log', fwdFmtSince(d.coverageFrom)), t('scope.logHint', cap)) : ''));
     if (!d) {
       set('cacheTiles', '');
@@ -8490,7 +8506,7 @@
   // up on their raw minute/hour keys.
   async function loadStatsHistory() {
     try {
-      const params = new URLSearchParams(statsRangeParams());
+      const params = new URLSearchParams(statsRangeParams('history'));
       const ids = statsFilteredRows().map(p => p.providerId).filter(Boolean);
       if (ids.length <= 1) {
         if (ids.length === 1) params.set('id', ids[0]);
@@ -8511,7 +8527,7 @@
       const unit = responses[0] ? responses[0].unit : 'hour';
       renderStatsTrend(mergeHistoryBuckets(responses), unit, responses[0] ? responses[0].minuteSinceMs : 0);
     } catch (e) {
-      renderStatsTrend([], !statsCustomRange && statsHistoryHours <= 1 ? 'minute' : 'hour', 0);
+      renderStatsTrend([], !statsCustomRange && statsHistoryHours > 0 && statsHistoryHours <= 1 ? 'minute' : 'hour', 0);
     }
   }
 
@@ -8544,11 +8560,21 @@
   }
   // statsRangeParams renders the active Stats-tab range as query params: the
   // custom window's from/to when one is applied, otherwise the preset's hours.
-  function statsRangeParams() {
+  // All time (hours 0) means no window for the provider figures, which are
+  // lifetime counters. The series cannot go back that far, so they ask for what
+  // their store keeps: 30 days of hourly history ('history'), and the event log
+  // from its first event ('cache').
+  function statsRangeParams(kind) {
     if (statsCustomRange) {
       return { from: String(statsCustomRange.from), to: String(statsCustomRange.to) };
     }
-    return { hours: String(statsHistoryHours) };
+    if (statsHistoryHours > 0) return { hours: String(statsHistoryHours) };
+    if (kind === 'history') return { hours: String(STATS_HISTORY_MAX_HOURS) };
+    if (kind === 'cache') {
+      const r = forwardStats.retention;
+      return r && r.eventLogSinceMs > 0 ? { from: String(r.eventLogSinceMs) } : { hours: String(STATS_HISTORY_MAX_HOURS) };
+    }
+    return {};
   }
 
   // loadStatsWindow refetches the per-provider figures scoped to the selected
@@ -8577,6 +8603,7 @@
     statsWindowProviders = providers;
     statsWindowScope = providers ? scope : null;
     renderScopeTags();
+    renderStatsSummary();
     renderStatsTable();
     renderStatsCompare();
     refreshOpenProviderDetails('stats');
@@ -8677,6 +8704,7 @@
   // provider cut is server-side.
   function applyProviderFilter() {
     updateStatsPfLabel();
+    renderStatsSummary();
     renderStatsTable();
     renderStatsCompare();
     loadStatsCharts();
@@ -8801,7 +8829,8 @@
         }
         statsCustomRange = null;
         hideStatsCustomRange();
-        statsHistoryHours = parseInt(range.value, 10) || 24;
+        const hours = parseInt(range.value, 10);
+        statsHistoryHours = isFinite(hours) && hours >= 0 ? hours : 24;
         loadStatsWindow();
         loadStatsCharts();
       });
