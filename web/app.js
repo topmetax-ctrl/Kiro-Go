@@ -8196,10 +8196,24 @@
   let topIpsQuery = '';
   let topIpsCache = [];
   let topIpsTrustProxy = false;
+  // The server's geo data source ({name, url, builtAt}); null when it has no
+  // databases (or predates them), which hides the Network column.
+  let topIpsGeoSource = null;
+  // The server's geo updater state (running, last error, auto-monthly); null on
+  // a server without one, which hides the download button.
+  let topIpsGeoUpdate = null;
+  // The rows the table shows: topIpsCache with IPv6 addresses folded per /64
+  // (groupTopIps). Rebuilt on every fetch, not on every render.
+  let topIpsRows = [];
+  // Expanded /64 network rows. Not remembered: a reload starts folded.
+  const topIpsOpenNets = new Set();
+  // Every row on screen (single IPs, networks, their addresses) by its key, so
+  // the agent popover finds the row it was opened from.
+  let topIpsIndex = new Map();
   // Sort and pager, the Stats-table header sort plus the provider list's pager.
   // Like those, the sort and page size are remembered (they hide nothing); the
   // page is not.
-  const TOP_IPS_SORTS = ['ip', 'ua', 'requests', 'okPct', 'tokens', 'avg', 'lastUsed'];
+  const TOP_IPS_SORTS = ['ip', 'network', 'ua', 'requests', 'okPct', 'tokens', 'avg', 'lastUsed'];
   const topIpsSort = {
     key: readListPref('kiro_top_ips_sort', TOP_IPS_SORTS, 'requests'),
     desc: readListPref('kiro_top_ips_sort_dir', ['asc', 'desc'], 'desc') === 'desc'
@@ -9004,10 +9018,17 @@
       const d = await res.json();
       topIpsCache = Array.isArray(d.ips) ? d.ips : [];
       topIpsTrustProxy = !!d.trustProxy;
+      topIpsGeoSource = d.geo && typeof d.geo === 'object' ? d.geo : null;
+      topIpsGeoUpdate = d.geoUpdate && typeof d.geoUpdate === 'object' ? d.geoUpdate : null;
     } catch (e) {
       topIpsCache = [];
+      topIpsGeoSource = null;
     }
+    topIpsRows = groupTopIps(topIpsCache);
     renderTopIps();
+    // A download started elsewhere (another tab, the monthly check) is
+    // followed too, so the page shows its outcome.
+    if (topIpsGeoUpdate && topIpsGeoUpdate.running) pollGeoUpdate();
   }
 
   // ipSortKey turns an address into a fixed-width string that sorts in address
@@ -9027,12 +9048,149 @@
     return '9:' + a;
   }
 
+  // ---- IPv6 networks ----
+  // An IPv6 device picks the last 64 bits of its address itself and rotates them
+  // (privacy addresses), so one home or phone line shows up as several addresses
+  // inside the same /64. Addresses sharing a /64 fold into one network row, the
+  // IPv6 counterpart of a household behind one NATed IPv4 address; the row
+  // expands to the individual addresses.
+  function ipv6Net64(addr) {
+    const a = String(addr || '');
+    // IPv4-mapped ("::ffff:1.2.3.4") and zoned addresses are not public /64s.
+    if (!a.includes(':') || a.includes('.') || a.includes('%')) return '';
+    return ipSortKey(a).slice(2).split(':').slice(0, 4)
+      .map(g => g.replace(/^0+(?=.)/, '')).join(':') + '::/64';
+  }
+
+  // mergeIpGroup sums the addresses of one /64 into a network row. Latency is
+  // request-weighted; agents merge per string (counts add, newest sighting wins).
+  // Geo comes from the busiest address: one /64 is one connection, one owner.
+  function mergeIpGroup(net, members) {
+    const sum = k => members.reduce((s, m) => s + (m[k] || 0), 0);
+    const requests = sum('requests');
+    const latency = members.reduce((s, m) => s + (m.requests ? (m.avgLatencyMs || 0) * m.requests : 0), 0);
+    let agents;
+    // Same "no agents key" contract as a single row: an old server sends none.
+    if (members.some(m => Array.isArray(m.agents))) {
+      const byUa = new Map();
+      members.forEach(m => (m.agents || []).forEach(a => {
+        const ua = a.ua || '';
+        const cur = byUa.get(ua) || { ua, requests: 0, lastUsed: 0 };
+        cur.requests += a.requests || 0;
+        cur.lastUsed = Math.max(cur.lastUsed, a.lastUsed || 0);
+        byUa.set(ua, cur);
+      }));
+      agents = Array.from(byUa.values()).sort((a, b) => b.requests - a.requests || b.lastUsed - a.lastUsed);
+    }
+    const busiest = members.reduce((b, m) => ((m.requests || 0) > (b.requests || 0) ? m : b), members[0]);
+    return {
+      ip: net,
+      members,
+      requests,
+      success: sum('success'),
+      failed: sum('failed'),
+      canceled: sum('canceled'),
+      totalTokens: sum('totalTokens'),
+      costUsd: sum('costUsd'),
+      avgLatencyMs: requests ? Math.round(latency / requests) : 0,
+      lastUsed: members.reduce((t, m) => Math.max(t, m.lastUsed || 0), 0),
+      agents,
+      geo: busiest.geo
+    };
+  }
+
+  // groupTopIps folds IPv6 addresses that share a /64; a /64 seen through one
+  // address only stays a plain row with its full address.
+  function groupTopIps(rows) {
+    const nets = new Map();
+    const out = [];
+    rows.forEach(r => {
+      const net = ipv6Net64(r.ip);
+      if (!net) { out.push(r); return; }
+      if (!nets.has(net)) nets.set(net, []);
+      nets.get(net).push(r);
+    });
+    nets.forEach((members, net) => out.push(members.length > 1 ? mergeIpGroup(net, members) : members[0]));
+    return out;
+  }
+
+  // ---- Network column ----
+  // countryName localises an ISO country code with the browser's own region
+  // names, so the server sends codes only.
+  let topIpsRegionNames = null;
+  let topIpsRegionLocale = '';
+  function countryName(code) {
+    if (!code) return '';
+    try {
+      if (!topIpsRegionNames || topIpsRegionLocale !== appLocale()) {
+        topIpsRegionLocale = appLocale();
+        topIpsRegionNames = new Intl.DisplayNames([topIpsRegionLocale], { type: 'region' });
+      }
+      return topIpsRegionNames.of(code) || code;
+    } catch (e) {
+      return code;
+    }
+  }
+
+  // topIpGeoParts is what the Network cell shows: the owner (organisation, else
+  // its AS number) and the place (province or state, country). Nothing finer:
+  // below the province, IP location is a guess.
+  function topIpGeoParts(geo) {
+    if (!geo) return null;
+    if (geo.private) return { name: t('stats.geoPrivate'), place: '', private: true };
+    return {
+      name: geo.org || (geo.asn ? 'AS' + geo.asn : ''),
+      place: [geo.region, countryName(geo.country)].filter(Boolean).join(', ')
+    };
+  }
+
+  function topIpGeoText(geo) {
+    const p = topIpGeoParts(geo);
+    if (!p) return '';
+    return [p.name, p.place, geo.country, geo.asn ? 'AS' + geo.asn : '', geo.hosting ? t('stats.geoHosting') : '']
+      .filter(Boolean).join(' ');
+  }
+
+  function topIpGeoHtml(geo) {
+    const p = topIpGeoParts(geo);
+    if (!p || (!p.name && !p.place)) return '<span class="muted-text">—</span>';
+    if (p.private) return '<span class="muted-text">' + escapeHtml(p.name) + '</span>';
+    const title = [geo.asn ? 'AS' + geo.asn : '', geo.org, p.place].filter(Boolean).join(' · ');
+    const main = p.name || p.place;
+    const sub = p.name ? p.place : '';
+    // The Datacenter tag rides on the second line, so it never cuts the owner.
+    const tag = geo.hosting
+      ? '<span class="stats-tag stats-tag--dc" title="' + escapeAttr(t('stats.geoHostingHint')) + '">' +
+          escapeHtml(t('stats.geoHosting')) + '</span>'
+      : '';
+    return '<div class="top-ips-geo" title="' + escapeAttr(title) + '">' +
+        '<div class="top-ips-geo-name">' + escapeHtml(main) + '</div>' +
+        (sub || tag
+          ? '<div class="top-ips-geo-sub text-xs muted-text">' + tag +
+              (sub ? '<span class="top-ips-geo-place">' + escapeHtml(sub) + '</span>' : '') + '</div>'
+          : '') +
+      '</div>';
+  }
+
+  // topIpMatches is the text filter: address (a network's own addresses too),
+  // any agent, or the network owner and place.
+  function topIpMatches(row, q) {
+    if ((row.ip || '').toLowerCase().includes(q)) return true;
+    if ((row.members || []).some(m => (m.ip || '').toLowerCase().includes(q))) return true;
+    if ((row.agents || []).some(a => (a.ua || '').toLowerCase().includes(q))) return true;
+    return topIpGeoText(row.geo).toLowerCase().includes(q);
+  }
+
   // topIpSortValue projects an IP row onto a sort key. null is "no value" (no
   // agent recorded, no request to average) and sorts last in both directions,
   // so reversing a column never brings the blanks to the top.
   function topIpSortValue(ip, key) {
     switch (key) {
-      case 'ip': return ipSortKey(ip.ip);
+      case 'ip': return ipSortKey(String(ip.ip || '').replace(/\/\d+$/, ''));
+      case 'network': {
+        const p = topIpGeoParts(ip.geo);
+        return p && (p.name || p.place) ? [p.name, p.place].filter(Boolean).join(' ') : null;
+      }
       case 'ua': {
         const first = (ip.agents || [])[0];
         return first && first.ua ? first.ua : null;
@@ -9073,7 +9231,7 @@
     } else {
       topIpsSort.key = key;
       // Text reads best A→Z; every numeric column reads best largest-first.
-      topIpsSort.desc = key !== 'ip' && key !== 'ua';
+      topIpsSort.desc = key !== 'ip' && key !== 'ua' && key !== 'network';
     }
     writeListPref('kiro_top_ips_sort', topIpsSort.key);
     writeListPref('kiro_top_ips_sort_dir', topIpsSort.desc ? 'desc' : 'asc');
@@ -9089,47 +9247,172 @@
     const note = $('statsTopIpsNote');
     if (note) note.textContent = topIpsTrustProxy ? t('stats.topIpsProxyOn') : '';
     const q = topIpsQuery.trim().toLowerCase();
-    // The filter matches the agent too: "which IPs run curl" is as common a
-    // question as "what is 1.2.3.4".
-    const ips = sortedTopIps(q ? topIpsCache.filter(ip => (ip.ip || '').toLowerCase().includes(q) ||
-      (ip.agents || []).some(a => (a.ua || '').toLowerCase().includes(q))) : topIpsCache);
+    // The filter matches the agent and the network too: "which IPs run curl" and
+    // "who calls from a datacenter" are as common as "what is 1.2.3.4".
+    const rows = sortedTopIps(q ? topIpsRows.filter(r => topIpMatches(r, q)) : topIpsRows);
     // A server that predates agent tracking sends no `agents` key at all; the
     // column stays hidden there rather than showing a row of dashes that reads
-    // as "these callers sent no User-Agent".
+    // as "these callers sent no User-Agent". Same for geo without databases.
     const showUa = topIpsCache.some(ip => Array.isArray(ip.agents));
+    const showGeo = !!topIpsGeoSource;
     qsa('#topIpsTable .top-ips-ua-col').forEach(th => { th.hidden = !showUa; });
+    qsa('#topIpsTable .top-ips-geo-col').forEach(th => { th.hidden = !showGeo; });
     qsa('#topIpsTable th[data-ips-sort]').forEach(th => {
       const active = th.dataset.ipsSort === topIpsSort.key;
       th.classList.toggle('sorted', active);
       th.classList.toggle('desc', active && topIpsSort.desc);
       th.setAttribute('aria-sort', active ? (topIpsSort.desc ? 'descending' : 'ascending') : 'none');
     });
-    const cols = showUa ? 7 : 6;
+    renderTopIpsGeoCredit();
+    const cols = 6 + (showUa ? 1 : 0) + (showGeo ? 1 : 0);
+    // Counts are addresses, not rows: a folded network is still N callers.
+    const addrs = r => (r.members ? r.members.length : 1);
     const countEl = $('topIpsCount');
     if (countEl) {
+      const nets = topIpsRows.filter(r => r.members).length;
       countEl.textContent = q
-        ? t('stats.topIpsCountFiltered', String(ips.length), String(topIpsCache.length))
-        : t('stats.topIpsCount', String(ips.length));
+        ? t('stats.topIpsCountFiltered', String(rows.reduce((n, r) => n + addrs(r), 0)), String(topIpsCache.length))
+        : nets
+          ? t('stats.topIpsCountGrouped', String(topIpsCache.length), String(nets))
+          : t('stats.topIpsCount', String(topIpsCache.length));
     }
-    const pg = listPage(topIpsView, ips);
-    updateListPager('topIps', topIpsView, ips.length, pg);
-    if (!ips.length) {
+    const pg = listPage(topIpsView, rows);
+    updateListPager('topIps', topIpsView, rows.length, pg);
+    topIpsIndex = new Map();
+    if (!rows.length) {
       body.innerHTML = '<tr><td colspan="' + cols + '" class="muted-text" style="padding:1rem;text-align:center;">' +
         escapeHtml(q ? t('stats.topIpsNoMatch') : t('stats.topIpsEmpty')) + '</td></tr>';
       return;
     }
-    body.innerHTML = pg.pageItems.map(ip => {
+    const statCells = ip => {
       const ok = ip.requests ? (100 * (ip.success || 0) / ip.requests) : -1;
-      return '<tr>' +
-        '<td><span class="stats-name font-mono">' + escapeHtml(ip.ip || '—') + '</span></td>' +
-        (showUa ? '<td class="top-ips-ua">' + topIpAgentsHtml(ip) + '</td>' : '') +
+      return (showUa ? '<td class="top-ips-ua">' + topIpAgentsHtml(ip) + '</td>' : '') +
         '<td class="num">' + escapeHtml(formatNum(ip.requests || 0)) + '</td>' +
         '<td class="num">' + escapeHtml(fwdFmtPct(ok)) + '</td>' +
         '<td class="num">' + escapeHtml(ip.totalTokens ? formatNum(ip.totalTokens) : '—') + '</td>' +
         '<td class="num">' + escapeHtml(ip.requests ? fwdFmtLatency(ip.avgLatencyMs) : '—') + '</td>' +
-        '<td class="num">' + escapeHtml(ip.lastUsed ? fwdFmtWhen(ip.lastUsed) : '—') + '</td>' +
-        '</tr>';
+        '<td class="num">' + escapeHtml(ip.lastUsed ? fwdFmtWhen(ip.lastUsed) : '—') + '</td>';
+    };
+    body.innerHTML = pg.pageItems.map(ip => {
+      topIpsIndex.set(ip.ip || '', ip);
+      if (!ip.members) {
+        return '<tr>' +
+          '<td><span class="stats-name font-mono">' + escapeHtml(ip.ip || '—') + '</span></td>' +
+          (showGeo ? '<td>' + topIpGeoHtml(ip.geo) + '</td>' : '') +
+          statCells(ip) + '</tr>';
+      }
+      // A search for one of its addresses opens the network, so the hit shows.
+      const hit = q && !(ip.ip || '').toLowerCase().includes(q) &&
+        ip.members.some(m => (m.ip || '').toLowerCase().includes(q));
+      const open = hit || topIpsOpenNets.has(ip.ip);
+      const head = '<tr class="top-ips-net">' +
+        '<td><button type="button" class="top-ips-net-btn" data-ip-net="' + escapeAttr(ip.ip) + '"' +
+          ' aria-expanded="' + (open ? 'true' : 'false') + '" title="' + escapeAttr(t('stats.ipNetHint')) + '">' +
+          '<i class="fa-solid fa-chevron-right top-ips-net-caret" aria-hidden="true"></i>' +
+          '<span class="stats-name font-mono">' + escapeHtml(ip.ip) + '</span>' +
+          '<span class="fwd-chip">' + escapeHtml(t('stats.ipNetCount', String(ip.members.length))) + '</span>' +
+        '</button></td>' +
+        (showGeo ? '<td>' + topIpGeoHtml(ip.geo) + '</td>' : '') +
+        statCells(ip) + '</tr>';
+      if (!open) return head;
+      // Addresses repeat the network's owner only where it differs.
+      const netGeo = topIpGeoText(ip.geo);
+      return head + sortedTopIps(ip.members).map(m => {
+        topIpsIndex.set(m.ip || '', m);
+        const match = q && (m.ip || '').toLowerCase().includes(q);
+        return '<tr class="top-ips-member' + (match ? ' is-match' : '') + '">' +
+          '<td><span class="top-ips-member-ip font-mono">' + escapeHtml(m.ip || '—') + '</span></td>' +
+          (showGeo ? '<td>' + (topIpGeoText(m.geo) === netGeo ? '' : topIpGeoHtml(m.geo)) + '</td>' : '') +
+          statCells(m) + '</tr>';
+      }).join('');
     }).join('');
+  }
+
+  // The licence of the default data (DB-IP Lite, CC BY 4.0) asks for a credit
+  // line linking to the source; the date shows how old the download is. A
+  // server that can download the data adds the update button here, or, before
+  // the first download, an offer to fetch it.
+  function renderTopIpsGeoCredit() {
+    const el = $('topIpsGeoCredit');
+    if (!el) return;
+    const src = topIpsGeoSource;
+    const upd = topIpsGeoUpdate;
+    el.hidden = !src && !upd;
+    if (el.hidden) { el.innerHTML = ''; return; }
+    let text;
+    if (src) {
+      const url = /^https:\/\//.test(src.url || '') ? src.url : '';
+      const label = 'IP Geolocation by ' + (src.name || 'DB-IP');
+      text = (url
+        ? '<a href="' + escapeAttr(url) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(label) + '</a>'
+        : escapeHtml(label)) +
+        (src.builtAt ? ' · ' + escapeHtml(t('stats.geoBuilt', new Date(src.builtAt).toLocaleDateString(appLocale()))) : '') +
+        (upd && upd.autoMonthly
+          ? ' · <span class="top-ips-geo-auto" title="' + escapeAttr(t('stats.geoAutoMonthlyHint')) + '">' +
+              escapeHtml(t('stats.geoAutoMonthly')) + '</span>'
+          : '');
+    } else {
+      text = escapeHtml(t('stats.geoMissing'));
+    }
+    let html = '<span>' + text + '</span>';
+    if (upd) {
+      const running = !!upd.running;
+      const label = running ? t('stats.geoUpdating') : (src ? t('stats.geoUpdate') : t('stats.geoInstall'));
+      html += '<button type="button" class="btn btn-outline btn-xs" data-geo-update' +
+          ' title="' + escapeAttr(t('stats.geoUpdateHint')) + '"' + (running ? ' disabled aria-busy="true"' : '') + '>' +
+          '<i class="fa-solid fa-rotate' + (running ? ' fa-spin' : '') + '" aria-hidden="true"></i>' +
+          '<span>' + escapeHtml(label) + '</span></button>';
+      if (upd.lastError && !running) {
+        html += '<span class="top-ips-geo-error">' + escapeHtml(t('stats.geoUpdateFailed', upd.lastError)) + '</span>';
+      }
+    }
+    el.innerHTML = html;
+  }
+
+  // startGeoUpdate asks the server to download the geo data; the download runs
+  // there (about 70 MB), and pollGeoUpdate follows it.
+  async function startGeoUpdate() {
+    try {
+      const res = await api('/geoip/update', { method: 'POST' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const d = await res.json();
+      if (d.status) topIpsGeoUpdate = d.status;
+    } catch (e) {
+      toastError(t('stats.geoUpdateFailed', e.message || String(e)));
+      return;
+    }
+    renderTopIpsGeoCredit();
+    pollGeoUpdate();
+  }
+
+  // pollGeoUpdate checks a running download every 2 s. When it ends it reports
+  // the outcome and reloads the table, so new data shows without a refresh.
+  // One poller at a time.
+  let topIpsGeoPoll = null;
+  function pollGeoUpdate() {
+    if (topIpsGeoPoll) return;
+    const tick = async () => {
+      let d = null;
+      try {
+        const res = await api('/geoip/status');
+        if (res.ok) d = await res.json();
+      } catch (e) {
+        // A dropped poll is retried on the next tick.
+      }
+      if (d && d.status) {
+        topIpsGeoUpdate = d.status;
+        if (!d.status.running) {
+          topIpsGeoPoll = null;
+          if (d.status.lastError) toastError(t('stats.geoUpdateFailed', d.status.lastError));
+          else toastPrimary(t('stats.geoUpdated'));
+          loadTopIps();
+          return;
+        }
+        renderTopIpsGeoCredit();
+      }
+      topIpsGeoPoll = setTimeout(tick, 2000);
+    };
+    topIpsGeoPoll = setTimeout(tick, 2000);
   }
 
   // topIpAgentsHtml renders the agents one IP presented: the busiest one (what
@@ -9212,7 +9495,7 @@
   }
 
   function openTopIpAgents(trigger) {
-    const ip = topIpsCache.find(x => (x.ip || '') === trigger.dataset.ipAgents);
+    const ip = topIpsIndex.get(trigger.dataset.ipAgents || '');
     if (!ip) return;
     closeTopIpAgents(false);
     if (!topIpAgentsPop) {
@@ -9535,6 +9818,13 @@
     }
     const ipsRefresh = $('topIpsRefreshBtn');
     if (ipsRefresh) ipsRefresh.addEventListener('click', loadTopIps);
+    const geoCredit = $('topIpsGeoCredit');
+    if (geoCredit) {
+      geoCredit.addEventListener('click', e => {
+        const btn = e.target.closest('[data-geo-update]');
+        if (btn && !btn.disabled) startGeoUpdate();
+      });
+    }
 
     // Header sort and the agent popover trigger, delegated: the body is rebuilt on
     // every render, the header is static.
@@ -9543,6 +9833,17 @@
       ipsTable.addEventListener('click', e => {
         const th = e.target.closest('th[data-ips-sort]');
         if (th) { setTopIpsSort(th.dataset.ipsSort); return; }
+        const netBtn = e.target.closest('[data-ip-net]');
+        if (netBtn) {
+          const net = netBtn.dataset.ipNet;
+          if (netBtn.getAttribute('aria-expanded') === 'true') topIpsOpenNets.delete(net);
+          else topIpsOpenNets.add(net);
+          renderTopIps();
+          // The row was rebuilt; keep the keyboard on its toggle.
+          const again = qsa('#topIpsBody [data-ip-net]').find(b => b.dataset.ipNet === net);
+          if (again) again.focus();
+          return;
+        }
         const trigger = e.target.closest('[data-ip-agents]');
         if (!trigger) return;
         if (topIpAgentsTrigger === trigger) closeTopIpAgents(true);

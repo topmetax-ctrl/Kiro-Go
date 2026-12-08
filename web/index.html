@@ -1405,6 +1405,9 @@
                      the natural direction, again to reverse. -->
                 <tr>
                   <th data-ips-sort="ip" tabindex="0" data-i18n="stats.colIp"></th>
+                  <!-- Shown only when the server has geo databases (renderTopIps). -->
+                  <th class="top-ips-geo-col" data-ips-sort="network" tabindex="0" data-i18n="stats.colNetwork"
+                    data-i18n-title="stats.colNetworkHint" hidden></th>
                   <!-- Shown only once the server reports agents (renderTopIps). -->
                   <th class="top-ips-ua-col" data-ips-sort="ua" tabindex="0" data-i18n="stats.colUserAgent" hidden></th>
                   <th class="num" data-ips-sort="requests" tabindex="0" data-i18n="stats.colRequests"></th>
@@ -1435,6 +1438,8 @@
               <option value="100">100</option>
             </select>
           </div>
+          <!-- Credit line for the geo data, required by its licence (renderTopIpsGeoCredit). -->
+          <p class="top-ips-geo-credit text-xs muted-text" id="topIpsGeoCredit" hidden></p>
         </div>
       </div>
 
