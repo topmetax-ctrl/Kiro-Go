@@ -2701,10 +2701,16 @@
             await fetch('/admin/api/accounts/' + id, { method: 'DELETE', headers: { 'X-Admin-Password': password } });
             loadAccounts(); loadStats();
         }
+        // Compact count: 5.7K, 1.1B. Moves up a unit as soon as the one-decimal
+        // figure would read 1000 (1.0M, never 1000.0K).
         function formatNum(n) {
-            if (n >= 1000000) return (n / 1000000).toFixed(1) + 'M';
-            if (n >= 1000) return (n / 1000).toFixed(1) + 'K';
-            return n.toString();
+            n = Number(n) || 0;
+            const units = ['K', 'M', 'B', 'T'];
+            let v = Math.abs(n);
+            if (v < 1000) return String(n);
+            let i = -1;
+            while (v >= 999.95 && i < units.length - 1) { v /= 1000; i++; }
+            return (n < 0 ? '-' : '') + v.toFixed(1) + units[i];
         }
         function copy(id) {
             navigator.clipboard.writeText(document.getElementById(id).textContent);

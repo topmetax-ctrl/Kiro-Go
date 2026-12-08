@@ -1406,10 +1406,17 @@
     if (diff < 86400) return Math.floor(diff / 3600) + t('time.hours');
     return Math.floor(diff / 86400) + t('time.days');
   }
+  // formatNum writes a count compactly: 950, 5.7K, 1.1B, 2.3T. It moves up a unit
+  // as soon as the one-decimal figure would read 1000, so 999,950 is 1.0M rather
+  // than 1000.0K and 1,111,911,459 is 1.1B rather than 1111.9M.
+  const COMPACT_UNITS = ['K', 'M', 'B', 'T'];
   function formatNum(n) {
-    if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
-    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
-    return n.toString();
+    n = Number(n) || 0;
+    let v = Math.abs(n);
+    if (v < 1000) return String(n);
+    let i = -1;
+    while (v >= 999.95 && i < COMPACT_UNITS.length - 1) { v /= 1000; i++; }
+    return (n < 0 ? '-' : '') + v.toFixed(1) + COMPACT_UNITS[i];
   }
   // appLocale is the locale of the language picked in the app, for numbers and
   // month names that should follow it rather than the browser's language.
@@ -2832,30 +2839,16 @@
     const box = $('apiKeyForm_presets');
     if (!box) return;
     const presets = by === 'credits' ? [1, 5, 10, 20, 50, 100]
-      : by === 'tokens' ? [
-        { n: 5000000, label: '5' },
-        { n: 10000000, label: '10m' },
-        { n: 50000000, label: '50' },
-        { n: 100000000, label: '100' },
-        { n: 200000000, label: '200' },
-        { n: 1000000000, label: '1b' },
-        { n: 2000000000, label: '2b' }
-      ]
+      : by === 'tokens' ? [5e6, 1e7, 5e7, 1e8, 2e8, 1e9, 2e9]
       : by === 'requests' ? [100, 1000, 5000, 10000] : [];
-    box.innerHTML = presets.map((item) => {
-      const n = typeof item === 'object' ? item.n : item;
-      const label = typeof item === 'object' ? item.label : formatPreset(n, by);
-      return '<button type="button" class="ak-preset" data-preset="' + n + '">' + escapeHtml(label) + '</button>';
-    }).join('');
+    box.innerHTML = presets.map(n =>
+      '<button type="button" class="ak-preset" data-preset="' + n + '">' + escapeHtml(formatPreset(n)) + '</button>'
+    ).join('');
   }
-  function formatPreset(n, by) {
-    if (by === 'tokens') {
-      if (n >= 1000000000) return (n / 1000000000) + 'b';
-      if (n >= 1000000) return (n / 1000000) + 'm';
-      if (n >= 1000) return (n / 1000) + 'k';
-    }
-    if (n >= 1000) return (n / 1000) + 'K';
-    return String(n);
+  // formatPreset labels a quick-fill amount (5M, 1B, 5K). Presets are round
+  // numbers, so the label drops the ".0" that table cells keep for alignment.
+  function formatPreset(n) {
+    return formatNum(n).replace(/\.0(?=[KMBT]$)/, '');
   }
 
   function syncApiKeyModalMode() {
@@ -6861,10 +6854,17 @@
   let fwdSource = null;
   const fwdProviderNames = {}; // providerId -> name, for labeling events
 
+  // fwdFmtLatency writes a duration: 850 ms, 34.1s, then minutes and hours once
+  // the seconds would reach 60, so a long stream reads 4m 31s rather than 270.6s.
   function fwdFmtLatency(ms) {
     if (ms == null) return '-';
-    if (ms >= 1000) return (ms / 1000).toFixed(1) + 's';
-    return ms + ' ms';
+    if (Math.abs(ms) < 1000) return Math.round(ms) + ' ms';
+    const secs = ms / 1000;
+    if (secs < 59.95) return secs.toFixed(1) + 's';
+    const total = Math.round(secs);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor(total % 3600 / 60);
+    return h ? h + 'h ' + m + 'm' : m + 'm ' + total % 60 + 's';
   }
 
   function fwdFmtTime(ms) {
@@ -7690,9 +7690,7 @@
   // unknown, never as zero.
   function fwdFmtTokens(n) {
     if (n == null) return '—';
-    if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
-    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
-    return String(n);
+    return formatNum(n);
   }
 
   // fwdTokenCell renders an IN/OUT cell, strictly tri-state. The nested usage
@@ -10703,11 +10701,16 @@
   function tokenOptSelect(name, value) {
     tokenOptRadios(name).forEach(el => { el.checked = el.value === value; });
   }
+  // tokenOptBytes writes a byte size in binary units, moving up a unit as soon as
+  // the one-decimal figure would read 1024 (1.0 MB, never 1024.0 KB).
+  const BYTE_UNITS = ['KB', 'MB', 'GB', 'TB'];
   function tokenOptBytes(n) {
     n = Number(n) || 0;
-    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
-    if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
-    return n + ' B';
+    if (n < 1024) return n + ' B';
+    let v = n;
+    let i = -1;
+    while (v >= 1023.95 && i < BYTE_UNITS.length - 1) { v /= 1024; i++; }
+    return v.toFixed(1) + ' ' + BYTE_UNITS[i];
   }
   function tokenOptBadge(id, cls, text) {
     const el = $(id);

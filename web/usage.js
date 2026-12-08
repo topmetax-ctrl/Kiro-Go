@@ -187,9 +187,18 @@
     return Number(n).toLocaleString(lang);
   }
 
+  // fmtMs writes a duration: 850 ms, 34.1s, then minutes and hours once the
+  // seconds would reach 60, so a long stream reads 4m 31s rather than 270618 ms.
   function fmtMs(v) {
     if (v == null) return t('portal.na');
-    return Math.round(Number(v)) + ' ms';
+    const ms = Number(v);
+    if (Math.abs(ms) < 1000) return Math.round(ms) + ' ms';
+    const secs = ms / 1000;
+    if (secs < 59.95) return secs.toFixed(1) + 's';
+    const total = Math.round(secs);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor(total % 3600 / 60);
+    return h ? h + 'h ' + m + 'm' : m + 'm ' + total % 60 + 's';
   }
 
   function fmtTtfb(v) {
