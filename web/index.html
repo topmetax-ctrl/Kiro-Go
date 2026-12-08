@@ -1367,8 +1367,8 @@
         </div>
       </div>
 
-      <!-- Top: caller leaderboards, one tab per dimension (source IP, API key, and
-           whatever comes next). They share the range and the refresh button; each
+      <!-- Top: caller leaderboards, one tab per dimension (source IP, API key,
+           client model, and whatever comes next). They share the range and the refresh button; each
            tab keeps its own text filter, header sort and pager, client-side over
            the rows its endpoint returned. -->
       <div id="tabTopIps" class="tab-content hidden">
@@ -1392,6 +1392,10 @@
               <button type="button" class="subtab" role="tab" id="topTabKeys" data-top-tab="keys"
                 aria-controls="topPaneKeys" aria-selected="false" tabindex="-1">
                 <i class="fa-solid fa-key" aria-hidden="true"></i><span data-i18n="top.tabKeys"></span>
+              </button>
+              <button type="button" class="subtab" role="tab" id="topTabModels" data-top-tab="models"
+                aria-controls="topPaneModels" aria-selected="false" tabindex="-1">
+                <i class="fa-solid fa-cube" aria-hidden="true"></i><span data-i18n="top.tabModels"></span>
               </button>
             </div>
             <!-- Opens on the last 24 hours: "who is calling now" is the question these
@@ -1479,14 +1483,14 @@
               <table class="stats-table" id="topKeysTable">
                 <thead>
                   <tr>
-                    <th data-keys-sort="name" tabindex="0" data-i18n="top.colKey"></th>
-                    <th data-keys-sort="status" tabindex="0" data-i18n="apiKeys.colStatus"></th>
-                    <th data-keys-sort="ips" tabindex="0" data-i18n="top.colIps"></th>
-                    <th class="num" data-keys-sort="requests" tabindex="0" data-i18n="stats.colRequests"></th>
-                    <th class="num" data-keys-sort="okPct" tabindex="0" data-i18n="stats.colOkPct"></th>
-                    <th class="num" data-keys-sort="tokens" tabindex="0" data-i18n="stats.colTokens"></th>
-                    <th class="num" data-keys-sort="avg" tabindex="0" data-i18n="stats.colAvg"></th>
-                    <th class="num" data-keys-sort="lastUsed" tabindex="0" data-i18n="stats.colLastUsed"></th>
+                    <th data-top-sort="name" tabindex="0" data-i18n="top.colKey"></th>
+                    <th data-top-sort="status" tabindex="0" data-i18n="apiKeys.colStatus"></th>
+                    <th data-top-sort="ips" tabindex="0" data-i18n="top.colIps"></th>
+                    <th class="num" data-top-sort="requests" tabindex="0" data-i18n="stats.colRequests"></th>
+                    <th class="num" data-top-sort="okPct" tabindex="0" data-i18n="stats.colOkPct"></th>
+                    <th class="num" data-top-sort="tokens" tabindex="0" data-i18n="stats.colTokens"></th>
+                    <th class="num" data-top-sort="avg" tabindex="0" data-i18n="stats.colAvg"></th>
+                    <th class="num" data-top-sort="lastUsed" tabindex="0" data-i18n="stats.colLastUsed"></th>
                     <th class="top-keys-act"><span class="sr-only" data-i18n="apiKeys.colActions"></span></th>
                   </tr>
                 </thead>
@@ -1503,6 +1507,53 @@
                   class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
               <span class="text-xs muted-text" data-i18n="upstreams.pageSize"></span>
               <select id="topKeysPageSize" class="w-20!" data-i18n-aria-label="upstreams.pageSize">
+                <option value="10">10</option>
+                <option value="20">20</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Top Models: the same counters per client model (the name callers ask
+               for), with the provider/model pairs that served it (renderTopModels). -->
+          <div id="topPaneModels" role="tabpanel" aria-labelledby="topTabModels" hidden>
+            <p class="muted-text text-xs" data-i18n="top.modelsIntro"></p>
+            <div class="toolbar">
+              <input type="text" id="topModelsFilter" class="w-64!" data-i18n-placeholder="top.modelsFilter" />
+              <!-- Options come from the loaded rows (renderTopModelProviders). -->
+              <select id="topModelsProvider" class="w-48!" data-i18n-aria-label="top.colServedBy">
+                <option value="" data-i18n="top.providerAll"></option>
+              </select>
+              <div class="toolbar-spacer"></div>
+              <span class="text-xs muted-text" id="topModelsCount"></span>
+            </div>
+            <div class="stats-table-scroll">
+              <table class="stats-table" id="topModelsTable">
+                <thead>
+                  <tr>
+                    <th data-top-sort="model" tabindex="0" data-i18n="top.colModel"></th>
+                    <th data-top-sort="served" tabindex="0" data-i18n="top.colServedBy"></th>
+                    <th class="num" data-top-sort="requests" tabindex="0" data-i18n="stats.colRequests"></th>
+                    <th class="num" data-top-sort="okPct" tabindex="0" data-i18n="stats.colOkPct"></th>
+                    <th class="num" data-top-sort="tokens" tabindex="0" data-i18n="stats.colTokens"></th>
+                    <th class="num" data-top-sort="avg" tabindex="0" data-i18n="stats.colAvg"></th>
+                    <th class="num" data-top-sort="lastUsed" tabindex="0" data-i18n="stats.colLastUsed"></th>
+                  </tr>
+                </thead>
+                <tbody id="topModelsBody"></tbody>
+              </table>
+            </div>
+            <div class="list-pager" id="topModelsPager" hidden>
+              <button class="btn btn-outline btn-sm" type="button" data-list-page="prev"
+                data-i18n-aria-label="apiKeys.prev" data-i18n-title="apiKeys.prev"><i
+                  class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
+              <span class="text-xs muted-text" id="topModelsPageInfo" aria-live="polite"></span>
+              <button class="btn btn-outline btn-sm" type="button" data-list-page="next"
+                data-i18n-aria-label="apiKeys.next" data-i18n-title="apiKeys.next"><i
+                  class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+              <span class="text-xs muted-text" data-i18n="upstreams.pageSize"></span>
+              <select id="topModelsPageSize" class="w-20!" data-i18n-aria-label="upstreams.pageSize">
                 <option value="10">10</option>
                 <option value="20">20</option>
                 <option value="50">50</option>

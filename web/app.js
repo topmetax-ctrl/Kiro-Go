@@ -177,6 +177,8 @@
     // re-renders from cache on a language switch like the other tables.
     renderTopIps();
     renderTopKeys();
+    renderTopModelProviders();
+    renderTopModels();
     renderApiKeys();
     // Inline stats and any expanded detail panels are innerHTML-built, so they
     // need an explicit re-render to pick up the new locale.
@@ -8193,9 +8195,9 @@
   // markup. The open tab is remembered (it hides nothing); a tab whose rows
   // predate the current range reloads when it is next shown.
   let topHours = 24;
-  const TOP_TABS = ['ips', 'keys'];
+  const TOP_TABS = ['ips', 'keys', 'models'];
   let topTab = readListPref('kiro_top_tab', TOP_TABS, 'ips');
-  const topLoadedHours = { ips: null, keys: null };
+  const topLoadedHours = { ips: null, keys: null, models: null };
 
   // Callers-by-IP tab state. The fetched leaderboard is cached so the IP text
   // filter re-renders client-side without refetching.
@@ -9555,7 +9557,198 @@
 
   function loadTopTab(tab) {
     if (tab === 'keys') loadTopKeys();
+    else if (tab === 'models') loadTopModels();
     else loadTopIps();
+  }
+
+  // ---- Shared list mechanics for the Top Keys / Top Models tables ----
+  // Each table keeps a sort ({key, desc}, remembered per browser), a pager view
+  // and a header row of th[data-top-sort]. Top IPs predates these and keeps its
+  // own copy (it also folds IPv6 networks).
+  function makeTopSort(prefKey, allowed, textKeys) {
+    return {
+      prefKey, allowed, textKeys,
+      key: readListPref(prefKey + '_sort', allowed, 'requests'),
+      desc: readListPref(prefKey + '_sort_dir', ['asc', 'desc'], 'desc') === 'desc'
+    };
+  }
+  function makeTopView(prefKey) {
+    return {
+      prefKey,
+      pageSize: parseInt(readListPref(prefKey + '_page_size', LIST_PAGE_SIZES.map(String), '20'), 10),
+      page: 0
+    };
+  }
+
+  // toggleTopSort applies a header click: the same column reverses, a new one
+  // starts in its natural direction (text A-Z, numbers largest first).
+  function toggleTopSort(sort, key) {
+    if (!sort.allowed.includes(key)) return false;
+    if (key === sort.key) {
+      sort.desc = !sort.desc;
+    } else {
+      sort.key = key;
+      sort.desc = !sort.textKeys.includes(key);
+    }
+    writeListPref(sort.prefKey + '_sort', sort.key);
+    writeListPref(sort.prefKey + '_sort_dir', sort.desc ? 'desc' : 'asc');
+    return true;
+  }
+
+  // sortTopRows orders rows by valueOf(row, sort.key). null is "no value" and
+  // sorts last in both directions; ties fall back to volume, then idOf.
+  function sortTopRows(rows, sort, valueOf, idOf) {
+    const dir = sort.desc ? -1 : 1;
+    const coll = new Intl.Collator(appLocale(), { numeric: true, sensitivity: 'base' });
+    return rows.slice().sort((a, b) => {
+      const av = valueOf(a, sort.key);
+      const bv = valueOf(b, sort.key);
+      if (av === null || bv === null) {
+        if (av !== bv) return av === null ? 1 : -1;
+      } else {
+        const c = typeof av === 'string' ? coll.compare(av, bv) : av - bv;
+        if (c) return c * dir;
+      }
+      return (b.requests || 0) - (a.requests || 0) || coll.compare(idOf(a), idOf(b));
+    });
+  }
+
+  // topStatValue covers the columns every leaderboard row shares.
+  function topStatValue(row, key) {
+    switch (key) {
+      case 'okPct': return row.requests ? (row.success || 0) / row.requests : null;
+      case 'tokens': return row.totalTokens || 0;
+      case 'avg': return row.requests ? (row.avgLatencyMs || 0) : null;
+      case 'lastUsed': return row.lastUsed || null;
+      default: return row.requests || 0;
+    }
+  }
+
+  // topStatCells renders those shared columns, in table order.
+  function topStatCells(row) {
+    const ok = row.requests ? (100 * (row.success || 0) / row.requests) : -1;
+    return '<td class="num">' + escapeHtml(formatNum(row.requests || 0)) + '</td>' +
+      '<td class="num">' + escapeHtml(fwdFmtPct(ok)) + '</td>' +
+      '<td class="num">' + escapeHtml(row.totalTokens ? formatNum(row.totalTokens) : '—') + '</td>' +
+      '<td class="num">' + escapeHtml(row.requests ? fwdFmtLatency(row.avgLatencyMs) : '—') + '</td>' +
+      '<td class="num">' + escapeHtml(row.lastUsed ? fwdFmtWhen(row.lastUsed) : '—') + '</td>';
+  }
+
+  function syncTopSortHeaders(tableId, sort) {
+    qsa('#' + tableId + ' th[data-top-sort]').forEach(th => {
+      const active = th.dataset.topSort === sort.key;
+      th.classList.toggle('sorted', active);
+      th.classList.toggle('desc', active && sort.desc);
+      th.setAttribute('aria-sort', active ? (sort.desc ? 'descending' : 'ascending') : 'none');
+    });
+  }
+
+  // topTableMessage fills the body with one centred line (empty, no match, or a
+  // server without the endpoint).
+  function topTableMessage(body, cols, msg) {
+    body.innerHTML = '<tr><td colspan="' + cols + '" class="muted-text" style="padding:1rem;text-align:center;">' +
+      escapeHtml(msg) + '</td></tr>';
+  }
+
+  // fetchTopRows loads one leaderboard for the shared range. null means the
+  // server has no such endpoint (404); an empty list covers every other failure.
+  async function fetchTopRows(path, field) {
+    const params = new URLSearchParams({ limit: '0' });
+    if (topHours > 0) params.set('hours', String(topHours));
+    try {
+      const res = await api(path + '?' + params.toString());
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error('http ' + res.status);
+      const d = await res.json();
+      return Array.isArray(d[field]) ? d[field] : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  // bindTopList wires one table's header sort (click, Enter, Space), its pager
+  // and page size; onClick gets every other click in the table first.
+  function bindTopList(o) {
+    const table = $(o.tableId);
+    if (table) {
+      table.addEventListener('click', e => {
+        const th = e.target.closest('th[data-top-sort]');
+        if (th) {
+          if (toggleTopSort(o.sort, th.dataset.topSort)) { o.view.page = 0; o.render(); }
+          return;
+        }
+        if (o.onClick) o.onClick(e);
+      });
+      table.addEventListener('keydown', e => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        const th = e.target.closest('th[data-top-sort]');
+        if (!th) return;
+        e.preventDefault();
+        if (toggleTopSort(o.sort, th.dataset.topSort)) { o.view.page = 0; o.render(); }
+      });
+    }
+    const size = $(o.pagerId + 'PageSize');
+    if (size) {
+      size.value = String(o.view.pageSize);
+      syncCustomSelect(size);
+      size.addEventListener('change', () => {
+        const n = parseInt(size.value, 10);
+        if (!LIST_PAGE_SIZES.includes(n)) return;
+        // Keep the first visible row on screen rather than jumping to page 1.
+        const first = o.view.page * o.view.pageSize;
+        o.view.pageSize = n;
+        o.view.page = Math.floor(first / n);
+        writeListPref(o.view.prefKey + '_page_size', n);
+        o.render();
+      });
+    }
+    const pager = $(o.pagerId + 'Pager');
+    if (pager) {
+      pager.addEventListener('click', e => {
+        const btn = e.target.closest('[data-list-page]');
+        if (!btn || btn.disabled) return;
+        o.view.page += btn.dataset.listPage === 'next' ? 1 : -1;
+        o.render();
+        const card = pager.closest('.card');
+        if (card && card.getBoundingClientRect().top < 0) card.scrollIntoView({ block: 'start' });
+      });
+    }
+  }
+
+  // topSeenCellHtml is the cell for a row's related list (a key's IPs, a model's
+  // providers): the busiest entry, a "+N" chip for the rest, the whole cell a
+  // button opening the full list, like the User-Agent cell.
+  function topSeenCellHtml(attr, id, items, label, hint) {
+    if (!items.length) return '<span class="muted-text">—</span>';
+    return '<button type="button" class="top-ips-ua-btn" ' + attr + '="' + escapeAttr(id) + '"' +
+      ' aria-haspopup="dialog" aria-expanded="false" title="' + escapeAttr(hint) + '">' +
+      '<span class="top-ips-ua-main">' + label(items[0]) + '</span>' +
+      (items.length > 1 ? '<span class="fwd-chip">+' + (items.length - 1) + '</span>' : '') +
+      '</button>';
+  }
+
+  // topPopHtml is the popover body for those lists: a title, the items, and the
+  // windowed-count note when a range is selected.
+  function topPopHtml(title, countText, itemsHtml, windowNote) {
+    const note = topHours > 0
+      ? '<p class="ua-pop-note text-xs muted-text">' + escapeHtml(windowNote) + '</p>'
+      : '';
+    return '<div class="ua-pop-head">' +
+        '<div class="ua-pop-title">' +
+          '<span>' + escapeHtml(title) + '</span>' +
+          (countText ? '<span class="text-xs muted-text">' + escapeHtml(countText) + '</span>' : '') +
+        '</div>' +
+        '<button type="button" class="btn btn-ghost btn-xs ua-pop-close" data-ua-pop-close' +
+          ' aria-label="' + escapeAttr(t('common.close')) + '" title="' + escapeAttr(t('common.close')) + '">' +
+          '<i class="fa-solid fa-xmark" aria-hidden="true"></i></button>' +
+      '</div>' +
+      '<ul class="ua-pop-list">' + itemsHtml + '</ul>' + note;
+  }
+
+  function topSeenMetaHtml(x) {
+    return '<div class="ua-pop-meta text-xs muted-text"' + (x.lastUsed ? ' title="' + escapeAttr(fwdFmtWhen(x.lastUsed)) + '"' : '') + '>' +
+      escapeHtml(t('stats.uaSeen', formatInt(x.requests || 0), x.lastUsed ? fmtAgo(x.lastUsed) : '—')) +
+      '</div>';
   }
 
   // showTopTab switches the visible leaderboard (the WAI-ARIA tabs pattern: one
@@ -9592,45 +9785,23 @@
   let topKeysQuery = '';
   let topKeysStatus = '';
   let topKeysIndex = new Map();
-  const TOP_KEYS_SORTS = ['name', 'status', 'ips', 'requests', 'okPct', 'tokens', 'avg', 'lastUsed'];
-  const topKeysSort = {
-    key: readListPref('kiro_top_keys_sort', TOP_KEYS_SORTS, 'requests'),
-    desc: readListPref('kiro_top_keys_sort_dir', ['asc', 'desc'], 'desc') === 'desc'
-  };
-  const topKeysView = {
-    prefKey: 'kiro_top_keys',
-    pageSize: parseInt(readListPref('kiro_top_keys_page_size', LIST_PAGE_SIZES.map(String), '20'), 10),
-    page: 0
-  };
+  const topKeysSort = makeTopSort('kiro_top_keys',
+    ['name', 'status', 'ips', 'requests', 'okPct', 'tokens', 'avg', 'lastUsed'], ['name', 'status']);
+  const topKeysView = makeTopView('kiro_top_keys');
   // The API Keys list caps one page at 200 (Service.List).
   const TOP_KEYS_REGISTRY_LIMIT = 200;
 
   async function loadTopKeys() {
     topLoadedHours.keys = topHours;
-    const params = new URLSearchParams({ limit: '0' });
-    if (topHours > 0) params.set('hours', String(topHours));
-    const [keysRes, regRes] = await Promise.allSettled([
-      api('/top-keys?' + params.toString()),
-      api('/api-keys?limit=' + TOP_KEYS_REGISTRY_LIMIT)
+    const [rows, regRes] = await Promise.all([
+      fetchTopRows('/top-keys', 'keys'),
+      api('/api-keys?limit=' + TOP_KEYS_REGISTRY_LIMIT).catch(() => null)
     ]);
-    topKeysSupported = true;
+    topKeysSupported = rows !== null;
+    topKeysCache = rows || [];
     try {
-      const res = keysRes.status === 'fulfilled' ? keysRes.value : null;
-      if (res && res.status === 404) {
-        topKeysSupported = false;
-        topKeysCache = [];
-      } else {
-        if (!res || !res.ok) throw new Error('http ' + (res ? res.status : 0));
-        const d = await res.json();
-        topKeysCache = Array.isArray(d.keys) ? d.keys : [];
-      }
-    } catch (e) {
-      topKeysCache = [];
-    }
-    try {
-      const res = regRes.status === 'fulfilled' ? regRes.value : null;
-      if (!res || !res.ok) throw new Error('http ' + (res ? res.status : 0));
-      const d = await res.json();
+      if (!regRes || !regRes.ok) throw new Error('http ' + (regRes ? regRes.status : 0));
+      const d = await regRes.json();
       const list = Array.isArray(d.apiKeys) ? d.apiKeys : [];
       topKeysRegistry = new Map(list.map(k => [k.id, k]));
       topKeysRegistryComplete = list.length >= (typeof d.total === 'number' ? d.total : list.length);
@@ -9668,49 +9839,13 @@
     return (row.ips || []).some(x => (x.ip || '').toLowerCase().includes(q));
   }
 
-  // Same null-sorts-last rule as topIpSortValue.
   function topKeySortValue(row, key) {
     switch (key) {
       case 'name': return topKeyInfo(row).name.toLowerCase();
       case 'status': return topKeyStatus(row) || null;
       case 'ips': return (row.ips || []).length || null;
-      case 'okPct': return row.requests ? (row.success || 0) / row.requests : null;
-      case 'tokens': return row.totalTokens || 0;
-      case 'avg': return row.requests ? (row.avgLatencyMs || 0) : null;
-      case 'lastUsed': return row.lastUsed || null;
-      default: return row.requests || 0;
+      default: return topStatValue(row, key);
     }
-  }
-
-  function sortedTopKeys(rows) {
-    const key = topKeysSort.key;
-    const dir = topKeysSort.desc ? -1 : 1;
-    const coll = new Intl.Collator(appLocale(), { numeric: true, sensitivity: 'base' });
-    return rows.slice().sort((a, b) => {
-      const av = topKeySortValue(a, key);
-      const bv = topKeySortValue(b, key);
-      if (av === null || bv === null) {
-        if (av !== bv) return av === null ? 1 : -1;
-      } else {
-        const c = typeof av === 'string' ? coll.compare(av, bv) : av - bv;
-        if (c) return c * dir;
-      }
-      return (b.requests || 0) - (a.requests || 0) || coll.compare(a.keyId || '', b.keyId || '');
-    });
-  }
-
-  function setTopKeysSort(key) {
-    if (!TOP_KEYS_SORTS.includes(key)) return;
-    if (key === topKeysSort.key) {
-      topKeysSort.desc = !topKeysSort.desc;
-    } else {
-      topKeysSort.key = key;
-      topKeysSort.desc = key !== 'name' && key !== 'status';
-    }
-    writeListPref('kiro_top_keys_sort', topKeysSort.key);
-    writeListPref('kiro_top_keys_sort_dir', topKeysSort.desc ? 'desc' : 'asc');
-    topKeysView.page = 0;
-    renderTopKeys();
   }
 
   function topKeyNameHtml(row, info) {
@@ -9732,18 +9867,6 @@
     return '<span class="muted-text">—</span>';
   }
 
-  // The source-IP cell mirrors the User-Agent cell: the busiest address, a "+N"
-  // chip for the rest, the whole cell opening the full list.
-  function topKeyIpsHtml(row) {
-    const ips = row.ips || [];
-    if (!ips.length) return '<span class="muted-text">—</span>';
-    return '<button type="button" class="top-ips-ua-btn" data-key-ips="' + escapeAttr(row.keyId || '') + '"' +
-      ' aria-haspopup="dialog" aria-expanded="false" title="' + escapeAttr(t('top.ipsShowAll')) + '">' +
-      '<span class="top-ips-ua-main font-mono">' + escapeHtml(ips[0].ip) + '</span>' +
-      (ips.length > 1 ? '<span class="fwd-chip">+' + (ips.length - 1) + '</span>' : '') +
-      '</button>';
-  }
-
   function topKeyIpsPopHtml(row, info) {
     const q = topKeysQuery.trim().toLowerCase();
     const ips = row.ips || [];
@@ -9752,24 +9875,11 @@
       return '<li class="ua-pop-item' + (match ? ' is-match' : '') + '">' +
         '<button type="button" class="ua-pop-link font-mono" data-top-goto-ip="' + escapeAttr(x.ip || '') + '"' +
           ' title="' + escapeAttr(t('top.ipShowInIps')) + '">' + escapeHtml(x.ip || '—') + '</button>' +
-        '<div class="ua-pop-meta text-xs muted-text"' + (x.lastUsed ? ' title="' + escapeAttr(fwdFmtWhen(x.lastUsed)) + '"' : '') + '>' +
-          escapeHtml(t('stats.uaSeen', formatInt(x.requests || 0), x.lastUsed ? fmtAgo(x.lastUsed) : '—')) +
-        '</div>' +
+        topSeenMetaHtml(x) +
       '</li>';
     }).join('');
-    const note = topHours > 0
-      ? '<p class="ua-pop-note text-xs muted-text">' + escapeHtml(t('top.ipsPopWindowNote')) + '</p>'
-      : '';
-    return '<div class="ua-pop-head">' +
-        '<div class="ua-pop-title">' +
-          '<span>' + escapeHtml(info.name) + '</span>' +
-          (ips.length > 1 ? '<span class="text-xs muted-text">' + escapeHtml(t('top.ipsPopCount', String(ips.length))) + '</span>' : '') +
-        '</div>' +
-        '<button type="button" class="btn btn-ghost btn-xs ua-pop-close" data-ua-pop-close' +
-          ' aria-label="' + escapeAttr(t('common.close')) + '" title="' + escapeAttr(t('common.close')) + '">' +
-          '<i class="fa-solid fa-xmark" aria-hidden="true"></i></button>' +
-      '</div>' +
-      '<ul class="ua-pop-list">' + items + '</ul>' + note;
+    return topPopHtml(info.name, ips.length > 1 ? t('top.ipsPopCount', String(ips.length)) : '',
+      items, t('top.ipsPopWindowNote'));
   }
 
   function openTopKeyIps(trigger) {
@@ -9802,15 +9912,11 @@
     const body = $('topKeysBody');
     if (!body) return;
     closeTopIpAgents(false);
-    qsa('#topKeysTable th[data-keys-sort]').forEach(th => {
-      const active = th.dataset.keysSort === topKeysSort.key;
-      th.classList.toggle('sorted', active);
-      th.classList.toggle('desc', active && topKeysSort.desc);
-      th.setAttribute('aria-sort', active ? (topKeysSort.desc ? 'descending' : 'ascending') : 'none');
-    });
+    syncTopSortHeaders('topKeysTable', topKeysSort);
     const q = topKeysQuery.trim().toLowerCase();
-    const rows = sortedTopKeys(topKeysCache.filter(r =>
-      (!q || topKeyMatches(r, q)) && (!topKeysStatus || topKeyStatus(r) === topKeysStatus)));
+    const rows = sortTopRows(topKeysCache.filter(r =>
+      (!q || topKeyMatches(r, q)) && (!topKeysStatus || topKeyStatus(r) === topKeysStatus)),
+    topKeysSort, topKeySortValue, r => r.keyId || '');
     const countEl = $('topKeysCount');
     if (countEl) {
       countEl.textContent = !topKeysSupported ? ''
@@ -9821,18 +9927,14 @@
     const pg = listPage(topKeysView, rows);
     updateListPager('topKeys', topKeysView, rows.length, pg);
     topKeysIndex = new Map();
-    const cols = 9;
     if (!rows.length) {
-      const msg = !topKeysSupported ? t('top.keysUnsupported')
-        : (q || topKeysStatus) ? t('top.keysNoMatch') : t('top.keysEmpty');
-      body.innerHTML = '<tr><td colspan="' + cols + '" class="muted-text" style="padding:1rem;text-align:center;">' +
-        escapeHtml(msg) + '</td></tr>';
+      topTableMessage(body, 9, !topKeysSupported ? t('top.keysUnsupported')
+        : (q || topKeysStatus) ? t('top.keysNoMatch') : t('top.keysEmpty'));
       return;
     }
     body.innerHTML = pg.pageItems.map(row => {
       topKeysIndex.set(row.keyId || '', row);
       const info = topKeyInfo(row);
-      const ok = row.requests ? (100 * (row.success || 0) / row.requests) : -1;
       const action = info.kind === 'key'
         ? '<button type="button" class="btn btn-ghost btn-xs" data-top-key-open="' + escapeAttr(row.keyId) + '"' +
             ' title="' + escapeAttr(t('top.keyOpen')) + '" aria-label="' + escapeAttr(t('top.keyOpen') + ': ' + info.name) + '">' +
@@ -9841,16 +9943,129 @@
       return '<tr>' +
         '<td>' + topKeyNameHtml(row, info) + '</td>' +
         '<td>' + topKeyStatusHtml(info) + '</td>' +
-        '<td class="top-ips-ua">' + topKeyIpsHtml(row) + '</td>' +
-        '<td class="num">' + escapeHtml(formatNum(row.requests || 0)) + '</td>' +
-        '<td class="num">' + escapeHtml(fwdFmtPct(ok)) + '</td>' +
-        '<td class="num">' + escapeHtml(row.totalTokens ? formatNum(row.totalTokens) : '—') + '</td>' +
-        '<td class="num">' + escapeHtml(row.requests ? fwdFmtLatency(row.avgLatencyMs) : '—') + '</td>' +
-        '<td class="num">' + escapeHtml(row.lastUsed ? fwdFmtWhen(row.lastUsed) : '—') + '</td>' +
+        '<td class="top-ips-ua">' + topSeenCellHtml('data-key-ips', row.keyId || '', row.ips || [],
+          x => '<span class="font-mono">' + escapeHtml(x.ip) + '</span>', t('top.ipsShowAll')) + '</td>' +
+        topStatCells(row) +
         '<td class="top-keys-act">' + action + '</td>' +
         '</tr>';
     }).join('');
   }
+
+  // ---- Top Models ----
+  // Per client model (the name callers ask for, which routes match on), from
+  // /top-models, with the provider/model pairs that served it. The provider
+  // filter offers the providers present in the loaded rows.
+  let topModelsCache = [];
+  let topModelsSupported = true;
+  let topModelsQuery = '';
+  let topModelsProvider = '';
+  let topModelsIndex = new Map();
+  const topModelsSort = makeTopSort('kiro_top_models',
+    ['model', 'served', 'requests', 'okPct', 'tokens', 'avg', 'lastUsed'], ['model', 'served']);
+  const topModelsView = makeTopView('kiro_top_models');
+
+  async function loadTopModels() {
+    topLoadedHours.models = topHours;
+    const rows = await fetchTopRows('/top-models', 'models');
+    topModelsSupported = rows !== null;
+    topModelsCache = rows || [];
+    renderTopModelProviders();
+    renderTopModels();
+  }
+
+  function servedLabel(x) {
+    return (x.provider || '—') + ' · ' + (x.model || '—');
+  }
+
+  // renderTopModelProviders rebuilds the provider select from the loaded rows.
+  // A selected provider with no rows in the new range stays selected (and
+  // listed), so a range change never quietly widens the filter.
+  function renderTopModelProviders() {
+    const sel = $('topModelsProvider');
+    if (!sel) return;
+    const names = new Set();
+    topModelsCache.forEach(r => (r.served || []).forEach(x => { if (x.provider) names.add(x.provider); }));
+    if (topModelsProvider) names.add(topModelsProvider);
+    const coll = new Intl.Collator(appLocale(), { numeric: true, sensitivity: 'base' });
+    sel.innerHTML = '<option value="">' + escapeHtml(t('top.providerAll')) + '</option>' +
+      Array.from(names).sort(coll.compare).map(n =>
+        '<option value="' + escapeAttr(n) + '">' + escapeHtml(n) + '</option>').join('');
+    sel.value = topModelsProvider;
+    syncCustomSelect(sel);
+  }
+
+  function topModelMatches(row, q) {
+    if ((row.model || '').toLowerCase().includes(q)) return true;
+    return (row.served || []).some(x => servedLabel(x).toLowerCase().includes(q));
+  }
+
+  function topModelSortValue(row, key) {
+    switch (key) {
+      case 'model': return (row.model || '').toLowerCase();
+      case 'served': {
+        const first = (row.served || [])[0];
+        return first ? servedLabel(first).toLowerCase() : null;
+      }
+      default: return topStatValue(row, key);
+    }
+  }
+
+  function servedItemHtml(x) {
+    return '<span class="top-models-prov">' + escapeHtml(x.provider || '—') + '</span>' +
+      '<span class="font-mono">' + escapeHtml(x.model || '—') + '</span>';
+  }
+
+  function openTopModelServed(trigger) {
+    const row = topModelsIndex.get(trigger.dataset.modelServed || '');
+    if (!row) return;
+    const q = topModelsQuery.trim().toLowerCase();
+    const served = row.served || [];
+    const items = served.map(x => {
+      const match = (q && servedLabel(x).toLowerCase().includes(q)) || (topModelsProvider && x.provider === topModelsProvider);
+      return '<li class="ua-pop-item' + (match ? ' is-match' : '') + '">' +
+        '<div class="ua-pop-ua">' + servedItemHtml(x) + '</div>' + topSeenMetaHtml(x) + '</li>';
+    }).join('');
+    openTopPop(trigger, t('top.servedPopTitle', row.model || ''),
+      topPopHtml(row.model || '', served.length > 1 ? t('top.servedPopCount', String(served.length)) : '',
+        items, t('top.servedPopWindowNote')));
+  }
+
+  function renderTopModels() {
+    const body = $('topModelsBody');
+    if (!body) return;
+    closeTopIpAgents(false);
+    syncTopSortHeaders('topModelsTable', topModelsSort);
+    const q = topModelsQuery.trim().toLowerCase();
+    const prov = topModelsProvider;
+    const rows = sortTopRows(topModelsCache.filter(r =>
+      (!q || topModelMatches(r, q)) && (!prov || (r.served || []).some(x => x.provider === prov))),
+    topModelsSort, topModelSortValue, r => r.model || '');
+    const countEl = $('topModelsCount');
+    if (countEl) {
+      countEl.textContent = !topModelsSupported ? ''
+        : (q || prov)
+          ? t('top.modelsCountFiltered', String(rows.length), String(topModelsCache.length))
+          : t('top.modelsCount', String(topModelsCache.length));
+    }
+    const pg = listPage(topModelsView, rows);
+    updateListPager('topModels', topModelsView, rows.length, pg);
+    topModelsIndex = new Map();
+    if (!rows.length) {
+      topTableMessage(body, 7, !topModelsSupported ? t('top.modelsUnsupported')
+        : (q || prov) ? t('top.modelsNoMatch') : t('top.modelsEmpty'));
+      return;
+    }
+    body.innerHTML = pg.pageItems.map(row => {
+      topModelsIndex.set(row.model || '', row);
+      return '<tr>' +
+        '<td><span class="stats-name font-mono">' + escapeHtml(row.model || '—') + '</span></td>' +
+        '<td class="top-ips-ua">' + topSeenCellHtml('data-model-served', row.model || '', row.served || [],
+          servedItemHtml, t('top.servedShowAll')) + '</td>' +
+        topStatCells(row) +
+        '</tr>';
+    }).join('');
+  }
+
 
   function openStats() {
     loadForwardStats();
@@ -10124,6 +10339,7 @@
         topHours = parseInt(ipsRange.value, 10) || 0;
         topIpsView.page = 0;
         topKeysView.page = 0;
+        topModelsView.page = 0;
         loadTopTab(topTab);
       });
     }
@@ -10162,51 +10378,42 @@
         renderTopKeys();
       });
     }
-    const keysTable = $('topKeysTable');
-    if (keysTable) {
-      keysTable.addEventListener('click', e => {
-        const th = e.target.closest('th[data-keys-sort]');
-        if (th) { setTopKeysSort(th.dataset.keysSort); return; }
+    bindTopList({
+      tableId: 'topKeysTable', pagerId: 'topKeys', sort: topKeysSort, view: topKeysView, render: renderTopKeys,
+      onClick: e => {
         const open = e.target.closest('[data-top-key-open]');
         if (open) { openTopKeyInApiKeys(open.dataset.topKeyOpen); return; }
         const trigger = e.target.closest('[data-key-ips]');
         if (!trigger) return;
         if (topIpAgentsTrigger === trigger) closeTopIpAgents(true);
         else openTopKeyIps(trigger);
-      });
-      keysTable.addEventListener('keydown', e => {
-        if (e.key !== 'Enter' && e.key !== ' ') return;
-        const th = e.target.closest('th[data-keys-sort]');
-        if (!th) return;
-        e.preventDefault();
-        setTopKeysSort(th.dataset.keysSort);
-      });
-    }
-    const keysPageSize = $('topKeysPageSize');
-    if (keysPageSize) {
-      keysPageSize.value = String(topKeysView.pageSize);
-      syncCustomSelect(keysPageSize);
-      keysPageSize.addEventListener('change', () => {
-        const n = parseInt(keysPageSize.value, 10);
-        if (!LIST_PAGE_SIZES.includes(n)) return;
-        const first = topKeysView.page * topKeysView.pageSize;
-        topKeysView.pageSize = n;
-        topKeysView.page = Math.floor(first / n);
-        writeListPref('kiro_top_keys_page_size', n);
-        renderTopKeys();
+      }
+    });
+    const modelsFilter = $('topModelsFilter');
+    if (modelsFilter) {
+      modelsFilter.addEventListener('input', () => {
+        topModelsQuery = modelsFilter.value;
+        topModelsView.page = 0;
+        renderTopModels();
       });
     }
-    const keysPager = $('topKeysPager');
-    if (keysPager) {
-      keysPager.addEventListener('click', e => {
-        const btn = e.target.closest('[data-list-page]');
-        if (!btn || btn.disabled) return;
-        topKeysView.page += btn.dataset.listPage === 'next' ? 1 : -1;
-        renderTopKeys();
-        const card = keysPager.closest('.card');
-        if (card && card.getBoundingClientRect().top < 0) card.scrollIntoView({ block: 'start' });
+    const modelsProvider = $('topModelsProvider');
+    if (modelsProvider) {
+      modelsProvider.addEventListener('change', () => {
+        topModelsProvider = modelsProvider.value;
+        topModelsView.page = 0;
+        renderTopModels();
       });
     }
+    bindTopList({
+      tableId: 'topModelsTable', pagerId: 'topModels', sort: topModelsSort, view: topModelsView, render: renderTopModels,
+      onClick: e => {
+        const trigger = e.target.closest('[data-model-served]');
+        if (!trigger) return;
+        if (topIpAgentsTrigger === trigger) closeTopIpAgents(true);
+        else openTopModelServed(trigger);
+      }
+    });
     const ipsFilter = $('topIpsFilterIp');
     if (ipsFilter) {
       ipsFilter.addEventListener('input', () => {
@@ -10291,7 +10498,7 @@
       const gotoIp = e.target.closest('[data-top-goto-ip]');
       if (gotoIp) { closeTopIpAgents(false); showIpInTop(gotoIp.dataset.topGotoIp); return; }
       if (e.target.closest('#topIpsAgentsPop') || e.target.closest('[data-ip-agents]') ||
-        e.target.closest('[data-key-ips]')) return;
+        e.target.closest('[data-key-ips]') || e.target.closest('[data-model-served]')) return;
       closeTopIpAgents(false);
     });
     document.addEventListener('keydown', e => {

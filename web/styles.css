@@ -2993,7 +2993,8 @@ img.brand-icon {
   outline-offset: 1px;
 }
 /* Sortable headers are focusable (Enter sorts), so they need a visible focus. */
-#topKeysTable th[data-keys-sort]:focus-visible,
+#topKeysTable th[data-top-sort]:focus-visible,
+#topModelsTable th[data-top-sort]:focus-visible,
 #topIpsTable th[data-ips-sort]:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
@@ -3074,6 +3075,11 @@ img.brand-icon {
    otherwise sit outside the table's scroller and widen the page on a phone. */
 #topKeysTable th.top-keys-act {
   position: relative;
+}
+/* Top Models "served by": the provider, then the upstream model in mono. */
+.top-models-prov {
+  margin-right: 0.375rem;
+  font-weight: 500;
 }
 /* An address in a key's IP list: a link-styled button that opens it in Top IPs. */
 .ua-pop-link {
