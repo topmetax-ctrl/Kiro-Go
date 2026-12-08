@@ -2484,6 +2484,13 @@
   let apiKeyModalSubmitting = false;
   let apiKeyLastPortalUrl = '';
   let apiKeyBatchSecrets = [];
+  // Model picker of the key modal. Ticks live in a Set so filtering the list
+  // never drops a choice; options are reloaded each time the modal opens
+  // because routes change underneath it.
+  let apiKeyModelOptions = { models: [], unlisted: [] };
+  let apiKeyModelChecked = new Set();
+  let apiKeyModelInitial = new Set();
+  let apiKeyModelLoadSeq = 0;
   let apiKeysQuery = { q: '', status: '', quota: '', usage: '', sort: 'created_desc', offset: 0, limit: 50 };
 
   let upstreamCache = { providers: [], routes: [] };
@@ -2772,8 +2779,12 @@
       const id = escapeAttr(item.id || '');
       const name = item.name ? escapeHtml(item.name) : escapeHtml(t('apiKeys.unnamed'));
       const warn = usageWarnClass(item);
+      const models = Array.isArray(item.allowedModels) ? item.allowedModels : [];
+      const modelBadge = models.length
+        ? '<span class="ak-model-badge" title="' + escapeAttr(models.join(', ')) + '">' + escapeHtml(t('apiKeys.modelsBadge', models.length)) + '</span>'
+        : '';
       return '<tr data-apikey-id="' + id + '"' + (warn ? ' class="' + warn + '"' : '') + '>' +
-        '<td>' + name + '</td>' +
+        '<td>' + name + modelBadge + '</td>' +
         '<td class="font-mono text-xs">' + escapeHtml(item.keyMasked || '') + '</td>' +
         '<td>' + apiKeyStatusBadge(item) + '</td>' +
         '<td>' + escapeHtml(apiKeyQuotaLabel(item)) + '</td>' +
@@ -2879,6 +2890,89 @@
     }
   }
 
+  function syncModelScopeUI() {
+    const selected = $('apiKeyForm_modelScope') && $('apiKeyForm_modelScope').value === 'selected';
+    const grp = $('apiKeyForm_modelsGroup');
+    if (grp) grp.classList.toggle('hidden', !selected);
+    if (selected) renderApiKeyModelList();
+  }
+
+  // Names the picker shows: the catalog, disabled routes, and every name the key
+  // held when the modal opened, even one with no route any more, so nothing the
+  // operator did not touch disappears on save.
+  function apiKeyModelNames() {
+    const names = [];
+    const seen = new Set();
+    const add = (n) => { if (n && !seen.has(n)) { seen.add(n); names.push(n); } };
+    (apiKeyModelOptions.models || []).forEach(add);
+    apiKeyModelInitial.forEach(add);
+    apiKeyModelChecked.forEach(add);
+    return names.sort((a, b) => a.localeCompare(b));
+  }
+
+  function renderApiKeyModelList() {
+    const box = $('apiKeyForm_modelList');
+    if (!box) return;
+    const filter = ($('apiKeyForm_modelFilter') ? $('apiKeyForm_modelFilter').value : '').trim().toLowerCase();
+    const known = new Set(apiKeyModelOptions.models || []);
+    const unlisted = new Set(apiKeyModelOptions.unlisted || []);
+    const names = apiKeyModelNames().filter(n => !filter || n.toLowerCase().includes(filter));
+    if (!names.length) {
+      box.innerHTML = '<div class="ak-model-empty">' + escapeHtml(t(filter ? 'apiKeys.modelsNoMatch' : 'apiKeys.modelsNone')) + '</div>';
+    } else {
+      box.innerHTML = names.map(n => {
+        let tag = '';
+        if (!known.has(n)) tag = t('apiKeys.modelTagMissing');
+        else if (unlisted.has(n)) tag = t('apiKeys.modelTagDisabled');
+        return '<label class="ak-model-option" title="' + escapeAttr(n) + '">' +
+          '<input type="checkbox" data-model="' + escapeAttr(n) + '"' + (apiKeyModelChecked.has(n) ? ' checked' : '') + ' />' +
+          '<span class="ak-model-name">' + escapeHtml(n) + '</span>' +
+          (tag ? '<span class="ak-model-tag">' + escapeHtml(tag) + '</span>' : '') +
+          '</label>';
+      }).join('');
+    }
+    syncApiKeyModelCount();
+  }
+
+  function syncApiKeyModelCount() {
+    const el = $('apiKeyForm_modelCount');
+    if (el) el.textContent = t('apiKeys.modelsCount', apiKeyModelChecked.size, apiKeyModelNames().length);
+  }
+
+  // Toggle every model the filter currently shows; hidden ticks are kept.
+  function setVisibleApiKeyModels(on) {
+    const box = $('apiKeyForm_modelList');
+    if (!box) return;
+    box.querySelectorAll('input[data-model]').forEach(el => {
+      el.checked = on;
+      if (on) apiKeyModelChecked.add(el.dataset.model);
+      else apiKeyModelChecked.delete(el.dataset.model);
+    });
+    syncApiKeyModelCount();
+  }
+
+  async function loadApiKeyModelOptions() {
+    const seq = ++apiKeyModelLoadSeq;
+    const box = $('apiKeyForm_modelList');
+    if (box && !(apiKeyModelOptions.models || []).length) {
+      box.innerHTML = '<div class="ak-model-empty">' + escapeHtml(t('apiKeys.loading')) + '</div>';
+    }
+    try {
+      const res = await api('/api-keys/model-options');
+      if (!res.ok) throw new Error('http ' + res.status);
+      const d = await res.json();
+      if (seq !== apiKeyModelLoadSeq) return;
+      apiKeyModelOptions = {
+        models: Array.isArray(d.models) ? d.models : [],
+        unlisted: Array.isArray(d.unlisted) ? d.unlisted : []
+      };
+    } catch (e) {
+      if (seq !== apiKeyModelLoadSeq) return;
+      toast(t('apiKeys.modelsLoadFailed'), 'error');
+    }
+    syncModelScopeUI();
+  }
+
   function openApiKeyModal(entry, mode) {
     apiKeyEditingId = entry ? (entry.id || '') : '';
     apiKeyModalMode = mode || (entry ? 'edit' : 'create');
@@ -2924,6 +3018,13 @@
       }
     }
     syncLimitByUI();
+    const allowed = entry && Array.isArray(entry.allowedModels) ? entry.allowedModels : [];
+    apiKeyModelChecked = new Set(allowed);
+    apiKeyModelInitial = new Set(allowed);
+    if ($('apiKeyForm_modelScope')) $('apiKeyForm_modelScope').value = allowed.length ? 'selected' : 'all';
+    if ($('apiKeyForm_modelFilter')) $('apiKeyForm_modelFilter').value = '';
+    syncModelScopeUI();
+    loadApiKeyModelOptions();
     apiKeyModalSubmitting = false;
     $('apiKeyModalSaveBtn').disabled = false;
     openDialog('apiKeyModal');
@@ -2966,6 +3067,11 @@
       const exp = $('apiKeyForm_expires') && $('apiKeyForm_expires').value;
       if (exp) payload.expiresAt = Math.floor(new Date(exp).getTime() / 1000);
       else payload.expiresAt = 0;
+      // [] lifts the restriction; an empty "selected" list would do the same,
+      // which is the opposite of what the operator meant, so refuse it.
+      const scopeSelected = $('apiKeyForm_modelScope') && $('apiKeyForm_modelScope').value === 'selected';
+      if (scopeSelected && !apiKeyModelChecked.size) throw new Error(t('apiKeys.modelsRequired'));
+      payload.allowedModels = scopeSelected ? Array.from(apiKeyModelChecked) : [];
       let res, d;
       if (apiKeyEditingId) {
         res = await api('/api-keys/' + encodeURIComponent(apiKeyEditingId), { method: 'PUT', body: JSON.stringify(payload) });
@@ -3208,6 +3314,22 @@
     });
     const limitBy = $('apiKeyForm_limitBy');
     if (limitBy) limitBy.addEventListener('change', syncLimitByUI);
+    const modelScope = $('apiKeyForm_modelScope');
+    if (modelScope) modelScope.addEventListener('change', syncModelScopeUI);
+    const modelFilter = $('apiKeyForm_modelFilter');
+    if (modelFilter) modelFilter.addEventListener('input', renderApiKeyModelList);
+    const modelsAll = $('apiKeyForm_modelsAll');
+    if (modelsAll) modelsAll.addEventListener('click', () => setVisibleApiKeyModels(true));
+    const modelsNone = $('apiKeyForm_modelsNone');
+    if (modelsNone) modelsNone.addEventListener('click', () => setVisibleApiKeyModels(false));
+    const modelList = $('apiKeyForm_modelList');
+    if (modelList) modelList.addEventListener('change', e => {
+      const box = e.target.closest('input[data-model]');
+      if (!box) return;
+      if (box.checked) apiKeyModelChecked.add(box.dataset.model);
+      else apiKeyModelChecked.delete(box.dataset.model);
+      syncApiKeyModelCount();
+    });
     const presets = $('apiKeyForm_presets');
     if (presets) presets.addEventListener('click', e => {
       const btn = e.target.closest('[data-preset]');
