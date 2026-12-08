@@ -107,7 +107,13 @@ Responses include `resolution`, `bucketSeconds`, `source`, `truncated`,
 Chart metrics allowlist: `requests_attempted`, `requests_quota_consumed`,
 `input_tokens`, `output_tokens`, `total_tokens`, `credits`,
 `success_rate`, `latency`, `ttfb`. All series are returned; `metric=`
-only validates.
+only validates. The portal UI does not send it and derives its own charts
+from the points.
+
+Each point also carries `ttfbSamples` (requests behind `avgTtfbMs`) and
+`cacheReadTokens`, `cacheWriteTokens`, `cacheInputTokens` (input of the
+requests that reported cache figures; the hit rate is read / cacheInput).
+Older rows count as not reported.
 
 History pagination is `ORDER BY ts DESC, id DESC` with an opaque cursor
 encoding `(ts, id)`. `event_id` is SQLite AUTOINCREMENT, so it is a
@@ -178,9 +184,15 @@ Portal JSON errors: `{error,code}` with codes `invalid_api_key`,
   "streaming": true,
   "errorCode": "",
   "usageSource": "upstream",
-  "usageEstimated": false
+  "usageEstimated": false,
+  "cacheReadTokens": 80,
+  "cacheWriteTokens": 0
 }
 ```
+
+`cacheReadTokens` / `cacheWriteTokens` are the parts of `inputTokens` the
+upstream reported as read from / written to its prompt cache. They are absent
+when it reported nothing; `0` is a reported zero.
 
 Public `errorCode` taxonomy: `validation_error`, `authentication_failed`,
 `api_key_disabled`, `api_key_expired`, `model_not_allowed`, `request_quota_exceeded`,

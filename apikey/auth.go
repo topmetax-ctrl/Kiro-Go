@@ -283,6 +283,21 @@ func (s *Service) commit(keyID string, in CommitInput) error {
 			source = UsageSourceEstimator
 		}
 	}
+	// Cache figures are kept only for requests that executed, like the tokens
+	// they are part of; nil stays NULL (not reported).
+	var cacheRead, cacheWrite interface{}
+	var hourCacheRead, hourCacheWrite, hourCacheInput int64
+	if outcome != OutcomeRejected && (in.CacheReadTokens != nil || in.CacheWriteTokens != nil) {
+		if in.CacheReadTokens != nil {
+			hourCacheRead = max(0, *in.CacheReadTokens)
+			cacheRead = hourCacheRead
+		}
+		if in.CacheWriteTokens != nil {
+			hourCacheWrite = max(0, *in.CacheWriteTokens)
+			cacheWrite = hourCacheWrite
+		}
+		hourCacheInput = addIn
+	}
 	ttfbKnown := 0
 	ttfbVal := in.TTFBMs
 	if in.TTFBKnown {
@@ -296,11 +311,11 @@ func (s *Service) commit(keyID string, in CommitInput) error {
 		res, err := ex.Exec(`INSERT INTO request_events(
 		request_id,key_id,ts,endpoint,client_model,effective_model,status_code,status,
 		input_tokens,output_tokens,total_tokens,credits,latency_ms,ttfb_ms,ttfb_known,stream,cancelled,error_code,sanitized_error,
-		usage_source,usage_estimated)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		usage_source,usage_estimated,cache_read_tokens,cache_write_tokens)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			in.RequestID, keyID, now.Unix(), in.Endpoint, in.ClientModel, in.EffectiveModel, in.StatusCode, outcome,
 			addIn, addOut, addTokens, addCredits, in.LatencyMs, ttfbVal, ttfbKnown, boolInt(in.Stream), boolInt(outcome == OutcomeCancelled),
-			in.ErrorCode, sanitizeError(in.SanitizedError), source, boolInt(in.UsageEstimated))
+			in.ErrorCode, sanitizeError(in.SanitizedError), source, boolInt(in.UsageEstimated), cacheRead, cacheWrite)
 		if err != nil {
 			return 0, err
 		}
@@ -332,8 +347,9 @@ func (s *Service) commit(keyID string, in CommitInput) error {
 	}
 	upsertHour := func(ex sqlExecer) error {
 		_, err := ex.Exec(`INSERT INTO usage_hourly(key_id,hour_utc,requests,requests_success,requests_failed,requests_cancelled,requests_rejected,
-		input_tokens,output_tokens,total_tokens,credits,latency_ms_sum,ttfb_ms_sum,ttfb_count)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		input_tokens,output_tokens,total_tokens,credits,latency_ms_sum,ttfb_ms_sum,ttfb_count,
+		cache_read_tokens,cache_write_tokens,cache_input_tokens)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(key_id,hour_utc) DO UPDATE SET
 			requests = requests + excluded.requests,
 			requests_success = requests_success + excluded.requests_success,
@@ -346,8 +362,12 @@ func (s *Service) commit(keyID string, in CommitInput) error {
 			credits = credits + excluded.credits,
 			latency_ms_sum = latency_ms_sum + excluded.latency_ms_sum,
 			ttfb_ms_sum = ttfb_ms_sum + excluded.ttfb_ms_sum,
-			ttfb_count = ttfb_count + excluded.ttfb_count`,
-			keyID, hour, hourReq, hs, hf, hc, hr, addIn, addOut, addTokens, addCredits, in.LatencyMs, ttfbInc, ttfbN)
+			ttfb_count = ttfb_count + excluded.ttfb_count,
+			cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+			cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
+			cache_input_tokens = cache_input_tokens + excluded.cache_input_tokens`,
+			keyID, hour, hourReq, hs, hf, hc, hr, addIn, addOut, addTokens, addCredits, in.LatencyMs, ttfbInc, ttfbN,
+			hourCacheRead, hourCacheWrite, hourCacheInput)
 		return err
 	}
 

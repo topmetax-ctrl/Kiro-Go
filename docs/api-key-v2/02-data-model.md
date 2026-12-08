@@ -18,8 +18,11 @@ Chosen from SQLite documentation for a single-writer process:
 ### schema_migrations
 
 `version INTEGER PRIMARY KEY` — applied in order. Current schema version is
-`3` (`ttfb_known` + `idx_events_key_ts_id`). V2 added `usage_source` /
-`usage_estimated` and hourly `requests_rejected`.
+`6`. V2 added `usage_source` / `usage_estimated` and hourly
+`requests_rejected`; V3 `ttfb_known` + `idx_events_key_ts_id`; V4/V5
+`provider_error_details`; V6 the prompt-cache columns on `request_events`
+and `usage_hourly`. V6 only adds columns, so a binary from before it still
+runs on a V6 file (rollback needs no schema change).
 
 ### api_keys
 
@@ -80,7 +83,13 @@ stable cursor and SSE id), `request_id`, `key_id`, `ts`, `endpoint`,
 `output_tokens`, `total_tokens`, `credits`, `latency_ms`, `ttfb_ms`,
 `ttfb_known` (1 = measured, including 0 ms; 0 + `ttfb_ms=0` = unavailable),
 `stream`, `cancelled`, `error_code`, `sanitized_error`, `usage_source`,
-`usage_estimated`.
+`usage_estimated`, `cache_read_tokens`, `cache_write_tokens`.
+
+`cache_read_tokens` / `cache_write_tokens` are nullable: NULL means the
+upstream did not report prompt-cache figures (every row from before V6, the
+native Kiro path, rejected admissions); `0` is a reported zero. Both are parts
+of `input_tokens`, never added to it. Only forwarded requests record them,
+from the same usage the admin activity event shows.
 
 `requests_attempted` is derived: success+failed+cancelled+rejected.
 `requests_quota_consumed` = `requests_total`.
@@ -95,6 +104,9 @@ Indexes:
 ### usage_hourly
 
 `(key_id, hour_utc)` unique. Counters matching the event metrics for charts.
+`cache_read_tokens` / `cache_write_tokens` sum the reported figures and
+`cache_input_tokens` sums the input of only the requests that reported them,
+so a cache hit rate is `cache_read_tokens / cache_input_tokens`.
 
 ### portal_tokens
 

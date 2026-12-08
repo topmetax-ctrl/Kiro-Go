@@ -252,6 +252,11 @@ type CommitInput struct {
 	SanitizedError string
 	UsageSource    string
 	UsageEstimated bool
+	// CacheReadTokens and CacheWriteTokens are the parts of InputTokens the
+	// upstream reported as served from / written to its prompt cache. Nil means
+	// the upstream did not say; zero means it said zero.
+	CacheReadTokens  *int64
+	CacheWriteTokens *int64
 }
 
 type EventQuery struct {
@@ -291,6 +296,9 @@ type PublicEvent struct {
 	ErrorCode      string    `json:"errorCode,omitempty"`
 	UsageSource    string    `json:"usageSource,omitempty"`
 	UsageEstimated bool      `json:"usageEstimated,omitempty"`
+	// Cache figures are part of inputTokens. Absent = not reported upstream.
+	CacheReadTokens  *int64 `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens *int64 `json:"cacheWriteTokens,omitempty"`
 }
 
 // PortalView strips identity that the session already implies so a captured
@@ -369,6 +377,14 @@ type SeriesPoint struct {
 	SuccessRate           *float64 `json:"successRate"`
 	AvgLatencyMs          *float64 `json:"avgLatencyMs"`
 	AvgTtfbMs             *float64 `json:"avgTtfbMs"`
+	// TTFBSamples is how many requests AvgTtfbMs averages over.
+	TTFBSamples int64 `json:"ttfbSamples"`
+	// CacheReadTokens and CacheWriteTokens sum the reported cache figures.
+	// CacheInputTokens is the input of the requests that reported them, the
+	// base a cache hit rate is taken over.
+	CacheReadTokens  int64 `json:"cacheReadTokens"`
+	CacheWriteTokens int64 `json:"cacheWriteTokens"`
+	CacheInputTokens int64 `json:"cacheInputTokens"`
 }
 
 type SeriesResult struct {

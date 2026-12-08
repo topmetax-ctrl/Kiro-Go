@@ -28,7 +28,8 @@ func sanitizeError(s string) string {
 }
 
 const eventSelectCols = `id,request_id,key_id,ts,endpoint,client_model,effective_model,status_code,status,
-		input_tokens,output_tokens,total_tokens,credits,latency_ms,ttfb_ms,ttfb_known,stream,error_code,usage_source,usage_estimated`
+		input_tokens,output_tokens,total_tokens,credits,latency_ms,ttfb_ms,ttfb_known,stream,error_code,usage_source,usage_estimated,
+		cache_read_tokens,cache_write_tokens`
 
 func (q EventQuery) where(keyID string) (string, []interface{}) {
 	var parts []string
@@ -151,10 +152,19 @@ func scanEvent(sc eventScanner) (PublicEvent, error) {
 	var ts, ttfb int64
 	var ttfbKnown, stream, estimated int
 	var keyID string
+	var cacheRead, cacheWrite sql.NullInt64
 	if err := sc.Scan(&ev.EventID, &ev.RequestID, &keyID, &ts, &ev.Endpoint, &ev.ClientModel, &ev.EffectiveModel, &ev.StatusCode, &ev.Status,
 		&ev.InputTokens, &ev.OutputTokens, &ev.TotalTokens, &ev.Credits, &ev.LatencyMs, &ttfb, &ttfbKnown, &stream, &ev.ErrorCode,
-		&ev.UsageSource, &estimated); err != nil {
+		&ev.UsageSource, &estimated, &cacheRead, &cacheWrite); err != nil {
 		return PublicEvent{}, err
+	}
+	if cacheRead.Valid {
+		v := cacheRead.Int64
+		ev.CacheReadTokens = &v
+	}
+	if cacheWrite.Valid {
+		v := cacheWrite.Int64
+		ev.CacheWriteTokens = &v
 	}
 	ev.ApiKeyID = keyID
 	ev.Timestamp = time.Unix(ts, 0).UTC()
@@ -229,7 +239,8 @@ func (s *Service) UsageSeries(keyID string, q EventQuery) (SeriesResult, error) 
 
 func (s *Service) seriesFromHourly(keyID string, from, to time.Time) ([]SeriesPoint, error) {
 	rows, err := s.db.Query(`SELECT hour_utc,requests,requests_success,requests_failed,requests_cancelled,requests_rejected,
-		input_tokens,output_tokens,total_tokens,credits,latency_ms_sum,ttfb_ms_sum,ttfb_count
+		input_tokens,output_tokens,total_tokens,credits,latency_ms_sum,ttfb_ms_sum,ttfb_count,
+		cache_read_tokens,cache_write_tokens,cache_input_tokens
 		FROM usage_hourly WHERE key_id=? AND hour_utc>=? AND hour_utc<=? ORDER BY hour_utc ASC`,
 		keyID, from.Truncate(time.Hour).Unix(), to.Unix())
 	if err != nil {
@@ -240,10 +251,12 @@ func (s *Service) seriesFromHourly(keyID string, from, to time.Time) ([]SeriesPo
 	for rows.Next() {
 		var hour, req, succ, fail, cancel, rej, in, outTok, tot, latSum, ttfbSum, ttfbN int64
 		var credits float64
-		if err := rows.Scan(&hour, &req, &succ, &fail, &cancel, &rej, &in, &outTok, &tot, &credits, &latSum, &ttfbSum, &ttfbN); err != nil {
+		var c cacheSums
+		if err := rows.Scan(&hour, &req, &succ, &fail, &cancel, &rej, &in, &outTok, &tot, &credits, &latSum, &ttfbSum, &ttfbN,
+			&c.read, &c.write, &c.input); err != nil {
 			return nil, err
 		}
-		out = append(out, packPoint(hour, req, succ, fail, cancel, rej, in, outTok, tot, credits, latSum, ttfbSum, ttfbN))
+		out = append(out, c.apply(packPoint(hour, req, succ, fail, cancel, rej, in, outTok, tot, credits, latSum, ttfbSum, ttfbN)))
 	}
 	return out, rows.Err()
 }
@@ -265,7 +278,9 @@ func (s *Service) seriesFromEvents(keyID string, q EventQuery, from, to time.Tim
 		SUM(input_tokens), SUM(output_tokens), SUM(total_tokens), SUM(credits),
 		SUM(latency_ms),
 		SUM(CASE WHEN ttfb_known=1 OR ttfb_ms>0 THEN ttfb_ms ELSE 0 END),
-		SUM(CASE WHEN ttfb_known=1 OR ttfb_ms>0 THEN 1 ELSE 0 END)
+		SUM(CASE WHEN ttfb_known=1 OR ttfb_ms>0 THEN 1 ELSE 0 END),
+		COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0),
+		SUM(CASE WHEN cache_read_tokens IS NOT NULL OR cache_write_tokens IS NOT NULL THEN input_tokens ELSE 0 END)
 		FROM request_events WHERE `+where+` GROUP BY bucket ORDER BY bucket ASC`,
 		append([]interface{}{sec, sec}, args...)...)
 	if err != nil {
@@ -276,11 +291,13 @@ func (s *Service) seriesFromEvents(keyID string, q EventQuery, from, to time.Tim
 	for rows.Next() {
 		var bucketT, attempted, quota, succ, fail, cancel, rej, in, outTok, tot, latSum, ttfbSum, ttfbN int64
 		var credits float64
-		if err := rows.Scan(&bucketT, &attempted, &quota, &succ, &fail, &cancel, &rej, &in, &outTok, &tot, &credits, &latSum, &ttfbSum, &ttfbN); err != nil {
+		var c cacheSums
+		if err := rows.Scan(&bucketT, &attempted, &quota, &succ, &fail, &cancel, &rej, &in, &outTok, &tot, &credits, &latSum, &ttfbSum, &ttfbN,
+			&c.read, &c.write, &c.input); err != nil {
 			return nil, err
 		}
 		_ = attempted
-		out = append(out, packPoint(bucketT, quota, succ, fail, cancel, rej, in, outTok, tot, credits, latSum, ttfbSum, ttfbN))
+		out = append(out, c.apply(packPoint(bucketT, quota, succ, fail, cancel, rej, in, outTok, tot, credits, latSum, ttfbSum, ttfbN)))
 	}
 	return out, rows.Err()
 }
@@ -310,7 +327,16 @@ func packPoint(t, quota, succ, fail, cancel, rej, in, out, tot int64, credits fl
 	if ttfbN > 0 {
 		avg := float64(ttfbSum) / float64(ttfbN)
 		p.AvgTtfbMs = &avg
+		p.TTFBSamples = ttfbN
 	}
+	return p
+}
+
+// cacheSums carries one bucket's prompt-cache totals from a series query.
+type cacheSums struct{ read, write, input int64 }
+
+func (c cacheSums) apply(p SeriesPoint) SeriesPoint {
+	p.CacheReadTokens, p.CacheWriteTokens, p.CacheInputTokens = c.read, c.write, c.input
 	return p
 }
 

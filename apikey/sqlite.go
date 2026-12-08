@@ -11,7 +11,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 5
+const schemaVersion = 6
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -89,7 +89,9 @@ CREATE TABLE IF NOT EXISTS request_events (
   error_code TEXT NOT NULL DEFAULT '',
   sanitized_error TEXT NOT NULL DEFAULT '',
   usage_source TEXT NOT NULL DEFAULT '',
-  usage_estimated INTEGER NOT NULL DEFAULT 0
+  usage_estimated INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER,
+  cache_write_tokens INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_key_ts ON request_events(key_id, ts DESC);
@@ -112,6 +114,9 @@ CREATE TABLE IF NOT EXISTS usage_hourly (
   latency_ms_sum INTEGER NOT NULL DEFAULT 0,
   ttfb_ms_sum INTEGER NOT NULL DEFAULT 0,
   ttfb_count INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_input_tokens INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (key_id, hour_utc)
 );
 
@@ -285,6 +290,37 @@ func ensureSchemaVersion(db *sql.DB) error {
 		}
 		if _, err := db.Exec(`INSERT INTO schema_migrations(version) VALUES (5)`); err != nil {
 			return fmt.Errorf("record schema version 5: %w", err)
+		}
+		v = 5
+	}
+	if v < 6 {
+		if err := migrateV6(db); err != nil {
+			return fmt.Errorf("migrate v6: %w", err)
+		}
+		if _, err := db.Exec(`INSERT INTO schema_migrations(version) VALUES (6)`); err != nil {
+			return fmt.Errorf("record schema version 6: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV6 adds prompt-cache figures. Event columns are nullable on purpose:
+// NULL is "the upstream did not report it", which older rows all are. Adding a
+// column is a schema-only change in SQLite, so it does not rewrite the table.
+// An older binary ignores the columns (every INSERT names its columns).
+func migrateV6(db *sql.DB) error {
+	stmts := []string{
+		`ALTER TABLE request_events ADD COLUMN cache_read_tokens INTEGER`,
+		`ALTER TABLE request_events ADD COLUMN cache_write_tokens INTEGER`,
+		`ALTER TABLE usage_hourly ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE usage_hourly ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE usage_hourly ADD COLUMN cache_input_tokens INTEGER NOT NULL DEFAULT 0`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			if !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+				return err
+			}
 		}
 	}
 	return nil

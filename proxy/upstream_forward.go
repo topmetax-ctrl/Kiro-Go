@@ -390,6 +390,8 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 				Protocol:                 usageProtocol(usage, subPath),
 			}
 		}
+		// The key's request history shows the same cache figures as this event.
+		noteAPIKeyCache(r.Context(), usage.CacheReadInputTokens, usage.CacheCreationInputTokens)
 		metrics.Record(ev)
 		if status == 499 {
 			return

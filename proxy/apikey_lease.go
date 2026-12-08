@@ -174,6 +174,16 @@ func noteAPIKeyUsage(ctx context.Context, inputTokens, outputTokens int64, credi
 	})
 }
 
+// noteAPIKeyCache records the prompt-cache figures the upstream reported for
+// this request (nil = not reported), so the key's history can show what the
+// cache served. They are part of the input already noted, never added to it.
+func noteAPIKeyCache(ctx context.Context, read, write *int64) {
+	if leaseFromContext(ctx) == nil || (read == nil && write == nil) {
+		return
+	}
+	noteAPIKeyOutcome(ctx, apikey.CommitInput{CacheReadTokens: read, CacheWriteTokens: write})
+}
+
 // noteAPIKeyHTTPStatus maps an HTTP error that escaped after Reserve onto an
 // outcome. 503 (no accounts) and ordinary 4xx never consume request quota so
 // repeated failures cannot fake-exhaust the key. 5xx / 429 consume as failed.
@@ -259,6 +269,21 @@ func mergeCommitUsage(dst *apikey.CommitInput, src apikey.CommitInput) {
 	if dst.UsageSource == apikey.UsageSourceUpstream && src.UsageSource == apikey.UsageSourceUpstream {
 		dst.UsageEstimated = src.UsageEstimated && dst.UsageEstimated
 	}
+	dst.CacheReadTokens = maxInt64Ptr(dst.CacheReadTokens, src.CacheReadTokens)
+	dst.CacheWriteTokens = maxInt64Ptr(dst.CacheWriteTokens, src.CacheWriteTokens)
+}
+
+// maxInt64Ptr keeps the larger reported figure, like the token totals above;
+// a reported figure always beats an unreported one.
+func maxInt64Ptr(cur, next *int64) *int64 {
+	if next == nil {
+		return cur
+	}
+	if cur == nil || *next > *cur {
+		v := *next
+		return &v
+	}
+	return cur
 }
 
 func preferUsageSource(cur, next string) string {
