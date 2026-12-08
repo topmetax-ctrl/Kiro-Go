@@ -273,17 +273,19 @@
     return Number(n).toLocaleString(locale());
   }
 
-  // fmtCompact writes a large count as K/M/B/T with one decimal, like the admin
-  // UI; counts under 1,000 stay exact.
+  // fmtCompact writes a large count as K/M/B/T like the admin UI: one decimal
+  // for K and M, two for B and T. Counts under 1,000 stay exact.
   const UNITS = ['K', 'M', 'B', 'T'];
+  const UNIT_DIGITS = [1, 1, 2, 2];
   function fmtCompact(n) {
     if (n == null) return t('portal.na');
     n = Number(n) || 0;
     let v = Math.abs(n);
     if (v < 1000) return String(Math.round(n * 100) / 100);
-    let i = -1;
-    while (v >= 999.95 && i < UNITS.length - 1) { v /= 1000; i++; }
-    return (n < 0 ? '-' : '') + v.toFixed(1) + UNITS[i];
+    v /= 1000;
+    let i = 0;
+    while (i < UNITS.length - 1 && v >= 1000 - 0.5 / 10 ** UNIT_DIGITS[i]) { v /= 1000; i++; }
+    return (n < 0 ? '-' : '') + v.toFixed(UNIT_DIGITS[i]) + UNITS[i];
   }
 
   // fmtMs writes a duration: 850 ms, 34.1s, then minutes and hours once the
@@ -478,8 +480,8 @@
     $('totalsTitle').textContent = t(PERIOD_LABEL[s.resetPolicy] || PERIOD_LABEL.lifetime);
     const parts = [];
     const reqUsed = s.requestsQuotaConsumed != null ? s.requestsQuotaConsumed : s.requestsUsed;
-    if (s.requestLimit > 0) parts.push(quotaItem(t('portal.totals.requestQuota'), reqUsed, s.requestLimit, fmtNum));
-    else parts.push(stat(fmtNum(s.requestsAttempted || 0), t('portal.totals.requests')));
+    if (s.requestLimit > 0) parts.push(quotaItem(t('portal.totals.requestQuota'), reqUsed, s.requestLimit, fmtCompact));
+    else parts.push(stat(fmtCompact(s.requestsAttempted || 0), t('portal.totals.requests'), fmtNum(s.requestsAttempted || 0)));
     parts.push(stat(fmtPct(s.successRate), t('portal.totals.success')));
     if (s.tokenLimit > 0) parts.push(quotaItem(t('portal.totals.tokenQuota'), s.tokensUsed, s.tokenLimit, fmtCompact));
     else parts.push(stat(fmtCompact(s.tokensUsed || 0), t('portal.totals.tokens'), fmtNum(s.tokensUsed || 0)));
@@ -559,12 +561,12 @@
     // reached a provider (rejected ones never did).
     const settled = a.ok + a.failed + a.cancelled;
     const outcomes = [['c-ok', a.ok], ['c-fail', a.failed], ['c-cancel', a.cancelled], ['c-rej', a.rejected]];
-    const reqChips = [chip('c-ok', t('portal.success'), fmtNum(a.ok))];
-    if (a.failed) reqChips.push(chip('c-fail', t('portal.failed'), fmtNum(a.failed)));
-    if (a.cancelled) reqChips.push(chip('c-cancel', t('portal.cancelled'), fmtNum(a.cancelled)));
-    if (a.rejected) reqChips.push(chip('c-rej', t('portal.rejected'), fmtNum(a.rejected)));
+    const reqChips = [chip('c-ok', t('portal.success'), fmtCompact(a.ok))];
+    if (a.failed) reqChips.push(chip('c-fail', t('portal.failed'), fmtCompact(a.failed)));
+    if (a.cancelled) reqChips.push(chip('c-cancel', t('portal.cancelled'), fmtCompact(a.cancelled)));
+    if (a.rejected) reqChips.push(chip('c-rej', t('portal.rejected'), fmtCompact(a.rejected)));
     tiles.push(kpi(t('portal.kpi.requests'),
-      escapeHtml(fmtNum(a.attempted)) + (settled ? '<small>' + escapeHtml(t('portal.kpi.successRate', fmtPct(a.ok / settled))) + '</small>' : ''),
+      '<span title="' + escapeHtml(fmtNum(a.attempted)) + '">' + escapeHtml(fmtCompact(a.attempted)) + '</span>' + (settled ? '<small>' + escapeHtml(t('portal.kpi.successRate', fmtPct(a.ok / settled))) + '</small>' : ''),
       shareBar(outcomes, reqChips.map((c) => c.replace(/<[^>]+>/g, '')).join(', ')) + '<div class="kpi-sub">' + reqChips.join('') + '</div>'));
 
     // Tokens.
@@ -642,7 +644,6 @@
   function metricFormat(metric) {
     if (metric === 'latency' || metric === 'ttfb') return fmtMs;
     if (metric === 'cache' || metric === 'success_rate') return (v) => (v == null ? t('portal.na') : Math.round(v * 10) / 10 + '%');
-    if (metric === 'requests') return fmtNum;
     return fmtCompact;
   }
 
@@ -759,7 +760,7 @@
       return '<div class="bc-tip-row"><span><i class="dot ' + g.cls + '"></i>' + escapeHtml(g.label) + '</span><b>' +
         escapeHtml(v == null ? t('portal.na') : chart.fmt(v)) + '</b></div>';
     }).join('');
-    const req = '<div class="bc-tip-row"><span>' + escapeHtml(t('portal.kpi.requests')) + '</span><b>' + escapeHtml(fmtNum(p.requestsAttempted || 0)) + '</b></div>';
+    const req = '<div class="bc-tip-row"><span>' + escapeHtml(t('portal.kpi.requests')) + '</span><b>' + escapeHtml(fmtCompact(p.requestsAttempted || 0)) + '</b></div>';
     return '<strong>' + escapeHtml(head) + '</strong>' + rows + (state.query.metric === 'requests' ? '' : req);
   }
 

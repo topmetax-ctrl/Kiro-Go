@@ -1928,11 +1928,11 @@
             const res = await fetch('/admin/api/status', { headers: { 'X-Admin-Password': password } });
             const d = await res.json();
             document.getElementById('statAccounts').textContent = d.accounts || 0;
-            document.getElementById('statRequests').textContent = d.totalRequests || 0;
-            document.getElementById('statSuccess').textContent = d.successRequests || 0;
-            document.getElementById('statFailed').textContent = d.failedRequests || 0;
+            document.getElementById('statRequests').textContent = formatNum(d.totalRequests || 0);
+            document.getElementById('statSuccess').textContent = formatNum(d.successRequests || 0);
+            document.getElementById('statFailed').textContent = formatNum(d.failedRequests || 0);
             document.getElementById('statTokens').textContent = formatNum(d.totalTokens || 0);
-            document.getElementById('statCredits').textContent = (d.totalCredits || 0).toFixed(1);
+            document.getElementById('statCredits').textContent = formatAmount(d.totalCredits, 1);
         }
         async function loadAccounts() {
             const res = await fetch('/admin/api/accounts', { headers: { 'X-Admin-Password': password } });
@@ -2102,12 +2102,12 @@
                     '<button class="btn btn-sm btn-danger" onclick="deleteAccount(\'' + a.id + '\')">' + t('accounts.delete') + '</button>' +
                     '</div>' +
                     '</div>' +
-                    (a.usageLimit > 0 ? '<div class="account-usage"><div class="usage-label">' + t('accounts.mainQuota') + '</div><div class="usage-bar"><div class="usage-fill ' + usageClass + '" style="width:' + usagePercent + '%"></div></div><div class="usage-text"><span>' + (a.usageCurrent?.toFixed(1) || 0) + ' / ' + (a.usageLimit?.toFixed(0) || 0) + '</span><span>' + usagePercent.toFixed(1) + '%</span></div></div>' : '') +
-                    (a.trialUsageLimit > 0 ? '<div class="account-usage"><div class="usage-label">' + t('accounts.trialQuota') + ' ' + formatTrialExpiry(a.trialExpiresAt) + '</div><div class="usage-bar"><div class="usage-fill ' + trialUsageClass + '" style="width:' + trialUsagePercent + '%"></div></div><div class="usage-text"><span>' + (a.trialUsageCurrent?.toFixed(1) || 0) + ' / ' + (a.trialUsageLimit?.toFixed(0) || 0) + '</span><span>' + trialUsagePercent.toFixed(1) + '%</span></div></div>' : '') +
+                    (a.usageLimit > 0 ? '<div class="account-usage"><div class="usage-label">' + t('accounts.mainQuota') + '</div><div class="usage-bar"><div class="usage-fill ' + usageClass + '" style="width:' + usagePercent + '%"></div></div><div class="usage-text"><span>' + (a.usageCurrent != null ? formatAmount(a.usageCurrent, 1) : 0) + ' / ' + (a.usageLimit != null ? formatAmount(a.usageLimit, 0) : 0) + '</span><span>' + usagePercent.toFixed(1) + '%</span></div></div>' : '') +
+                    (a.trialUsageLimit > 0 ? '<div class="account-usage"><div class="usage-label">' + t('accounts.trialQuota') + ' ' + formatTrialExpiry(a.trialExpiresAt) + '</div><div class="usage-bar"><div class="usage-fill ' + trialUsageClass + '" style="width:' + trialUsagePercent + '%"></div></div><div class="usage-text"><span>' + (a.trialUsageCurrent != null ? formatAmount(a.trialUsageCurrent, 1) : 0) + ' / ' + (a.trialUsageLimit != null ? formatAmount(a.trialUsageLimit, 0) : 0) + '</span><span>' + trialUsagePercent.toFixed(1) + '%</span></div></div>' : '') +
                     '<div class="account-stats">' +
-                    '<div class="account-stat"><div class="account-stat-value">' + (a.requestCount || 0) + '</div><div class="account-stat-label">' + t('accounts.requests') + '</div></div>' +
+                    '<div class="account-stat"><div class="account-stat-value">' + formatNum(a.requestCount || 0) + '</div><div class="account-stat-label">' + t('accounts.requests') + '</div></div>' +
                     '<div class="account-stat"><div class="account-stat-value">' + formatNum(a.totalTokens || 0) + '</div><div class="account-stat-label">' + t('accounts.tokens') + '</div></div>' +
-                    '<div class="account-stat"><div class="account-stat-value">' + (a.totalCredits || 0).toFixed(1) + '</div><div class="account-stat-label">' + t('accounts.credits') + '</div></div>' +
+                    '<div class="account-stat"><div class="account-stat-value">' + formatAmount(a.totalCredits, 1) + '</div><div class="account-stat-label">' + t('accounts.credits') + '</div></div>' +
                     '<div class="account-stat"><div class="account-stat-value">' + formatTokenExpiry(a.expiresAt) + '</div><div class="account-stat-label">' + t('accounts.expiry') + '</div></div>' +
                     '<div class="account-stat"><div class="account-stat-value"><select onchange="quickSetWeight(\'' + a.id + '\',this.value)" style="width:52px;padding:1px 2px;border:1px solid #e2e8f0;border-radius:4px;font-size:12px;text-align:center;cursor:pointer;background:#fff">' +
                     [0,1,2,3,4,5].map(w => '<option value="' + w + '"' + (weightVal === w ? ' selected' : '') + '>' + w + '</option>').join('') +
@@ -2246,17 +2246,17 @@
                 '<div class="detail-section"><h4>' + t('detail.subscription') + '</h4><div class="detail-grid">' +
                 '<div class="detail-item"><div class="detail-label">' + t('detail.subscriptionType') + '</div><div class="detail-value">' + (a.subscriptionTitle || a.subscriptionType || '-') + '</div></div>' +
                 '<div class="detail-item"><div class="detail-label">' + t('detail.tokenExpiry') + '</div><div class="detail-value">' + (a.expiresAt ? new Date(a.expiresAt * 1000).toLocaleString() : '-') + '</div></div>' +
-                '<div class="detail-item"><div class="detail-label">' + t('detail.mainQuota') + '</div><div class="detail-value">' + (a.usageCurrent?.toFixed(1) || 0) + ' / ' + (a.usageLimit?.toFixed(0) || 0) + '</div></div>' +
+                '<div class="detail-item"><div class="detail-label">' + t('detail.mainQuota') + '</div><div class="detail-value">' + (a.usageCurrent != null ? formatAmount(a.usageCurrent, 1) : 0) + ' / ' + (a.usageLimit != null ? formatAmount(a.usageLimit, 0) : 0) + '</div></div>' +
                 '<div class="detail-item"><div class="detail-label">' + t('detail.resetDate') + '</div><div class="detail-value">' + (a.nextResetDate || '-') + '</div></div>' +
-                (a.trialUsageLimit > 0 ? '<div class="detail-item"><div class="detail-label">' + t('detail.trialQuota') + '</div><div class="detail-value">' + (a.trialUsageCurrent?.toFixed(1) || 0) + ' / ' + (a.trialUsageLimit?.toFixed(0) || 0) + '</div></div>' +
+                (a.trialUsageLimit > 0 ? '<div class="detail-item"><div class="detail-label">' + t('detail.trialQuota') + '</div><div class="detail-value">' + (a.trialUsageCurrent != null ? formatAmount(a.trialUsageCurrent, 1) : 0) + ' / ' + (a.trialUsageLimit != null ? formatAmount(a.trialUsageLimit, 0) : 0) + '</div></div>' +
                     '<div class="detail-item"><div class="detail-label">' + t('detail.trialStatus') + '</div><div class="detail-value">' + (a.trialStatus || '-') + '</div></div>' +
                     '<div class="detail-item"><div class="detail-label">' + t('detail.trialExpiry') + '</div><div class="detail-value">' + (a.trialExpiresAt ? new Date(a.trialExpiresAt * 1000).toLocaleString() : '-') + '</div></div>' : '') +
                 '</div></div>' +
                 '<div class="detail-section"><h4>' + t('detail.statistics') + '</h4><div class="detail-grid">' +
-                '<div class="detail-item"><div class="detail-label">' + t('detail.requestCount') + '</div><div class="detail-value">' + (a.requestCount || 0) + '</div></div>' +
-                '<div class="detail-item"><div class="detail-label">' + t('detail.errorCount') + '</div><div class="detail-value">' + (a.errorCount || 0) + '</div></div>' +
+                '<div class="detail-item"><div class="detail-label">' + t('detail.requestCount') + '</div><div class="detail-value">' + formatNum(a.requestCount || 0) + '</div></div>' +
+                '<div class="detail-item"><div class="detail-label">' + t('detail.errorCount') + '</div><div class="detail-value">' + formatNum(a.errorCount || 0) + '</div></div>' +
                 '<div class="detail-item"><div class="detail-label">' + t('detail.totalTokens') + '</div><div class="detail-value">' + formatNum(a.totalTokens || 0) + '</div></div>' +
-                '<div class="detail-item"><div class="detail-label">' + t('detail.totalCredits') + '</div><div class="detail-value">' + (a.totalCredits || 0).toFixed(2) + '</div></div>' +
+                '<div class="detail-item"><div class="detail-label">' + t('detail.totalCredits') + '</div><div class="detail-value">' + formatAmount(a.totalCredits, 2) + '</div></div>' +
                 '</div></div>' +
                 '<div class="detail-section"><h4>' + t('detail.models') + ' <button class="btn btn-sm btn-secondary" onclick="loadModels(\'' + id + '\')" style="margin-left:8px">' + t('detail.loadModels') + '</button> <button class="btn btn-sm btn-secondary" onclick="refreshAccountModels(\'' + id + '\')" style="margin-left:4px">' + t('detail.refreshModelCache') + '</button></h4><div id="modelsList" class="model-list"></div></div>';
             document.getElementById('detailModal').classList.add('active');
@@ -2701,16 +2701,26 @@
             await fetch('/admin/api/accounts/' + id, { method: 'DELETE', headers: { 'X-Admin-Password': password } });
             loadAccounts(); loadStats();
         }
-        // Compact count: 5.7K, 1.1B. Moves up a unit as soon as the one-decimal
-        // figure would read 1000 (1.0M, never 1000.0K).
+        // Compact count: 5.7K, 3.4M, 1.02B. K and M keep one decimal, B and T two.
+        // Moves up a unit as soon as the shown figure would read 1000 (1.0M, never
+        // 1000.0K).
         function formatNum(n) {
             n = Number(n) || 0;
             const units = ['K', 'M', 'B', 'T'];
+            const digits = [1, 1, 2, 2];
             let v = Math.abs(n);
             if (v < 1000) return String(n);
-            let i = -1;
-            while (v >= 999.95 && i < units.length - 1) { v /= 1000; i++; }
-            return (n < 0 ? '-' : '') + v.toFixed(1) + units[i];
+            v /= 1000;
+            let i = 0;
+            while (i < units.length - 1 && v >= 1000 - 0.5 / 10 ** digits[i]) { v /= 1000; i++; }
+            return (n < 0 ? '-' : '') + v.toFixed(digits[i]) + units[i];
+        }
+        // formatAmount writes a value that may carry decimals (credits, quota):
+        // compact from 1,000 up, otherwise with the given number of decimals.
+        function formatAmount(n, digits) {
+            n = Number(n) || 0;
+            const shown = Number(n.toFixed(digits));
+            return Math.abs(shown) >= 1000 ? formatNum(shown) : n.toFixed(digits);
         }
         function copy(id) {
             navigator.clipboard.writeText(document.getElementById(id).textContent);

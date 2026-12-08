@@ -1123,11 +1123,11 @@
     const res = await api('/status');
     const d = await res.json();
     $('statAccounts').textContent = d.accounts || 0;
-    $('statRequests').textContent = d.totalRequests || 0;
-    $('statSuccess').textContent = d.successRequests || 0;
-    $('statFailed').textContent = d.failedRequests || 0;
+    $('statRequests').textContent = formatNum(d.totalRequests || 0);
+    $('statSuccess').textContent = formatNum(d.successRequests || 0);
+    $('statFailed').textContent = formatNum(d.failedRequests || 0);
     $('statTokens').textContent = formatNum(d.totalTokens || 0);
-    $('statCredits').textContent = (d.totalCredits || 0).toFixed(1);
+    $('statCredits').textContent = formatNumber(d.totalCredits || 0, 1);
     // Web Search tool stats — fire-and-forget, best-effort (card hidden if API absent)
     loadToolStats().catch(() => {});
   }
@@ -1138,9 +1138,9 @@
       const d = await res.json();
       const s = d.stats;
       if (!s) return;
-      $('statWebSearchUses').textContent = s.uses || 0;
-      $('statWebSearchExecs').textContent = s.executions || 0;
-      $('statWebSearchCache').textContent = s.cacheHits || 0;
+      $('statWebSearchUses').textContent = formatNum(s.uses || 0);
+      $('statWebSearchExecs').textContent = formatNum(s.executions || 0);
+      $('statWebSearchCache').textContent = formatNum(s.cacheHits || 0);
     } catch (e) { /* admin API absent or error — card stays zero */ }
   }
 
@@ -1409,17 +1409,20 @@
     if (diff < 86400) return Math.floor(diff / 3600) + t('time.hours');
     return Math.floor(diff / 86400) + t('time.days');
   }
-  // formatNum writes a count compactly: 950, 5.7K, 1.1B, 2.3T. It moves up a unit
-  // as soon as the one-decimal figure would read 1000, so 999,950 is 1.0M rather
-  // than 1000.0K and 1,111,911,459 is 1.1B rather than 1111.9M.
+  // formatNum writes a count compactly: 950, 5.7K, 3.4M, 1.02B, 2.30T. K and M
+  // keep one decimal; B and T keep two, because one decimal there hides tens of
+  // millions. It moves up a unit as soon as the shown figure would read 1000, so
+  // 999,950 is 1.0M rather than 1000.0K and 999,950,000 is 1.00B.
   const COMPACT_UNITS = ['K', 'M', 'B', 'T'];
+  const COMPACT_DIGITS = [1, 1, 2, 2];
   function formatNum(n) {
     n = Number(n) || 0;
     let v = Math.abs(n);
     if (v < 1000) return String(n);
-    let i = -1;
-    while (v >= 999.95 && i < COMPACT_UNITS.length - 1) { v /= 1000; i++; }
-    return (n < 0 ? '-' : '') + v.toFixed(1) + COMPACT_UNITS[i];
+    v /= 1000;
+    let i = 0;
+    while (i < COMPACT_UNITS.length - 1 && v >= 1000 - 0.5 / 10 ** COMPACT_DIGITS[i]) { v /= 1000; i++; }
+    return (n < 0 ? '-' : '') + v.toFixed(COMPACT_DIGITS[i]) + COMPACT_UNITS[i];
   }
   // appLocale is the locale of the language picked in the app, for numbers and
   // month names that should follow it rather than the browser's language.
@@ -1530,18 +1533,18 @@
           '<div class="account-usage">' +
           '<div class="usage-label">' + escapeHtml(t('accounts.mainQuota')) + '</div>' +
           '<div class="usage-bar"><div class="usage-fill ' + usageClass + '" data-usage-pct="' + escapeAttr(usagePct) + '"></div></div>' +
-          '<div class="usage-text"><span>' + (a.usageCurrent != null ? a.usageCurrent.toFixed(1) : 0) + ' / ' + (a.usageLimit != null ? a.usageLimit.toFixed(0) : 0) + '</span><span>' + usagePct.toFixed(1) + '%</span></div>' +
+          '<div class="usage-text"><span>' + (a.usageCurrent != null ? formatNumber(a.usageCurrent, 1) : 0) + ' / ' + (a.usageLimit != null ? formatNumber(a.usageLimit, 0) : 0) + '</span><span>' + usagePct.toFixed(1) + '%</span></div>' +
           '</div>' : '') +
         (a.trialUsageLimit > 0 ?
           '<div class="account-usage">' +
           '<div class="usage-label">' + escapeHtml(t('accounts.trialQuota')) + ' ' + escapeHtml(formatTrialExpiry(a.trialExpiresAt)) + '</div>' +
           '<div class="usage-bar"><div class="usage-fill ' + trialClass + '" data-usage-pct="' + escapeAttr(trialPct) + '"></div></div>' +
-          '<div class="usage-text"><span>' + (a.trialUsageCurrent != null ? a.trialUsageCurrent.toFixed(1) : 0) + ' / ' + (a.trialUsageLimit != null ? a.trialUsageLimit.toFixed(0) : 0) + '</span><span>' + trialPct.toFixed(1) + '%</span></div>' +
+          '<div class="usage-text"><span>' + (a.trialUsageCurrent != null ? formatNumber(a.trialUsageCurrent, 1) : 0) + ' / ' + (a.trialUsageLimit != null ? formatNumber(a.trialUsageLimit, 0) : 0) + '</span><span>' + trialPct.toFixed(1) + '%</span></div>' +
           '</div>' : '') +
         '<div class="account-stats">' +
-        '<div class="account-stat"><div class="account-stat-value">' + (a.requestCount || 0) + '</div><div class="account-stat-label">' + escapeHtml(t('accounts.requests')) + '</div></div>' +
+        '<div class="account-stat"><div class="account-stat-value">' + formatNum(a.requestCount || 0) + '</div><div class="account-stat-label">' + escapeHtml(t('accounts.requests')) + '</div></div>' +
         '<div class="account-stat"><div class="account-stat-value">' + formatNum(a.totalTokens || 0) + '</div><div class="account-stat-label">' + escapeHtml(t('accounts.tokens')) + '</div></div>' +
-        '<div class="account-stat"><div class="account-stat-value">' + (a.totalCredits || 0).toFixed(1) + '</div><div class="account-stat-label">' + escapeHtml(t('accounts.credits')) + '</div></div>' +
+        '<div class="account-stat"><div class="account-stat-value">' + formatNumber(a.totalCredits || 0, 1) + '</div><div class="account-stat-label">' + escapeHtml(t('accounts.credits')) + '</div></div>' +
         '<div class="account-stat"><div class="account-stat-value">' + escapeHtml(formatTokenExpiry(a.expiresAt)) + '</div><div class="account-stat-label">' + escapeHtml(t('accounts.expiry')) + '</div></div>' +
         '</div>' +
         '</div>';
@@ -1832,20 +1835,20 @@
       '<div class="detail-section"><h4>' + escapeHtml(t('detail.subscription')) + '</h4><div class="detail-grid">' +
       detailItem(t('detail.subscriptionType'), a.subscriptionTitle || (a.subscriptionType ? formatSubscriptionLabel(a.subscriptionType) : '-')) +
       detailItem(t('detail.tokenExpiry'), a.expiresAt ? new Date(a.expiresAt * 1000).toLocaleString() : '-') +
-      detailItem(t('detail.mainQuota'), (a.usageCurrent != null ? a.usageCurrent.toFixed(1) : 0) + ' / ' + (a.usageLimit != null ? a.usageLimit.toFixed(0) : 0)) +
+      detailItem(t('detail.mainQuota'), (a.usageCurrent != null ? formatNumber(a.usageCurrent, 1) : 0) + ' / ' + (a.usageLimit != null ? formatNumber(a.usageLimit, 0) : 0)) +
       detailItem(t('detail.resetDate'), a.nextResetDate || '-') +
       (a.trialUsageLimit > 0 ?
-        detailItem(t('detail.trialQuota'), (a.trialUsageCurrent != null ? a.trialUsageCurrent.toFixed(1) : 0) + ' / ' + a.trialUsageLimit.toFixed(0)) +
+        detailItem(t('detail.trialQuota'), (a.trialUsageCurrent != null ? formatNumber(a.trialUsageCurrent, 1) : 0) + ' / ' + formatNumber(a.trialUsageLimit, 0)) +
         detailItem(t('detail.trialStatus'), a.trialStatus || '-') +
         detailItem(t('detail.trialExpiry'), a.trialExpiresAt ? new Date(a.trialExpiresAt * 1000).toLocaleString() : '-')
         : '') +
       '</div></div>' +
 
       '<div class="detail-section"><h4>' + escapeHtml(t('detail.statistics')) + '</h4><div class="detail-grid">' +
-      detailItem(t('detail.requestCount'), a.requestCount || 0) +
-      detailItem(t('detail.errorCount'), a.errorCount || 0) +
+      detailItem(t('detail.requestCount'), formatNum(a.requestCount || 0)) +
+      detailItem(t('detail.errorCount'), formatNum(a.errorCount || 0)) +
       detailItem(t('detail.totalTokens'), formatNum(a.totalTokens || 0)) +
-      detailItem(t('detail.totalCredits'), (a.totalCredits || 0).toFixed(2)) +
+      detailItem(t('detail.totalCredits'), formatNumber(a.totalCredits || 0, 2)) +
       '</div></div>' +
 
       '<div class="detail-section">' +
@@ -2706,10 +2709,22 @@
     el.classList.remove('hidden');
   }
 
-  function formatNumber(n) {
+  // formatNumber writes a value that may carry decimals (credits, quota use).
+  // From 1,000 up it goes compact through formatNum like every other count in
+  // the admin UI. Below that it keeps `digits` decimals when given, otherwise the
+  // value as is, with up to four decimals for fractional credits.
+  function formatNumber(n, digits) {
     if (n == null || isNaN(n)) return '0';
-    if (Math.abs(n) >= 1 && Math.floor(n) === n) return Number(n).toLocaleString('en-US');
-    return Number(n).toLocaleString('en-US', { maximumFractionDigits: 4 });
+    n = Number(n);
+    const shown = digits != null ? Number(n.toFixed(digits)) : n;
+    if (Math.abs(shown) >= 1000) return formatNum(shown);
+    if (digits != null) return n.toFixed(digits);
+    if (Math.floor(n) === n) return String(n);
+    return n.toLocaleString('en-US', { maximumFractionDigits: 4 });
+  }
+  // formatExact writes the full figure for the tooltip of a compact cell.
+  function formatExact(n) {
+    return (Number(n) || 0).toLocaleString(appLocale(), { maximumFractionDigits: 4 });
   }
 
   function usageBar(used, limit) {
@@ -2748,17 +2763,19 @@
     return parts.length ? parts.join(' + ') : t('apiKeys.unlimited');
   }
 
-  function apiKeyUsedLabel(item) {
-    if (item.creditLimit > 0) return formatNumber(item.creditsUsed || 0) + ' / ' + formatNumber(item.creditLimit);
-    if (item.tokenLimit > 0) return formatNumber(item.tokensUsed || 0) + ' / ' + formatNumber(item.tokenLimit);
-    if (item.requestLimit > 0) return formatNumber(item.requestsCount || 0) + ' / ' + formatNumber(item.requestLimit);
-    return formatNumber(item.tokensUsed || 0);
+  function apiKeyUsedLabel(item, fmt) {
+    fmt = fmt || formatNumber;
+    if (item.creditLimit > 0) return fmt(item.creditsUsed || 0) + ' / ' + fmt(item.creditLimit);
+    if (item.tokenLimit > 0) return fmt(item.tokensUsed || 0) + ' / ' + fmt(item.tokenLimit);
+    if (item.requestLimit > 0) return fmt(item.requestsCount || 0) + ' / ' + fmt(item.requestLimit);
+    return fmt(item.tokensUsed || 0);
   }
 
-  function apiKeyRemainLabel(item) {
-    if (item.creditsRemaining != null) return formatNumber(item.creditsRemaining);
-    if (item.tokensRemaining != null) return formatNumber(item.tokensRemaining);
-    if (item.requestsRemaining != null) return formatNumber(item.requestsRemaining);
+  function apiKeyRemainLabel(item, fmt) {
+    fmt = fmt || formatNumber;
+    if (item.creditsRemaining != null) return fmt(item.creditsRemaining);
+    if (item.tokensRemaining != null) return fmt(item.tokensRemaining);
+    if (item.requestsRemaining != null) return fmt(item.requestsRemaining);
     return '—';
   }
 
@@ -2788,9 +2805,9 @@
         '<td class="font-mono text-xs">' + escapeHtml(item.keyMasked || '') + '</td>' +
         '<td>' + apiKeyStatusBadge(item) + '</td>' +
         '<td>' + escapeHtml(apiKeyQuotaLabel(item)) + '</td>' +
-        '<td>' + escapeHtml(apiKeyUsedLabel(item)) + usageBar(primaryUsed(item), primaryLimit(item)) + '</td>' +
-        '<td>' + escapeHtml(apiKeyRemainLabel(item)) + '</td>' +
-        '<td>' + escapeHtml(formatNumber(item.requestsCount || 0)) + '</td>' +
+        '<td title="' + escapeAttr(apiKeyUsedLabel(item, formatExact)) + '">' + escapeHtml(apiKeyUsedLabel(item)) + usageBar(primaryUsed(item), primaryLimit(item)) + '</td>' +
+        '<td title="' + escapeAttr(apiKeyRemainLabel(item, formatExact)) + '">' + escapeHtml(apiKeyRemainLabel(item)) + '</td>' +
+        '<td title="' + escapeAttr(formatExact(item.requestsCount || 0)) + '">' + escapeHtml(formatNumber(item.requestsCount || 0)) + '</td>' +
         '<td class="text-xs">' + escapeHtml(fmtUnixLocal(item.lastUsedAt)) + '</td>' +
         '<td class="text-xs">' + escapeHtml(fmtUnixLocal(item.expiresAt)) + '</td>' +
         '<td class="text-xs">' + escapeHtml(fmtUnixLocal(item.createdAt)) + '</td>' +
@@ -2860,9 +2877,10 @@
     ).join('');
   }
   // formatPreset labels a quick-fill amount (5M, 1B, 5K). Presets are round
-  // numbers, so the label drops the ".0" that table cells keep for alignment.
+  // numbers, so the label drops the trailing zeros that table cells keep for
+  // alignment.
   function formatPreset(n) {
-    return formatNum(n).replace(/\.0(?=[KMBT]$)/, '');
+    return formatNum(n).replace(/\.?0+(?=[KMBT]$)/, '');
   }
 
   function syncApiKeyModalMode() {
@@ -7047,7 +7065,7 @@
     // hourly buckets do not count cancels on their own.
     const canceled = Math.max(0, total - ok - failed);
     const totalEl = $('statsSumRequests');
-    if (totalEl) totalEl.textContent = formatInt(total);
+    if (totalEl) { totalEl.textContent = formatNum(total); totalEl.title = formatInt(total); }
     const parts = [
       { tone: 'bc-ok', n: ok, label: t('forward.kpiSucceeded') },
       { tone: 'bc-fail', n: failed, label: t('forward.kpiFailed') },
@@ -7060,7 +7078,7 @@
         '<span class="fwd-share-seg ' + p.tone + '" style="flex:' + p.n + ' 1 0"></span>').join(''));
     }
     setHtmlIfChanged($('statsSumLegend'), parts.map(p =>
-      '<span class="fwd-kpi-li"><i class="bc-swatch ' + p.tone + '" aria-hidden="true"></i><b>' + escapeHtml(formatInt(p.n)) +
+      '<span class="fwd-kpi-li"><i class="bc-swatch ' + p.tone + '" aria-hidden="true"></i><b title="' + escapeAttr(formatInt(p.n)) + '">' + escapeHtml(formatNum(p.n)) +
         '</b> ' + escapeHtml(p.label) + ' <span class="muted-text">' + escapeHtml(formatShare(p.n, total)) + '</span></span>').join('') +
       '<span class="fwd-kpi-li fwd-kpi-avg muted-text" title="' + escapeAttr(t('forward.kpiAvgLatencyHint')) + '">' +
         escapeHtml(t('forward.kpiAvgLatency')) + ' <b>' + escapeHtml(total ? fwdFmtLatency(Math.round(latencySum / total)) : '—') + '</b></span>');
@@ -7441,10 +7459,10 @@
       chip = '<span class="fwd-state' + (alert ? ' fwd-state--alert' : '') + '" title="' +
         escapeAttr(t(alert ? 'forward.failAlertHint' : 'forward.failOkHint', threshold, String(FWD_ALERT_MIN_FAILED))) + '">' +
         '<i class="fa-solid ' + (alert ? 'fa-triangle-exclamation' : 'fa-circle-check') + '" aria-hidden="true"></i>' +
-        escapeHtml(t('forward.recentFailed', formatShare(failed, reqs), formatInt(failed))) + '</span>';
+        escapeHtml(t('forward.recentFailed', formatShare(failed, reqs), formatNum(failed))) + '</span>';
     }
     const cancel = canceled
-      ? '<span class="muted-text">' + escapeHtml(t('forward.recentCanceled', formatInt(canceled))) + '</span>' : '';
+      ? '<span class="muted-text">' + escapeHtml(t('forward.recentCanceled', formatNum(canceled))) + '</span>' : '';
     const lat = pct && pct.count
       ? '<span class="fwd-pcts" title="' + escapeAttr(t('forward.pctHint', formatInt(pct.count))) + '">' +
         ['p50', 'p95', 'p99'].map(k => '<span><span class="muted-text">' + k + '</span> <b>' +
@@ -7479,7 +7497,7 @@
       });
     }
     const countEl = $('fwdRecentRequests');
-    if (countEl) countEl.textContent = formatInt(reqs);
+    if (countEl) { countEl.textContent = formatNum(reqs); countEl.title = formatInt(reqs); }
     setHtmlIfChanged($('fwdRecentMetrics'), fwdRecentMetricsHtml(reqs, failed, canceled, pct));
     const spark = $('fwdRecentSpark');
     if (spark) {
@@ -7542,7 +7560,7 @@
   // It ends on "last used", which together with the request count is exactly what
   // the default list sort ranks by.
   function inlineStatHtml(st, extra) {
-    let line = t('forward.inlineStat', String(st.requests), String(st.success || 0), String(st.failed || 0), fwdFmtLatency(st.avgLatencyMs));
+    let line = t('forward.inlineStat', formatNum(st.requests || 0), formatNum(st.success || 0), formatNum(st.failed || 0), fwdFmtLatency(st.avgLatencyMs));
     const tokens = (st.inputTokens || 0) + (st.outputTokens || 0);
     if (tokens) line += ' · ' + t('stats.inlineTokens', formatNum(tokens));
     if (extra) line += extra;
@@ -7666,7 +7684,7 @@
 
   function fwdFmtRate(n) {
     if (!n) return '0';
-    return n >= 10 ? Math.round(n).toString() : n.toFixed(1);
+    return n >= 10 ? formatNum(Math.round(n)) : n.toFixed(1);
   }
 
   // fwdFmtPct renders a success rate. The API sends -1 for "no traffic yet",
@@ -8026,10 +8044,10 @@
         // Cancellations are counted in neither ok nor failed, so show them
         // explicitly — otherwise the two numbers silently fail to add up.
         d.canceled
-          ? t('stats.tileOkFailCanceled', String(d.success || 0), String(d.failed || 0), String(d.canceled))
-          : t('stats.tileOkFail', String(d.success || 0), String(d.failed || 0))) +
+          ? t('stats.tileOkFailCanceled', formatNum(d.success || 0), formatNum(d.failed || 0), formatNum(d.canceled))
+          : t('stats.tileOkFail', formatNum(d.success || 0), formatNum(d.failed || 0))) +
       metricTile(t('stats.tileSuccessRate'), fwdFmtPct(d.successRate),
-        d.failStreak ? t('stats.tileStreak', String(d.failStreak)) : '') +
+        d.failStreak ? t('stats.tileStreak', formatNum(d.failStreak)) : '') +
       metricTile(t('stats.tileTokens'), formatNum((d.inputTokens || 0) + (d.outputTokens || 0)),
         t('stats.tileTokenSplit', formatNum(d.inputTokens || 0), formatNum(d.outputTokens || 0))) +
       costTile(d.costUsd, isPool, payload) +
@@ -8052,7 +8070,7 @@
       // 87% over 340 observable requests cannot read as 87% over all traffic.
       (d.cacheObservedRequests
         ? metricTile(t('stats.tileCacheHit'), fwdFmtPct(d.cacheHitRate),
-            t('stats.tileCacheHitSub', formatNum(d.cacheReadInputTokens || 0), String(d.cacheObservedRequests)))
+            t('stats.tileCacheHitSub', formatNum(d.cacheReadInputTokens || 0), formatNum(d.cacheObservedRequests)))
         : '');
 
     // When headline numbers are scoped to a time window, show a badge so the
@@ -9582,7 +9600,7 @@
       return '<li class="ua-pop-item' + (match ? ' is-match' : '') + '">' +
         '<div class="ua-pop-ua font-mono' + (a.ua ? '' : ' muted-text') + '">' + escapeHtml(uaLabel(a.ua)) + '</div>' +
         '<div class="ua-pop-meta text-xs muted-text"' + (a.lastUsed ? ' title="' + escapeAttr(fwdFmtWhen(a.lastUsed)) + '"' : '') + '>' +
-          escapeHtml(t('stats.uaSeen', formatInt(a.requests || 0), a.lastUsed ? fmtAgo(a.lastUsed) : '—')) +
+          escapeHtml(t('stats.uaSeen', formatNum(a.requests || 0), a.lastUsed ? fmtAgo(a.lastUsed) : '—')) +
         '</div>' +
       '</li>';
     }).join('');
@@ -9869,7 +9887,7 @@
 
   function topSeenMetaHtml(x) {
     return '<div class="ua-pop-meta text-xs muted-text"' + (x.lastUsed ? ' title="' + escapeAttr(fwdFmtWhen(x.lastUsed)) + '"' : '') + '>' +
-      escapeHtml(t('stats.uaSeen', formatInt(x.requests || 0), x.lastUsed ? fmtAgo(x.lastUsed) : '—')) +
+      escapeHtml(t('stats.uaSeen', formatNum(x.requests || 0), x.lastUsed ? fmtAgo(x.lastUsed) : '—')) +
       '</div>';
   }
 
@@ -10732,7 +10750,7 @@
       body.innerHTML = items.map(fwdEventRow).join('');
     }
     const countEl = $('fwdEventsCount');
-    if (countEl) countEl.textContent = t('forward.eventsCount', String(fwdEventsTotal));
+    if (countEl) countEl.textContent = t('forward.eventsCount', formatNum(fwdEventsTotal));
     updateForwardPagination();
   }
 
@@ -11123,7 +11141,7 @@
     const info = $('fwdPageInfo');
     const from = fwdEventsTotal === 0 ? 0 : fwdEventsOffset + 1;
     const to = Math.min(fwdEventsOffset + fwdEventsLimit, fwdEventsTotal);
-    if (info) info.textContent = t('forward.pageInfo', String(from), String(to), String(fwdEventsTotal));
+    if (info) info.textContent = t('forward.pageInfo', formatInt(from), formatInt(to), formatInt(fwdEventsTotal));
     const prev = $('fwdPrevBtn');
     const next = $('fwdNextBtn');
     if (prev) prev.disabled = fwdEventsOffset <= 0;
@@ -11589,23 +11607,23 @@
     (m.counters || []).forEach(c => {
       const e = per[c.engine] || (per[c.engine] = { applied: 0, skipped: 0, error: 0, observed: 0, reasons: [] });
       e[c.outcome] = (e[c.outcome] || 0) + c.count;
-      if (c.reason && c.outcome !== 'applied') e.reasons.push(c.reason + ' ' + c.count);
+      if (c.reason && c.outcome !== 'applied') e.reasons.push(c.reason + ' ' + formatNum(c.count));
     });
     h += '<div class="tokenopt-sub">' + escapeHtml(t('tokenOpt.rt.metrics')) + '</div><dl class="tokenopt-kv">';
     Object.keys(per).sort().forEach(name => {
       const e = per[name];
-      h += row(name, escapeHtml(t('tokenOpt.rt.applied') + ' ' + e.applied + ' · ' + t('tokenOpt.rt.skipped') + ' ' + e.skipped + ' · ' + t('tokenOpt.rt.errors') + ' ' + e.error) +
-        (e.observed ? escapeHtml(' · ' + t('tokenOpt.state.observing') + ' ' + e.observed) : '') +
+      h += row(name, escapeHtml(t('tokenOpt.rt.applied') + ' ' + formatNum(e.applied) + ' · ' + t('tokenOpt.rt.skipped') + ' ' + formatNum(e.skipped) + ' · ' + t('tokenOpt.rt.errors') + ' ' + formatNum(e.error)) +
+        (e.observed ? escapeHtml(' · ' + t('tokenOpt.state.observing') + ' ' + formatNum(e.observed)) : '') +
         (e.reasons.length ? ' <span class="tokenopt-result font-mono">' + escapeHtml(e.reasons.join(', ')) + '</span>' : ''));
     });
     const saving = m.bytesBefore > 0 ? ' (−' + Math.round((1 - m.bytesAfter / m.bytesBefore) * 100) + '%)' : '';
-    h += row(t('tokenOpt.rt.replaced'), escapeHtml(String(m.replaced)));
+    h += row(t('tokenOpt.rt.replaced'), escapeHtml(formatNum(m.replaced)));
     h += row(t('tokenOpt.rt.bytes'), escapeHtml(tokenOptBytes(m.bytesBefore) + ' → ' + tokenOptBytes(m.bytesAfter) + saving));
-    h += row(t('tokenOpt.rt.estTokens'), escapeHtml(String(m.estTokensSaved)));
-    h += row(t('tokenOpt.rt.engineTokens'), escapeHtml(String(m.engineTokensSaved)));
+    h += row(t('tokenOpt.rt.estTokens'), escapeHtml(formatNum(m.estTokensSaved)));
+    h += row(t('tokenOpt.rt.engineTokens'), escapeHtml(formatNum(m.engineTokensSaved)));
     if (m.observedBytesSaved > 0) h += row(t('tokenOpt.rt.observed'), escapeHtml(tokenOptBytes(m.observedBytesSaved)));
-    h += row(t('tokenOpt.rt.latency'), escapeHtml(m.avgDurationMs.toFixed(0) + ' / ' + m.maxDurationMs + ' ms'));
-    if (m.phantomSavings > 0) h += row(t('tokenOpt.rt.phantom'), escapeHtml(String(m.phantomSavings)));
+    h += row(t('tokenOpt.rt.latency'), escapeHtml(fwdFmtLatency(m.avgDurationMs) + ' / ' + fwdFmtLatency(m.maxDurationMs)));
+    if (m.phantomSavings > 0) h += row(t('tokenOpt.rt.phantom'), escapeHtml(formatNum(m.phantomSavings)));
     h += '</dl><small>' + escapeHtml(t('tokenOpt.rt.provenance')) + '</small>';
 
     // Recent decisions
@@ -12679,6 +12697,7 @@
   }
   function formatCredit(n) {
     if (typeof n !== 'number' || !isFinite(n)) return '0';
+    if (Math.abs(n) >= 999.95) return formatNum(Math.round(n));
     return Number.isInteger(n) ? String(n) : n.toFixed(1);
   }
   async function importSsoToken() {
@@ -14588,7 +14607,7 @@
     html += statsCard(t('api.statsSuccessReqs'), formatNum(d.successRequests || 0), 'success');
     html += statsCard(t('api.statsFailedReqs'), formatNum(d.failedRequests || 0), 'danger');
     html += statsCard(t('api.statsTotalTokens'), formatNum(d.totalTokens || 0), '');
-    html += statsCard(t('api.statsTotalCredits'), (d.totalCredits || 0).toFixed(2), 'info');
+    html += statsCard(t('api.statsTotalCredits'), formatNumber(d.totalCredits || 0, 2), 'info');
     html += '</div>';
     if (d.uptime !== undefined) {
       html += '<div class="stats-view-uptime"><i class="fa-solid fa-clock"></i> ' + escapeHtml(t('api.statsUptime')) + ': <strong>' + escapeHtml(formatUptime(d.uptime)) + '</strong></div>';
