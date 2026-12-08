@@ -3553,6 +3553,13 @@ details.fwd-detail-section[open] > summary.fwd-detail-title {
   font-family: var(--font-mono);
   font-size: 0.72rem;
 }
+/* The thinking mode sits under the effort chip in the Effort column, the way the
+   target model sits under the client model. */
+.fwd-thinking-mode {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+}
 .fwd-detail-error {
   margin-bottom: 0.75rem;
 }

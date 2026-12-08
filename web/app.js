@@ -8725,7 +8725,7 @@
       fwdEventsTotal = d.total || 0;
       renderForwardEvents(Array.isArray(d.items) ? d.items : []);
     } catch (e) {
-      body.innerHTML = '<tr class="fwd-empty-row"><td colspan="9" class="muted-text text-xs" style="padding:0.75rem;">' + escapeHtml(t('common.failed')) + '</td></tr>';
+      body.innerHTML = '<tr class="fwd-empty-row"><td colspan="10" class="muted-text text-xs" style="padding:0.75rem;">' + escapeHtml(t('common.failed')) + '</td></tr>';
     }
   }
 
@@ -8733,7 +8733,7 @@
     const body = $('fwdEventsBody');
     if (!body) return;
     if (!items.length) {
-      body.innerHTML = '<tr class="fwd-empty-row"><td colspan="9" class="muted-text text-xs" style="padding:0.75rem;">' + escapeHtml(t('forward.noEvents')) + '</td></tr>';
+      body.innerHTML = '<tr class="fwd-empty-row"><td colspan="10" class="muted-text text-xs" style="padding:0.75rem;">' + escapeHtml(t('forward.noEvents')) + '</td></tr>';
     } else {
       // A fresh page invalidates every retained event: uids are never reused, so
       // stale entries would otherwise accumulate for the life of the tab.
@@ -8784,6 +8784,7 @@
     return '<tr class="fwd-event-row" data-fwd-event="' + uid + '" tabindex="0" role="button" aria-expanded="false">' +
       '<td class="font-mono text-xs">' + escapeHtml(fwdFmtTime(e.time)) + '</td>' +
       '<td class="font-mono text-xs">' + model + '</td>' +
+      '<td class="text-xs">' + fwdEffortCell(e) + '</td>' +
       '<td class="text-xs">' + prov + '</td>' +
       '<td class="text-xs">' + fwdKeyCell(e) + '</td>' +
       '<td>' + badge + hint + '</td>' +
@@ -8792,7 +8793,30 @@
       '<td class="font-mono text-xs">' + escapeHtml(fwdFmtLatency(e.latencyMs)) + '</td>' +
       '<td class="fwd-chev"><i class="fa-solid fa-chevron-down" aria-hidden="true"></i></td>' +
       '</tr>' +
-      '<tr class="fwd-detail-row hidden" data-fwd-detail="' + uid + '"><td colspan="9"></td></tr>';
+      '<tr class="fwd-detail-row hidden" data-fwd-detail="' + uid + '"><td colspan="10"></td></tr>';
+  }
+
+  // fwdEffortCell shows the effort level a request ran with and, under it, the
+  // thinking mode. Both keep their wire spelling, like the session labels in the
+  // detail panel, so what the table shows is what an operator greps the logs for.
+  // A forwarded row describes the body sent upstream; a Kiro pool row describes
+  // the level the gateway applied, which Kiro only receives as a prompt hint (the
+  // tooltip says so). Empty when the request named neither, which is also how
+  // events recorded before the field existed look.
+  function fwdEffortCell(e) {
+    const r = e.reasoning;
+    if (!r) return '';
+    const hint = e.providerId === '__kiro_pool__' ? ' title="' + escapeAttr(t('forward.effortKiroHint')) + '"' : '';
+    const effort = r.effort ? '<span class="fwd-chip"' + hint + '>' + escapeHtml(r.effort) + '</span>' : '';
+    const mode = fwdThinkingText(r);
+    return effort + (mode ? '<span class="fwd-thinking-mode muted-text">' + escapeHtml(mode) + '</span>' : '');
+  }
+
+  // fwdThinkingText is the thinking mode, with its token budget when the request
+  // set one ("enabled · 4.1k").
+  function fwdThinkingText(r) {
+    if (!r || !r.thinking) return '';
+    return r.budget ? r.thinking + ' · ' + fwdFmtTokens(r.budget) : r.thinking;
   }
 
   function fwdTruncate(s, n) {
@@ -8946,6 +8970,19 @@
       ? escapeHtml(e.clientModel || '—') + ' <span class="muted-text">&rarr;</span> ' + escapeHtml(e.targetModel)
       : escapeHtml(e.clientModel || '—');
     overview.add(t('forward.detailModelRoute'), route);
+    // Reasoning settings, and the compat rules that changed them for the target:
+    // the thinking mode shown is the one the target received, so a rule that
+    // rewrote it is listed beside it.
+    const rs = e.reasoning;
+    if (rs && rs.effort) {
+      overview.add(t('forward.detailEffort'), mono(rs.effort) +
+        (isPool ? ' <span class="muted-text">' + escapeHtml(t('forward.effortKiroHint')) + '</span>' : ''));
+    }
+    if (rs && rs.thinking) overview.add(t('forward.detailThinking'), mono(fwdThinkingText(rs)));
+    if (Array.isArray(e.compat) && e.compat.length) {
+      overview.add(t('forward.detailCompat'), e.compat.map(c => '<span class="fwd-chip">' + escapeHtml(c) + '</span>').join(' ') +
+        ' <span class="muted-text">' + escapeHtml(t('forward.detailCompatHint')) + '</span>');
+    }
     overview.add(t('forward.detailProvider'), escapeHtml(e.providerName || fwdProviderNames[e.providerId] || e.providerId || '—'));
     if (e.connectionName) overview.add(t('forward.detailConnection'), escapeHtml(e.connectionName));
     if (e.accountLabel || e.accountId) overview.add(t('forward.detailAccount'), escapeHtml(e.accountLabel || e.accountId));
