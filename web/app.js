@@ -8196,6 +8196,19 @@
   let topIpsQuery = '';
   let topIpsCache = [];
   let topIpsTrustProxy = false;
+  // Sort and pager, the Stats-table header sort plus the provider list's pager.
+  // Like those, the sort and page size are remembered (they hide nothing); the
+  // page is not.
+  const TOP_IPS_SORTS = ['ip', 'ua', 'requests', 'okPct', 'tokens', 'avg', 'lastUsed'];
+  const topIpsSort = {
+    key: readListPref('kiro_top_ips_sort', TOP_IPS_SORTS, 'requests'),
+    desc: readListPref('kiro_top_ips_sort_dir', ['asc', 'desc'], 'desc') === 'desc'
+  };
+  const topIpsView = {
+    prefKey: 'kiro_top_ips',
+    pageSize: parseInt(readListPref('kiro_top_ips_page_size', LIST_PAGE_SIZES.map(String), '20'), 10),
+    page: 0
+  };
 
   // statsSortValue projects a provider row onto its sort key. tokens is derived
   // rather than stored, and lastUsed sorts unused providers last regardless of
@@ -8975,13 +8988,16 @@
   }
 
   // loadTopIps fetches the per-source-IP leaderboard for the selected range and
-  // renders it. Failures leave the previous table in place rather than blanking
-  // the panel. The range filter is server-side (an all-time aggregate cannot be
-  // re-cut by time), while the IP text filter is client-side over the fetched
-  // leaderboard, so typing never refetches.
+  // renders it. The range filter is server-side (an all-time aggregate cannot be
+  // re-cut by time); the text filter, the sort and the pager run client-side over
+  // the fetched rows, so typing, sorting and paging never refetch.
+  //
+  // Every IP in the range is fetched (limit 0), not a top slice: sorting by "last
+  // used" or filtering for an agent over the 50 busiest would silently miss the
+  // quiet caller that is the answer. The server caps its table at 5000 IPs.
   async function loadTopIps() {
     try {
-      const params = new URLSearchParams({ limit: '50' });
+      const params = new URLSearchParams({ limit: '0' });
       if (topIpsHours > 0) params.set('hours', String(topIpsHours));
       const res = await api('/top-ips?' + params.toString());
       if (!res.ok) throw new Error('http ' + res.status);
@@ -8994,21 +9010,100 @@
     renderTopIps();
   }
 
+  // ipSortKey turns an address into a fixed-width string that sorts in address
+  // order with a plain comparison: IPv4 first, octets zero-padded; then IPv6 with
+  // "::" expanded and every group padded to four hex digits. A text sort would put
+  // 14.x after 101.x, and a numeric collator misreads hex groups (0a00 < 0900).
+  function ipSortKey(addr) {
+    const a = String(addr || '').toLowerCase();
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(a)) return '4:' + a.split('.').map(o => o.padStart(3, '0')).join('.');
+    if (a.includes(':')) {
+      const halves = a.split('::');
+      const head = halves[0] ? halves[0].split(':') : [];
+      const tail = halves.length > 1 && halves[1] ? halves[1].split(':') : [];
+      const fill = halves.length > 1 ? Array(Math.max(0, 8 - head.length - tail.length)).fill('0') : [];
+      return '6:' + head.concat(fill, tail).map(g => g.padStart(4, '0')).join(':');
+    }
+    return '9:' + a;
+  }
+
+  // topIpSortValue projects an IP row onto a sort key. null is "no value" (no
+  // agent recorded, no request to average) and sorts last in both directions,
+  // so reversing a column never brings the blanks to the top.
+  function topIpSortValue(ip, key) {
+    switch (key) {
+      case 'ip': return ipSortKey(ip.ip);
+      case 'ua': {
+        const first = (ip.agents || [])[0];
+        return first && first.ua ? first.ua : null;
+      }
+      case 'okPct': return ip.requests ? (ip.success || 0) / ip.requests : null;
+      case 'tokens': return ip.totalTokens || 0;
+      case 'avg': return ip.requests ? (ip.avgLatencyMs || 0) : null;
+      case 'lastUsed': return ip.lastUsed || null;
+      default: return ip.requests || 0;
+    }
+  }
+
+  // sortedTopIps orders rows by the active column. Ties fall back to request
+  // volume, then the address, so equal rows keep their place across renders.
+  // Agent strings use a numeric collator, so claude-cli/2.1.99 sorts before 2.1.280.
+  function sortedTopIps(rows) {
+    const key = topIpsSort.key;
+    const dir = topIpsSort.desc ? -1 : 1;
+    const coll = new Intl.Collator(appLocale(), { numeric: true, sensitivity: 'base' });
+    return rows.slice().sort((a, b) => {
+      const av = topIpSortValue(a, key);
+      const bv = topIpSortValue(b, key);
+      if (av === null || bv === null) {
+        if (av !== bv) return av === null ? 1 : -1;
+      } else {
+        const c = key === 'ip' ? (av < bv ? -1 : av > bv ? 1 : 0)
+          : typeof av === 'string' ? coll.compare(av, bv) : av - bv;
+        if (c) return c * dir;
+      }
+      return (b.requests || 0) - (a.requests || 0) || coll.compare(a.ip || '', b.ip || '');
+    });
+  }
+
+  function setTopIpsSort(key) {
+    if (!TOP_IPS_SORTS.includes(key)) return;
+    if (key === topIpsSort.key) {
+      topIpsSort.desc = !topIpsSort.desc;
+    } else {
+      topIpsSort.key = key;
+      // Text reads best A→Z; every numeric column reads best largest-first.
+      topIpsSort.desc = key !== 'ip' && key !== 'ua';
+    }
+    writeListPref('kiro_top_ips_sort', topIpsSort.key);
+    writeListPref('kiro_top_ips_sort_dir', topIpsSort.desc ? 'desc' : 'asc');
+    topIpsView.page = 0;
+    renderTopIps();
+  }
+
   function renderTopIps() {
     const body = $('topIpsBody');
     if (!body) return;
+    // The rows the popover points into are about to be replaced.
+    closeTopIpAgents(false);
     const note = $('statsTopIpsNote');
     if (note) note.textContent = topIpsTrustProxy ? t('stats.topIpsProxyOn') : '';
     const q = topIpsQuery.trim().toLowerCase();
     // The filter matches the agent too: "which IPs run curl" is as common a
     // question as "what is 1.2.3.4".
-    const ips = q ? topIpsCache.filter(ip => (ip.ip || '').toLowerCase().includes(q) ||
-      (ip.agents || []).some(a => (a.ua || '').toLowerCase().includes(q))) : topIpsCache;
+    const ips = sortedTopIps(q ? topIpsCache.filter(ip => (ip.ip || '').toLowerCase().includes(q) ||
+      (ip.agents || []).some(a => (a.ua || '').toLowerCase().includes(q))) : topIpsCache);
     // A server that predates agent tracking sends no `agents` key at all; the
     // column stays hidden there rather than showing a row of dashes that reads
     // as "these callers sent no User-Agent".
     const showUa = topIpsCache.some(ip => Array.isArray(ip.agents));
     qsa('#topIpsTable .top-ips-ua-col').forEach(th => { th.hidden = !showUa; });
+    qsa('#topIpsTable th[data-ips-sort]').forEach(th => {
+      const active = th.dataset.ipsSort === topIpsSort.key;
+      th.classList.toggle('sorted', active);
+      th.classList.toggle('desc', active && topIpsSort.desc);
+      th.setAttribute('aria-sort', active ? (topIpsSort.desc ? 'descending' : 'ascending') : 'none');
+    });
     const cols = showUa ? 7 : 6;
     const countEl = $('topIpsCount');
     if (countEl) {
@@ -9016,16 +9111,18 @@
         ? t('stats.topIpsCountFiltered', String(ips.length), String(topIpsCache.length))
         : t('stats.topIpsCount', String(ips.length));
     }
+    const pg = listPage(topIpsView, ips);
+    updateListPager('topIps', topIpsView, ips.length, pg);
     if (!ips.length) {
       body.innerHTML = '<tr><td colspan="' + cols + '" class="muted-text" style="padding:1rem;text-align:center;">' +
         escapeHtml(q ? t('stats.topIpsNoMatch') : t('stats.topIpsEmpty')) + '</td></tr>';
       return;
     }
-    body.innerHTML = ips.map(ip => {
+    body.innerHTML = pg.pageItems.map(ip => {
       const ok = ip.requests ? (100 * (ip.success || 0) / ip.requests) : -1;
       return '<tr>' +
         '<td><span class="stats-name font-mono">' + escapeHtml(ip.ip || '—') + '</span></td>' +
-        (showUa ? '<td class="top-ips-ua">' + topIpAgentsHtml(ip.agents || []) + '</td>' : '') +
+        (showUa ? '<td class="top-ips-ua">' + topIpAgentsHtml(ip) + '</td>' : '') +
         '<td class="num">' + escapeHtml(formatNum(ip.requests || 0)) + '</td>' +
         '<td class="num">' + escapeHtml(fwdFmtPct(ok)) + '</td>' +
         '<td class="num">' + escapeHtml(ip.totalTokens ? formatNum(ip.totalTokens) : '—') + '</td>' +
@@ -9035,22 +9132,120 @@
     }).join('');
   }
 
-  // topIpAgentsHtml renders the agents one IP presented: the most recently seen
-  // one in full (it is what the caller runs today), the rest behind a "+N" chip.
-  // The tooltip lists every agent with its count, labelled all-time, because the
-  // server keeps agent counts per IP, not per time bucket.
+  // topIpAgentsHtml renders the agents one IP presented: the busiest one (what
+  // the caller mostly runs) cut to the column, the rest behind a "+N" chip. The
+  // whole cell is a button opening the full list, even for a single agent, whose
+  // string is often longer than the column.
   function uaLabel(ua) {
     return ua ? ua : t('stats.uaNone');
   }
-  function topIpAgentsHtml(agents) {
+  function topIpAgentsHtml(ip) {
+    const agents = ip.agents || [];
     if (!agents.length) return '<span class="muted-text">—</span>';
-    const tip = agents.map(a => uaLabel(a.ua) + ' — ' +
-      t('stats.uaSeen', formatInt(a.requests || 0), a.lastUsed ? fwdFmtWhen(a.lastUsed) : '—')).join('\n');
     const first = agents[0];
-    return '<span class="top-ips-ua-cell" title="' + escapeAttr(tip) + '">' +
+    return '<button type="button" class="top-ips-ua-btn" data-ip-agents="' + escapeAttr(ip.ip || '') + '"' +
+      ' aria-haspopup="dialog" aria-expanded="false" title="' + escapeAttr(t('stats.uaShowAll')) + '">' +
       '<span class="top-ips-ua-main font-mono' + (first.ua ? '' : ' muted-text') + '">' + escapeHtml(uaLabel(first.ua)) + '</span>' +
       (agents.length > 1 ? '<span class="fwd-chip">+' + (agents.length - 1) + '</span>' : '') +
-      '</span>';
+      '</button>';
+  }
+
+  // ---- User-Agent popover ----
+  // One fixed-position element on <body>: the table sits in a horizontal scroller
+  // that would clip anything positioned inside it. It shows a snapshot of one IP
+  // and closes whenever the rows behind it are redrawn, the route changes, or its
+  // trigger scrolls out of view, so it never points at a row that is gone.
+  let topIpAgentsPop = null;
+  let topIpAgentsTrigger = null;
+
+  function topIpAgentsPopHtml(ip) {
+    const q = topIpsQuery.trim().toLowerCase();
+    const agents = ip.agents || [];
+    const items = agents.map(a => {
+      const match = q && (a.ua || '').toLowerCase().includes(q);
+      return '<li class="ua-pop-item' + (match ? ' is-match' : '') + '">' +
+        '<div class="ua-pop-ua font-mono' + (a.ua ? '' : ' muted-text') + '">' + escapeHtml(uaLabel(a.ua)) + '</div>' +
+        '<div class="ua-pop-meta text-xs muted-text"' + (a.lastUsed ? ' title="' + escapeAttr(fwdFmtWhen(a.lastUsed)) + '"' : '') + '>' +
+          escapeHtml(t('stats.uaSeen', formatInt(a.requests || 0), a.lastUsed ? fmtAgo(a.lastUsed) : '—')) +
+        '</div>' +
+      '</li>';
+    }).join('');
+    // Agents are not kept per time bucket: a windowed view can only say which
+    // agents were seen in it, so say so when a window is selected.
+    const note = topIpsHours > 0
+      ? '<p class="ua-pop-note text-xs muted-text">' + escapeHtml(t('stats.uaPopWindowNote')) + '</p>'
+      : '';
+    return '<div class="ua-pop-head">' +
+        '<div class="ua-pop-title">' +
+          '<span class="font-mono">' + escapeHtml(ip.ip || '—') + '</span>' +
+          (agents.length > 1 ? '<span class="text-xs muted-text">' + escapeHtml(t('stats.uaPopCount', String(agents.length))) + '</span>' : '') +
+        '</div>' +
+        '<button type="button" class="btn btn-ghost btn-xs ua-pop-close" data-ua-pop-close' +
+          ' aria-label="' + escapeAttr(t('common.close')) + '" title="' + escapeAttr(t('common.close')) + '">' +
+          '<i class="fa-solid fa-xmark" aria-hidden="true"></i></button>' +
+      '</div>' +
+      '<ul class="ua-pop-list">' + items + '</ul>' + note;
+  }
+
+  function placeTopIpAgents() {
+    const pop = topIpAgentsPop;
+    const trigger = topIpAgentsTrigger;
+    if (!pop || pop.hidden || !trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    // A trigger scrolled out of sight leaves a popover pointing at nothing.
+    if (!trigger.isConnected || rect.bottom < 0 || rect.top > window.innerHeight) {
+      closeTopIpAgents(false);
+      return;
+    }
+    const gap = 6;
+    // Measure at the natural height, not the cap left by the last placement.
+    pop.style.maxHeight = '';
+    const width = Math.min(pop.offsetWidth, window.innerWidth - 16);
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    const below = window.innerHeight - rect.bottom - gap;
+    const above = rect.top - gap;
+    const openUp = below < pop.offsetHeight && above > below;
+    pop.style.left = Math.round(left) + 'px';
+    pop.style.maxHeight = Math.round(Math.max(120, (openUp ? above : below) - 8)) + 'px';
+    pop.style.top = openUp ? 'auto' : Math.round(rect.bottom + gap) + 'px';
+    pop.style.bottom = openUp ? Math.round(window.innerHeight - rect.top + gap) + 'px' : 'auto';
+  }
+
+  function openTopIpAgents(trigger) {
+    const ip = topIpsCache.find(x => (x.ip || '') === trigger.dataset.ipAgents);
+    if (!ip) return;
+    closeTopIpAgents(false);
+    if (!topIpAgentsPop) {
+      topIpAgentsPop = document.createElement('div');
+      topIpAgentsPop.id = 'topIpsAgentsPop';
+      topIpAgentsPop.className = 'ua-pop';
+      topIpAgentsPop.setAttribute('role', 'dialog');
+      topIpAgentsPop.tabIndex = -1;
+      topIpAgentsPop.hidden = true;
+      document.body.appendChild(topIpAgentsPop);
+    }
+    const pop = topIpAgentsPop;
+    pop.setAttribute('aria-label', t('stats.uaPopTitle', ip.ip || ''));
+    pop.innerHTML = topIpAgentsPopHtml(ip);
+    pop.hidden = false;
+    topIpAgentsTrigger = trigger;
+    trigger.setAttribute('aria-expanded', 'true');
+    placeTopIpAgents();
+    // Focus moves in so a screen reader reads the list and Escape lands here;
+    // closing hands it back to the trigger.
+    pop.focus({ preventScroll: true });
+  }
+
+  function closeTopIpAgents(restoreFocus) {
+    const pop = topIpAgentsPop;
+    if (!pop || pop.hidden) return;
+    pop.hidden = true;
+    const trigger = topIpAgentsTrigger;
+    topIpAgentsTrigger = null;
+    if (trigger) {
+      trigger.setAttribute('aria-expanded', 'false');
+      if (restoreFocus && trigger.isConnected) trigger.focus();
+    }
   }
 
   function openTopIps() {
@@ -9320,10 +9515,13 @@
 
     // Callers-by-IP tab: the range refetches (the time cut happens server-side),
     // the IP filter re-renders from the cached leaderboard without refetching.
+    // A new range or filter is a new list, so both go back to page 1; a refresh
+    // keeps the page (listPage clamps it if the list shrank).
     const ipsRange = $('topIpsRangeSelect');
     if (ipsRange) {
       ipsRange.addEventListener('change', () => {
         topIpsHours = parseInt(ipsRange.value, 10) || 0;
+        topIpsView.page = 0;
         loadTopIps();
       });
     }
@@ -9331,11 +9529,84 @@
     if (ipsFilter) {
       ipsFilter.addEventListener('input', () => {
         topIpsQuery = ipsFilter.value;
+        topIpsView.page = 0;
         renderTopIps();
       });
     }
     const ipsRefresh = $('topIpsRefreshBtn');
     if (ipsRefresh) ipsRefresh.addEventListener('click', loadTopIps);
+
+    // Header sort and the agent popover trigger, delegated: the body is rebuilt on
+    // every render, the header is static.
+    const ipsTable = $('topIpsTable');
+    if (ipsTable) {
+      ipsTable.addEventListener('click', e => {
+        const th = e.target.closest('th[data-ips-sort]');
+        if (th) { setTopIpsSort(th.dataset.ipsSort); return; }
+        const trigger = e.target.closest('[data-ip-agents]');
+        if (!trigger) return;
+        if (topIpAgentsTrigger === trigger) closeTopIpAgents(true);
+        else openTopIpAgents(trigger);
+      });
+      ipsTable.addEventListener('keydown', e => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        const th = e.target.closest('th[data-ips-sort]');
+        if (!th) return;
+        e.preventDefault();
+        setTopIpsSort(th.dataset.ipsSort);
+      });
+    }
+    const ipsPageSize = $('topIpsPageSize');
+    if (ipsPageSize) {
+      ipsPageSize.value = String(topIpsView.pageSize);
+      syncCustomSelect(ipsPageSize);
+      ipsPageSize.addEventListener('change', () => {
+        const n = parseInt(ipsPageSize.value, 10);
+        if (!LIST_PAGE_SIZES.includes(n)) return;
+        // Keep the first visible row on screen rather than jumping to page 1.
+        const first = topIpsView.page * topIpsView.pageSize;
+        topIpsView.pageSize = n;
+        topIpsView.page = Math.floor(first / n);
+        writeListPref('kiro_top_ips_page_size', n);
+        renderTopIps();
+      });
+    }
+    const ipsPager = $('topIpsPager');
+    if (ipsPager) {
+      ipsPager.addEventListener('click', e => {
+        const btn = e.target.closest('[data-list-page]');
+        if (!btn || btn.disabled) return;
+        topIpsView.page += btn.dataset.listPage === 'next' ? 1 : -1;
+        renderTopIps();
+        // Turning a page from the pager at the bottom lands on the first row.
+        const card = ipsPager.closest('.card');
+        if (card && card.getBoundingClientRect().top < 0) card.scrollIntoView({ block: 'start' });
+      });
+    }
+    // The popover closes on a click outside it, Escape, Tab out of it, the close
+    // button, or a route change; it follows its trigger on scroll and resize.
+    document.addEventListener('click', e => {
+      if (!topIpAgentsPop || topIpAgentsPop.hidden) return;
+      if (e.target.closest('[data-ua-pop-close]')) { closeTopIpAgents(true); return; }
+      if (e.target.closest('#topIpsAgentsPop') || e.target.closest('[data-ip-agents]')) return;
+      closeTopIpAgents(false);
+    });
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Escape' || !topIpAgentsPop || topIpAgentsPop.hidden) return;
+      e.preventDefault();
+      closeTopIpAgents(true);
+    });
+    document.addEventListener('focusout', e => {
+      if (!topIpAgentsPop || topIpAgentsPop.hidden || !topIpAgentsPop.contains(e.target)) return;
+      const next = e.relatedTarget;
+      if (next && (topIpAgentsPop.contains(next) || next === topIpAgentsTrigger)) return;
+      // A null relatedTarget is a click on plain text or the page; the click
+      // handler above decides that one.
+      if (next) closeTopIpAgents(false);
+    });
+    window.addEventListener('scroll', placeTopIpAgents, true);
+    window.addEventListener('resize', placeTopIpAgents);
+    window.addEventListener('hashchange', () => closeTopIpAgents(false));
   }
 
   // Client models in the event log, from the last events response.

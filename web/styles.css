@@ -2959,6 +2959,114 @@ img.brand-icon {
   white-space: nowrap;
   min-width: 0;
 }
+/* The cell is a button that opens the full agent list. It keeps the look of
+   plain cell text; the chip and a dotted underline on hover mark it clickable. */
+.top-ips-ua-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0.125rem 0.25rem;
+  margin: -0.125rem -0.25rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.top-ips-ua-btn:hover .top-ips-ua-main {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.top-ips-ua-btn:hover .fwd-chip,
+.top-ips-ua-btn[aria-expanded="true"] .fwd-chip {
+  border-color: var(--foreground);
+}
+.top-ips-ua-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+/* Sortable headers are focusable (Enter sorts), so they need a visible focus. */
+#topIpsTable th[data-ips-sort]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+  color: var(--foreground);
+}
+/* The agent list for one IP. Fixed to the viewport (the table scrolls sideways
+   and would clip it) and placed by placeTopIpAgents. Same surface as the other
+   popovers; the dialog layer (100-200) is above page content only. */
+.ua-pop {
+  position: fixed;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  width: min(30rem, calc(100vw - 16px));
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+}
+.ua-pop[hidden] {
+  display: none;
+}
+.ua-pop:focus {
+  outline: none;
+}
+.ua-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0 0 0.375rem 0.25rem;
+  border-bottom: 1px solid var(--border);
+}
+.ua-pop-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-width: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ua-pop-list {
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.ua-pop-item {
+  padding: 0.5rem 0.25rem;
+  border-radius: var(--radius-sm);
+}
+.ua-pop-item + .ua-pop-item {
+  border-top: 1px solid var(--border);
+}
+.ua-pop-item.is-match {
+  background: var(--muted);
+}
+/* The whole string, wrapped: seeing it uncut is the point of the popover. */
+.ua-pop-ua {
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.ua-pop-meta {
+  margin-top: 0.125rem;
+}
+.ua-pop-note {
+  margin: 0.375rem 0 0;
+  padding: 0.375rem 0.25rem 0;
+  border-top: 1px solid var(--border);
+}
 /* Provider and route list toolbar: the shared .toolbar row (Accounts, API keys),
    spaced from the hint text above it. Cards below carry their own top margin. */
 .list-toolbar {

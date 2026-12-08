@@ -1401,19 +1401,39 @@
           <div class="stats-table-scroll">
             <table class="stats-table" id="topIpsTable">
               <thead>
+                <!-- Column headers sort, as on the Stats table: click (or Enter) once for
+                     the natural direction, again to reverse. -->
                 <tr>
-                  <th data-i18n="stats.colIp"></th>
+                  <th data-ips-sort="ip" tabindex="0" data-i18n="stats.colIp"></th>
                   <!-- Shown only once the server reports agents (renderTopIps). -->
-                  <th class="top-ips-ua-col" data-i18n="stats.colUserAgent" hidden></th>
-                  <th class="num" data-i18n="stats.colRequests"></th>
-                  <th class="num" data-i18n="stats.colOkPct"></th>
-                  <th class="num" data-i18n="stats.colTokens"></th>
-                  <th class="num" data-i18n="stats.colAvg"></th>
-                  <th class="num" data-i18n="stats.colLastUsed"></th>
+                  <th class="top-ips-ua-col" data-ips-sort="ua" tabindex="0" data-i18n="stats.colUserAgent" hidden></th>
+                  <th class="num" data-ips-sort="requests" tabindex="0" data-i18n="stats.colRequests"></th>
+                  <th class="num" data-ips-sort="okPct" tabindex="0" data-i18n="stats.colOkPct"></th>
+                  <th class="num" data-ips-sort="tokens" tabindex="0" data-i18n="stats.colTokens"></th>
+                  <th class="num" data-ips-sort="avg" tabindex="0" data-i18n="stats.colAvg"></th>
+                  <th class="num" data-ips-sort="lastUsed" tabindex="0" data-i18n="stats.colLastUsed"></th>
                 </tr>
               </thead>
               <tbody id="topIpsBody"></tbody>
             </table>
+          </div>
+          <!-- Same pager as the provider and route lists; static for the same reason
+               (the page-size select is enhanced once). -->
+          <div class="list-pager" id="topIpsPager" hidden>
+            <button class="btn btn-outline btn-sm" type="button" data-list-page="prev"
+              data-i18n-aria-label="apiKeys.prev" data-i18n-title="apiKeys.prev"><i
+                class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
+            <span class="text-xs muted-text" id="topIpsPageInfo" aria-live="polite"></span>
+            <button class="btn btn-outline btn-sm" type="button" data-list-page="next"
+              data-i18n-aria-label="apiKeys.next" data-i18n-title="apiKeys.next"><i
+                class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+            <span class="text-xs muted-text" data-i18n="upstreams.pageSize"></span>
+            <select id="topIpsPageSize" class="w-20!" data-i18n-aria-label="upstreams.pageSize">
+              <option value="10">10</option>
+              <option value="20">20</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+            </select>
           </div>
         </div>
       </div>
