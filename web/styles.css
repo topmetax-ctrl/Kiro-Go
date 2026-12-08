@@ -478,8 +478,14 @@ select.custom-select-native {
   width: 100%;
   min-width: 0;
 }
-.toolbar .custom-select {
+.toolbar .custom-select,
+.card-actions .custom-select {
   flex: 0 0 auto;
+  /* At least the width the select's w-N class asks for (enhanceCustomSelect),
+     growing for a longer label (other languages) instead of cutting it off. */
+  width: auto;
+  min-width: var(--cs-width, 100%);
+  max-width: 100%;
 }
 #filterStatusSelect.custom-select-native + .custom-select,
 .custom-select-filter {
@@ -624,6 +630,36 @@ select.custom-select-native {
 .custom-select-option:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+/* Options with a second line (data-sub) and a figure on the right (data-hint). */
+.custom-select-option--rich {
+  align-items: baseline;
+  gap: 0.75rem;
+}
+.custom-select-option-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.custom-select-option-sub {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: 0.72rem;
+  color: var(--muted-foreground);
+}
+.custom-select-option-hint {
+  flex: none;
+  margin-left: auto;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+.custom-select-option--rich.is-selected::after {
+  margin-left: 0.25rem;
+}
+/* The typed-text entry of a free-text select sits apart from the list. */
+.custom-select-option--free {
+  border-bottom: 1px solid var(--border);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
 }
 
 /* Form groups */
@@ -1207,8 +1243,18 @@ label:has(> .switch) > span {
   display: flex;
   flex-direction: column;
 }
-.app-main > .container {
+/* The open panel takes the spare height, so the footer stays at the bottom of
+   a short page. Closed panels are display:none and take nothing. */
+.app-main > .tab-content {
   flex: 1 0 auto;
+}
+/* Room for the floating scroll pill (SCROLL_NAV_ROOM in app.js). A spacer after
+   the app, not padding inside it: a box stretched to min-height:100vh would
+   absorb padding, and the pill would then flip on and off. */
+body.scroll-nav-on::after {
+  content: "";
+  display: block;
+  height: 64px;
 }
 .sidebar-toggle {
   display: none;
@@ -1361,12 +1407,17 @@ img.brand-icon {
   padding: 1.5rem;
 }
 
-/* Stats grid */
+/* Kiro pool summary at the top of Accounts > Pool. The panel's own gap spaces
+   it from the card below, so it carries no margin. */
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0.625rem;
-  margin-bottom: 1.125rem;
+}
+@media (max-width: 1024px) {
+  .stats-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 @media (max-width: 640px) {
   .stats-grid {
@@ -3202,15 +3253,232 @@ img.brand-icon {
 .conn-preview-ready { color: #16a34a; }
 .conn-preview-ambiguous { color: #d97706; }
 .conn-preview-duplicate, .conn-preview-invalid { color: var(--muted-foreground); }
-.fwd-stats-grid {
+/* KPI strip: the last-60-minutes row on Activity and the range totals on Stats,
+   each naming its own window. Text keeps the text colors; the swatches and bar
+   carry identity. */
+.fwd-kpi {
+  margin-top: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.fwd-kpi-row {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 1rem;
-  margin: 0.75rem 0 1rem;
+  grid-template-columns: 8.5rem 11rem minmax(0, 1fr);
+  align-items: center;
+  gap: 0.5rem 1.25rem;
+  padding: 0.85rem 1rem;
+}
+.fwd-kpi-row + .fwd-kpi-row {
+  border-top: 1px solid var(--border);
+}
+.fwd-kpi-scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.fwd-kpi-main {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.fwd-kpi-num {
+  font-size: 1.6rem;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+.fwd-kpi-unit {
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+.fwd-kpi-detail {
+  min-width: 0;
+}
+.fwd-share {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--muted);
+}
+.fwd-share-seg {
+  min-width: 3px;
+  background: var(--bc);
+}
+.fwd-kpi-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 1rem;
+  margin-top: 0.55rem;
+  font-size: 0.75rem;
+}
+.fwd-kpi-li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  white-space: nowrap;
+}
+.fwd-kpi-li b,
+.fwd-pcts b {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.fwd-kpi-avg {
+  margin-left: auto;
+}
+.fwd-kpi-recent {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.55rem;
+}
+.fwd-kpi-metrics,
+.fwd-pcts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1rem;
+  font-size: 0.8125rem;
+}
+.fwd-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.1rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.fwd-state i {
+  color: var(--success);
+}
+.fwd-state--alert {
+  border-color: color-mix(in srgb, var(--destructive) 55%, transparent);
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+}
+.fwd-state--alert i {
+  color: var(--destructive);
+}
+.fwd-spark-btn {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.fwd-spark-btn:hover {
+  background: var(--secondary);
+}
+.fwd-spark-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.fwd-spark {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  height: 1.5rem;
+}
+.fwd-spark svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.fwd-spark-btn > i {
+  font-size: 0.7rem;
+  color: var(--muted-foreground);
+  transition: transform 0.15s ease;
+}
+.fwd-spark-btn[aria-expanded="true"] > i {
+  transform: rotate(180deg);
+}
+.fwd-kpi-chart {
+  padding: 0.75rem 1rem 0.85rem;
+  border-top: 1px solid var(--border);
+}
+.fwd-kpi-link {
+  display: inline-block;
+  margin-top: 0.4rem;
+  color: var(--muted-foreground);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+/* "More" menu in the Activity header (reset lives here). */
+.fwd-more {
+  position: relative;
+  display: inline-flex;
+}
+.fwd-more-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  width: 16rem;
+  padding: 0.3rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+}
+.fwd-more-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.5rem 0.6rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--destructive);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.fwd-more-item:hover,
+.fwd-more-item:focus-visible {
+  outline: none;
+  background: var(--accent);
+}
+.fwd-more-note {
+  margin: 0;
+  padding: 0.1rem 0.6rem 0.4rem;
+  font-size: 0.72rem;
+  color: var(--muted-foreground);
 }
 @media (max-width: 720px) {
-  .fwd-stats-grid {
-    grid-template-columns: repeat(2, 1fr);
+  .fwd-kpi-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
+  }
+  .fwd-kpi-avg {
+    margin-left: 0;
+  }
+  .card-actions.fwd-card-actions {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 0.75rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fwd-spark-btn > i {
+    transition: none;
   }
 }
 .fwd-chart-card {
@@ -3224,13 +3492,15 @@ img.brand-icon {
 .fwd-events-scroll {
   /* Lets an open detail row size itself to the visible width (100cqw) instead of
      the full table width, so on a phone it is not cut off by the table's
-     horizontal scroll. */
+     horizontal scroll. The page scrolls the log vertically; a second scroll
+     area inside the page made the rows hard to reach. */
   container-type: inline-size;
-  max-height: 55vh;
-  overflow-y: auto;
   /* The usage columns keep the table wider than a phone viewport; scroll the
      table itself rather than clip a column. */
   overflow-x: auto;
+  /* Containing block for the cells' absolutely placed screen-reader labels;
+     without it they escape the scroll box and widen the whole page. */
+  position: relative;
   margin-top: 0.5rem;
 }
 .fwd-events-table {
@@ -3245,15 +3515,12 @@ img.brand-icon {
   white-space: nowrap;
 }
 .fwd-events-table th {
-  position: sticky;
-  top: 0;
   background: var(--card, #fff);
   font-size: 0.72rem;
   text-transform: uppercase;
   letter-spacing: 0.03em;
   font-weight: 600;
   color: var(--muted-foreground, #64748b);
-  z-index: 1;
 }
 .fwd-events-table td:nth-child(2) {
   white-space: normal;
@@ -3297,9 +3564,6 @@ img.brand-icon {
 }
 .scope-tag--range {
   color: var(--foreground);
-}
-.scope-line + .fwd-stats-grid {
-  margin-top: 0.5rem;
 }
 /* IN cell: the total input (struck through once a cache read is involved, like
    an old price) with the hit rate beside it, and below it the active input in
@@ -3552,6 +3816,13 @@ details.fwd-detail-section[open] > summary.fwd-detail-title {
   background: var(--muted);
   font-family: var(--font-mono);
   font-size: 0.72rem;
+}
+/* The thinking mode sits under the effort chip in the Effort column, the way the
+   target model sits under the client model. */
+.fwd-thinking-mode {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
 }
 .fwd-detail-error {
   margin-bottom: 0.75rem;
@@ -4378,6 +4649,20 @@ details.fwd-detail-section[open] > summary.fwd-detail-title {
     padding: 0;
     height: 2.5rem;
   }
+  /* A select and the Stats provider filter take a full row: in a third of the
+     row their labels overflow into the next cell. The select's w-N width is a
+     desktop minimum only. */
+  .card-actions .custom-select {
+    width: 100%;
+    min-width: 0;
+  }
+  .card-actions > .custom-select,
+  .card-actions > .stats-pf {
+    grid-column: 1 / -1;
+  }
+  .card-actions > .stats-pf > .btn {
+    width: 100%;
+  }
   .card-actions > .btn .btn-text {
     display: none;
   }
@@ -4594,10 +4879,9 @@ details.fwd-detail-section[open] > summary.fwd-detail-title {
   #mainPage.sidebar-open .sidebar-backdrop {
     display: block;
   }
+  /* Room for the floating sidebar toggle above the open panel. */
   .app-main {
     margin-left: 0;
-  }
-  .container {
     padding-top: 3.75rem;
   }
 }
@@ -5324,10 +5608,31 @@ body.modal-open .scroll-nav {
 }
 .bc-x {
   grid-column: 2;
-  display: flex;
-  justify-content: space-between;
+  position: relative;
+  height: 1rem;
   font-size: 0.7rem;
   color: var(--muted-foreground);
+}
+/* Each label is centred under its bar; the first and last stay inside the plot. */
+.bc-x-tick {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.bc-x-start {
+  transform: none;
+}
+.bc-x-end {
+  transform: translateX(-100%);
+}
+/* The middle of the y scale, labelled on the axis. */
+.bc-mid {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  border-top: 1px dashed var(--border);
+  pointer-events: none;
 }
 .bc-legend {
   grid-column: 2;

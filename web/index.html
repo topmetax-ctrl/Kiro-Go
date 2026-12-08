@@ -144,78 +144,76 @@
     </aside>
 
     <div class="app-main">
-    <div class="container">
-      <!-- Stats summary -->
-      <div class="stats-grid">
-        <div class="stat-card">
-          <div class="stat-card-title" data-i18n="stats.accounts"></div>
-          <div class="stat-body">
-            <div class="stat-main">
-              <div class="stat-value" id="statAccounts">0</div>
-              <div class="stat-sub">
-                <span class="stat-sub-sec"><span class="stat-value-sm" id="statCredits">0</span> <span
-                    class="stat-label" data-i18n="stats.credits"></span></span>
-              </div>
-            </div>
-            <i class="fa-solid fa-users stat-icon" aria-hidden="true"></i>
-          </div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-card-title" data-i18n="stats.requests"></div>
-          <div class="stat-body">
-            <div class="stat-main">
-              <div class="stat-value" id="statRequests">0</div>
-              <div class="stat-sub">
-                <span class="stat-sub-sec"><span class="stat-value-sm" id="statTokens">0</span> <span class="stat-label"
-                    data-i18n="stats.tokens"></span></span>
-              </div>
-            </div>
-            <i class="fa-solid fa-route stat-icon" aria-hidden="true"></i>
-          </div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-card-title" data-i18n="stats.success"></div>
-          <div class="stat-body">
-            <div class="stat-main">
-              <div class="stat-value" id="statSuccess">0</div>
-              <div class="stat-sub"><span class="stat-label" data-i18n="stats.completed"></span></div>
-            </div>
-            <i class="fa-solid fa-circle-check stat-icon" aria-hidden="true"></i>
-          </div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-card-title" data-i18n="stats.failed"></div>
-          <div class="stat-body">
-            <div class="stat-main">
-              <div class="stat-value stat-value--danger" id="statFailed">0</div>
-              <div class="stat-sub">
-                <span class="stat-label" data-i18n="stats.errors"></span>
-              </div>
-            </div>
-            <i class="fa-solid fa-circle-xmark stat-icon stat-icon--danger" aria-hidden="true"></i>
-          </div>
-        </div>
-      </div>
-
-        <div class="stat-card">
-          <div class="stat-card-title" data-i18n="stats.webSearchUses"></div>
-          <div class="stat-body">
-            <div class="stat-main">
-              <div class="stat-value" id="statWebSearchUses">0</div>
-              <div class="stat-sub">
-                <span class="stat-sub-sec"><span class="stat-value-sm" id="statWebSearchExecs">0</span> <span
-                    class="stat-label" data-i18n="stats.backendExecs"></span></span>
-                <span class="stat-sub-sec" style="margin-left:0.5rem"><span class="stat-value-sm" id="statWebSearchCache">0</span> <span
-                    class="stat-label" data-i18n="stats.cacheHits"></span></span>
-              </div>
-            </div>
-            <i class="fa-solid fa-magnifying-glass stat-icon" aria-hidden="true"></i>
-          </div>
-        </div>
-      </div>
-
       <!-- Accounts tab -->
       <div id="tabAccounts" class="tab-content">
+        <!-- Kiro pool summary: accounts and credits belong to the pool, so the
+             strip lives on this page instead of above every view. -->
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-card-title" data-i18n="stats.accounts"></div>
+            <div class="stat-body">
+              <div class="stat-main">
+                <div class="stat-value" id="statAccounts">0</div>
+                <div class="stat-sub">
+                  <span class="stat-sub-sec"><span class="stat-value-sm" id="statCredits">0</span> <span
+                      class="stat-label" data-i18n="stats.credits"></span></span>
+                </div>
+              </div>
+              <i class="fa-solid fa-users stat-icon" aria-hidden="true"></i>
+            </div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-card-title" data-i18n="stats.requests"></div>
+            <div class="stat-body">
+              <div class="stat-main">
+                <div class="stat-value" id="statRequests">0</div>
+                <div class="stat-sub">
+                  <span class="stat-sub-sec"><span class="stat-value-sm" id="statTokens">0</span> <span class="stat-label"
+                      data-i18n="stats.tokens"></span></span>
+                </div>
+              </div>
+              <i class="fa-solid fa-route stat-icon" aria-hidden="true"></i>
+            </div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-card-title" data-i18n="stats.success"></div>
+            <div class="stat-body">
+              <div class="stat-main">
+                <div class="stat-value" id="statSuccess">0</div>
+                <div class="stat-sub"><span class="stat-label" data-i18n="stats.completed"></span></div>
+              </div>
+              <i class="fa-solid fa-circle-check stat-icon" aria-hidden="true"></i>
+            </div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-card-title" data-i18n="stats.failed"></div>
+            <div class="stat-body">
+              <div class="stat-main">
+                <div class="stat-value stat-value--danger" id="statFailed">0</div>
+                <div class="stat-sub">
+                  <span class="stat-label" data-i18n="stats.errors"></span>
+                </div>
+              </div>
+              <i class="fa-solid fa-circle-xmark stat-icon stat-icon--danger" aria-hidden="true"></i>
+            </div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-card-title" data-i18n="stats.webSearchUses"></div>
+            <div class="stat-body">
+              <div class="stat-main">
+                <div class="stat-value" id="statWebSearchUses">0</div>
+                <div class="stat-sub">
+                  <span class="stat-sub-sec"><span class="stat-value-sm" id="statWebSearchExecs">0</span> <span
+                      class="stat-label" data-i18n="stats.backendExecs"></span></span>
+                  <span class="stat-sub-sec" style="margin-left:0.5rem"><span class="stat-value-sm" id="statWebSearchCache">0</span> <span
+                      class="stat-label" data-i18n="stats.cacheHits"></span></span>
+                </div>
+              </div>
+              <i class="fa-solid fa-magnifying-glass stat-icon" aria-hidden="true"></i>
+            </div>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-header">
             <span class="card-title" data-i18n="accounts.title"></span>
@@ -1048,56 +1046,47 @@
         <div class="card">
           <div class="card-header">
             <span class="card-title" data-i18n="forward.title"></span>
-            <div class="card-actions">
+            <div class="card-actions fwd-card-actions">
               <span class="text-xs muted-text" id="forwardLiveDot"></span>
-              <button class="btn btn-danger btn-sm" id="forwardResetBtn"><i class="fa-solid fa-trash-can"
-                  aria-hidden="true"></i><span class="btn-text" data-i18n="forward.reset"></span></button>
+              <!-- Rare, destructive actions live in a menu instead of the header. -->
+              <div class="fwd-more">
+                <button type="button" class="btn btn-outline btn-sm" id="forwardMoreBtn" aria-haspopup="menu"
+                  aria-expanded="false" aria-controls="forwardMoreMenu" data-i18n-aria-label="forward.moreActions"><i
+                    class="fa-solid fa-ellipsis" aria-hidden="true"></i></button>
+                <div class="fwd-more-menu" id="forwardMoreMenu" hidden>
+                  <div role="menu" aria-labelledby="forwardMoreBtn">
+                    <button type="button" role="menuitem" class="fwd-more-item" id="forwardResetBtn"
+                      aria-describedby="forwardResetNote"><i class="fa-solid fa-trash-can"
+                        aria-hidden="true"></i><span data-i18n="forward.reset"></span></button>
+                  </div>
+                  <p class="fwd-more-note" id="forwardResetNote" data-i18n="forward.resetNote"></p>
+                </div>
+              </div>
             </div>
           </div>
           <p class="muted-text text-xs" data-i18n="forward.intro"></p>
 
-          <div class="scope-line">
-            <span id="fwdKpiScope"></span>
-            <span class="text-xs muted-text" data-i18n="forward.kpiScopeNote"></span>
-          </div>
-          <div class="fwd-stats-grid">
-            <div class="stat-card">
-              <div class="stat-card-title" data-i18n="forward.statRequests"></div>
-              <div class="stat-body">
-                <div class="stat-main"><div class="stat-value" id="fwdStatRequests">0</div></div>
-                <i class="fa-solid fa-diagram-project stat-icon" aria-hidden="true"></i>
+          <!-- KPI strip: the last 60 minutes. Lifetime totals are on Stats (All time). -->
+          <div class="fwd-kpi">
+            <div class="fwd-kpi-row">
+              <div class="fwd-kpi-scope" id="fwdRecentScope"></div>
+              <div class="fwd-kpi-main"><span class="fwd-kpi-num" id="fwdRecentRequests">0</span><span
+                  class="fwd-kpi-unit" data-i18n="forward.kpiRequests"></span></div>
+              <div class="fwd-kpi-detail fwd-kpi-recent">
+                <!-- Graphic above, figures below, like the all-time row. -->
+                <button type="button" class="fwd-spark-btn" id="fwdChartToggle" aria-expanded="false"
+                  aria-controls="fwdChartPanel">
+                  <span class="fwd-spark" id="fwdRecentSpark" aria-hidden="true"></span>
+                  <span data-i18n="forward.chartToggle"></span>
+                  <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+                </button>
+                <div class="fwd-kpi-metrics" id="fwdRecentMetrics"></div>
               </div>
             </div>
-            <div class="stat-card">
-              <div class="stat-card-title" data-i18n="forward.statSuccess"></div>
-              <div class="stat-body">
-                <div class="stat-main"><div class="stat-value" id="fwdStatSuccess">0</div></div>
-                <i class="fa-solid fa-circle-check stat-icon" aria-hidden="true"></i>
-              </div>
+            <div class="fwd-kpi-chart" id="fwdChartPanel" hidden>
+              <div id="fwdChart" class="fwd-chart"></div>
+              <a class="fwd-kpi-link text-xs" href="#forwarding/analytics" data-i18n="forward.chartMore"></a>
             </div>
-            <div class="stat-card">
-              <div class="stat-card-title" data-i18n="forward.statFailed"></div>
-              <div class="stat-body">
-                <div class="stat-main"><div class="stat-value stat-value--danger" id="fwdStatFailed">0</div></div>
-                <i class="fa-solid fa-circle-xmark stat-icon stat-icon--danger" aria-hidden="true"></i>
-              </div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-card-title" data-i18n="forward.statAvgLatency"></div>
-              <div class="stat-body">
-                <div class="stat-main"><div class="stat-value" id="fwdStatLatency">0</div></div>
-                <i class="fa-solid fa-gauge-high stat-icon" aria-hidden="true"></i>
-              </div>
-            </div>
-          </div>
-
-          <div class="fwd-chart-card">
-            <div class="flex items-center justify-between" style="flex-wrap:wrap;gap:0.5rem;">
-              <span class="text-xs font-semibold" data-i18n="forward.chartTitle"></span>
-              <span class="scope-line" id="fwdChartScope"></span>
-              <span class="text-xs muted-text font-mono" id="fwdPercentiles"></span>
-            </div>
-            <div id="fwdChart" class="fwd-chart"></div>
           </div>
         </div>
 
@@ -1108,6 +1097,12 @@
           <div class="toolbar">
             <select id="fwdFilterProvider" class="w-48!" data-i18n-aria-label="forward.filterProvider">
               <option value="" data-i18n="forward.allProviders"></option>
+            </select>
+            <!-- Models found in the event log, plus "Contains …" for typed text. -->
+            <select id="fwdFilterModel" class="w-56!" data-search="true" data-free-text="true"
+              data-free-text-label="forward.modelContains" data-menu-width="24rem"
+              data-i18n-aria-label="forward.filterModel">
+              <option value="" data-i18n="forward.allModels"></option>
             </select>
             <select id="fwdFilterStatus" class="w-32!" data-i18n-aria-label="forward.filterStatus">
               <option value="" data-i18n="forward.allStatus"></option>
@@ -1122,8 +1117,7 @@
               <option value="168" data-i18n="stats.range7d"></option>
               <option value="720" data-i18n="stats.range30d"></option>
             </select>
-            <input type="text" id="fwdFilterModel" class="w-48!" data-i18n-placeholder="forward.filterModel" />
-            <select id="fwdFilterCache" class="w-48!" data-i18n-aria-label="forward.filterCache">
+            <select id="fwdFilterCache" class="w-60!" data-i18n-aria-label="forward.filterCache">
               <option value="" data-i18n="forward.cacheAny"></option>
               <option value="elig" data-i18n="forward.cacheEligible"></option>
               <option value="1" data-i18n="forward.cacheAnyWrite"></option>
@@ -1142,6 +1136,7 @@
                 <tr>
                   <th data-i18n="forward.colTime"></th>
                   <th data-i18n="forward.colModel"></th>
+                  <th data-i18n="forward.colEffort"></th>
                   <th data-i18n="forward.colProvider"></th>
                   <th data-i18n="forward.colKey"></th>
                   <th data-i18n="forward.colStatus"></th>
@@ -1186,6 +1181,7 @@
                 <option value="24" data-i18n="stats.range24h"></option>
                 <option value="168" data-i18n="stats.range7d"></option>
                 <option value="720" data-i18n="stats.range30d"></option>
+                <option value="0" data-i18n="stats.rangeAll"></option>
                 <option value="custom" data-i18n="stats.rangeCustom"></option>
               </select>
               <button class="btn btn-outline btn-sm" id="statsExportBtn" type="button">
@@ -1213,11 +1209,25 @@
           </div>
           <p class="muted-text text-xs" data-i18n="stats.intro"></p>
 
+          <!-- Totals for the selected range and providers: requests, their split
+               into succeeded / failed / canceled, and the average latency. With
+               All time selected these are the lifetime counters. -->
+          <div class="fwd-kpi">
+            <div class="fwd-kpi-row">
+              <div class="fwd-kpi-scope" id="statsScopeLine"></div>
+              <div class="fwd-kpi-main"><span class="fwd-kpi-num" id="statsSumRequests">0</span><span
+                  class="fwd-kpi-unit" data-i18n="forward.kpiRequests"></span></div>
+              <div class="fwd-kpi-detail">
+                <div class="fwd-share" id="statsSumBar" role="img"></div>
+                <div class="fwd-kpi-legend" id="statsSumLegend"></div>
+              </div>
+            </div>
+          </div>
+          <p class="muted-text text-xs" data-i18n="stats.windowNote"></p>
+
           <!-- At-a-glance comparison: champion cards plus normalised bars, so an
                operator can rank providers without reading the numeric table. -->
           <div id="statsCompare" class="stats-compare"></div>
-          <div class="scope-line" id="statsScopeLine"></div>
-          <p class="muted-text text-xs" data-i18n="stats.windowNote"></p>
 
           <div class="fwd-chart-card">
             <div class="flex items-center justify-between" style="flex-wrap:wrap;gap:0.5rem;">
@@ -1685,6 +1695,14 @@
             <option value="synthetic_request" data-i18n="upstreams.sessionMissingPolicySynthetic"></option>
           </select>
           <small id="upstreamForm_sessionMissingPolicyHint" data-i18n="upstreams.sessionMissingPolicyHintPassthrough"></small>
+        </div>
+        <div class="form-group">
+          <label data-i18n="upstreams.capabilityCatalog"></label>
+          <select id="upstreamForm_capabilityCatalog">
+            <option value="" data-i18n="upstreams.capabilityCatalogNone"></option>
+            <option value="anthropic" data-i18n="upstreams.capabilityCatalogAnthropic"></option>
+          </select>
+          <small data-i18n="upstreams.capabilityCatalogHint"></small>
         </div>
         <div class="form-group">
           <label class="flex items-center gap-2">
