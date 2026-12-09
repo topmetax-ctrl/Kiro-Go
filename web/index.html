@@ -144,8 +144,136 @@
     </aside>
 
     <div class="app-main">
+      <!-- Overview: the default view. A read-only snapshot of the gateway for the
+           selected range (/admin/api/overview): health, traffic, tokens, credits,
+           cache, routing quality, top models and keys, and what needs attention.
+           Blocks are filled by app.js (renderOverview); each one says where its
+           data starts when that is later than the range, and links to the view
+           that owns the detail. -->
+      <div id="tabOverview" class="tab-content">
+        <section class="card ov-card" aria-labelledby="ovTitle">
+          <div class="ov-head">
+            <div class="ov-heading">
+              <h1 class="card-title ov-title" id="ovTitle" data-i18n="overview.title"></h1>
+              <span id="ovStatus" class="ov-status-slot"></span>
+              <span class="text-xs muted-text" id="ovUpdated"></span>
+            </div>
+            <div class="ov-head-actions">
+              <!-- The Stats ranges, as chips. Custom only reveals the picker below;
+                   Apply commits, and the window then stays frozen on refresh. -->
+              <div class="seg ov-range" role="radiogroup" data-i18n-aria-label="stats.rangeLabel">
+                <label class="seg-item" data-i18n-title="stats.range1h"><input type="radio" name="ovRange" value="1" /><span data-i18n="overview.range1h"></span></label>
+                <label class="seg-item" data-i18n-title="stats.range6h"><input type="radio" name="ovRange" value="6" /><span data-i18n="overview.range6h"></span></label>
+                <label class="seg-item" data-i18n-title="stats.range24h"><input type="radio" name="ovRange" value="24" checked /><span data-i18n="overview.range24h"></span></label>
+                <label class="seg-item" data-i18n-title="stats.range7d"><input type="radio" name="ovRange" value="168" /><span data-i18n="overview.range7d"></span></label>
+                <label class="seg-item" data-i18n-title="stats.range30d"><input type="radio" name="ovRange" value="720" /><span data-i18n="overview.range30d"></span></label>
+                <label class="seg-item" data-i18n-title="stats.rangeAll"><input type="radio" name="ovRange" value="0" /><span data-i18n="overview.rangeAll"></span></label>
+                <label class="seg-item" data-i18n-title="stats.rangeCustom"><input type="radio" name="ovRange" value="custom" /><span data-i18n="overview.rangeCustom"></span></label>
+              </div>
+              <button class="btn btn-outline btn-sm" id="ovRefreshBtn" type="button" data-i18n-title="stats.refresh">
+                <i class="fa-solid fa-rotate" aria-hidden="true"></i><span class="btn-text" data-i18n="stats.refresh"></span>
+              </button>
+            </div>
+          </div>
+          <div class="stats-custom-range hidden" id="ovCustomRange">
+            <label class="text-xs" data-i18n="stats.customFrom" for="ovCustomFrom"></label>
+            <input type="datetime-local" id="ovCustomFrom" class="stats-custom-input">
+            <label class="text-xs" data-i18n="stats.customTo" for="ovCustomTo"></label>
+            <input type="datetime-local" id="ovCustomTo" class="stats-custom-input">
+            <button class="btn btn-outline btn-sm" id="ovCustomApply" type="button" data-i18n="stats.customApply"></button>
+            <span class="text-xs" id="ovCustomError" role="alert"></span>
+          </div>
+          <div class="ov-notices" id="ovNotices" aria-live="polite"></div>
+          <div class="ov-kpis" id="ovKpis"></div>
+        </section>
+
+        <section class="card ov-card" aria-labelledby="ovAttentionTitle">
+          <div class="ov-sec-head">
+            <h2 class="ov-sec-title" id="ovAttentionTitle" data-i18n="overview.attentionTitle"></h2>
+            <span class="text-xs muted-text" id="ovAttentionCount"></span>
+          </div>
+          <div id="ovAttention"></div>
+        </section>
+
+        <section class="card ov-card" aria-labelledby="ovChartTitle">
+          <div class="ov-sec-head">
+            <h2 class="ov-sec-title" id="ovChartTitle" data-i18n="overview.chartTitle"></h2>
+            <div class="seg ov-seg-sm" role="radiogroup" data-i18n-aria-label="chart.metricLabel">
+              <label class="seg-item"><input type="radio" name="ovMetric" value="requests" checked /><span data-i18n="chart.metricRequests"></span></label>
+              <label class="seg-item"><input type="radio" name="ovMetric" value="tokens" /><span data-i18n="chart.metricTokens"></span></label>
+              <!-- Credits or the amount, following the toggle on the Credits card. -->
+              <label class="seg-item"><input type="radio" name="ovMetric" value="money" /><span id="ovMetricMoneyLabel"></span></label>
+              <label class="seg-item"><input type="radio" name="ovMetric" value="errors" /><span data-i18n="overview.metricErrors"></span></label>
+            </div>
+          </div>
+          <div id="ovChart" class="fwd-chart"></div>
+        </section>
+
+        <div class="ov-row">
+          <section class="card ov-card" aria-labelledby="ovTokensTitle">
+            <div class="ov-sec-head">
+              <h2 class="ov-sec-title" id="ovTokensTitle" data-i18n="overview.tokensTitle"></h2>
+            </div>
+            <div id="ovTokens"></div>
+          </section>
+          <section class="card ov-card" aria-labelledby="ovPerfTitle">
+            <div class="ov-sec-head">
+              <h2 class="ov-sec-title" id="ovPerfTitle" data-i18n="overview.perfTitle"></h2>
+            </div>
+            <div id="ovPerf"></div>
+          </section>
+        </div>
+
+        <section class="card ov-card" aria-labelledby="ovTopTitle">
+          <div class="ov-sec-head">
+            <h2 class="ov-sec-title" id="ovTopTitle" data-i18n="overview.topTitle"></h2>
+            <!-- One criterion for both lists. -->
+            <div class="seg ov-seg-sm" role="radiogroup" data-i18n-aria-label="overview.topByLabel">
+              <label class="seg-item"><input type="radio" name="ovTopBy" value="requests" checked /><span data-i18n="chart.metricRequests"></span></label>
+              <label class="seg-item"><input type="radio" name="ovTopBy" value="tokens" /><span data-i18n="chart.metricTokens"></span></label>
+              <label class="seg-item"><input type="radio" name="ovTopBy" value="credits" /><span data-i18n="overview.money.credits"></span></label>
+              <label class="seg-item"><input type="radio" name="ovTopBy" value="amount" /><span data-i18n="overview.money.amount"></span></label>
+            </div>
+          </div>
+          <div class="ov-top-grid">
+            <div class="ov-top-col">
+              <div class="ov-top-head">
+                <h3 class="ov-sub-title" data-i18n="top.tabModels"></h3>
+                <span id="ovTopModelsNote"></span>
+                <a class="text-link text-xs ov-view-all" id="ovTopModelsAll" href="#/forwarding/callers" data-i18n="overview.viewAll"></a>
+              </div>
+              <ol class="ov-rank" id="ovTopModels"></ol>
+            </div>
+            <div class="ov-top-col">
+              <div class="ov-top-head">
+                <h3 class="ov-sub-title" data-i18n="top.tabKeys"></h3>
+                <span id="ovTopKeysNote"></span>
+                <a class="text-link text-xs ov-view-all" id="ovTopKeysAll" href="#/forwarding/callers" data-i18n="overview.viewAll"></a>
+              </div>
+              <ol class="ov-rank" id="ovTopKeys"></ol>
+            </div>
+          </div>
+        </section>
+
+        <div class="ov-row">
+          <section class="card ov-card" aria-labelledby="ovProvTitle">
+            <div class="ov-sec-head">
+              <h2 class="ov-sec-title" id="ovProvTitle" data-i18n="overview.providersTitle"></h2>
+              <a class="text-link text-xs ov-view-all" href="#/forwarding/providers" data-i18n="overview.viewProviders"></a>
+            </div>
+            <div id="ovProviders"></div>
+          </section>
+          <section class="card ov-card" aria-labelledby="ovResTitle">
+            <div class="ov-sec-head">
+              <h2 class="ov-sec-title" id="ovResTitle" data-i18n="overview.resourcesTitle"></h2>
+            </div>
+            <div id="ovResources"></div>
+          </section>
+        </div>
+      </div>
+
       <!-- Accounts tab -->
-      <div id="tabAccounts" class="tab-content">
+      <div id="tabAccounts" class="tab-content hidden">
         <!-- Kiro pool summary: accounts and credits belong to the pool, so the
              strip lives on this page instead of above every view. -->
         <div class="stats-grid">

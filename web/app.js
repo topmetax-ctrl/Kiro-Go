@@ -179,6 +179,7 @@
     renderTopKeys();
     renderTopModelProviders();
     renderTopModels();
+    renderOverview();
     renderApiKeys();
     renderModelGroupsViews();
     renderPricing();
@@ -4762,6 +4763,36 @@
     ensureApiKeyPricing();
   }
 
+  // applyApiKeysParams shows the keys a drill-down names: q (the search box),
+  // status, usage and sort, each only when it is a value the toolbar offers.
+  // The other filters are cleared so no named key is hidden by them.
+  function applyApiKeysParams(params) {
+    if (!params || !['q', 'status', 'usage', 'sort'].some(k => params.has(k))) return;
+    const pick = (key, allowed) => {
+      const v = params.get(key) || '';
+      return allowed.includes(v) ? v : '';
+    };
+    apiKeysQuery.q = (params.get('q') || '').slice(0, 200);
+    apiKeysQuery.status = pick('status', ['active', 'disabled', 'expired', 'exhausted']);
+    apiKeysQuery.usage = pick('usage', ['high', 'never', 'recent']);
+    apiKeysQuery.mode = '';
+    apiKeysQuery.quota = '';
+    apiKeysQuery.modelGroup = '';
+    const sort = pick('sort', ['created_desc', 'name', 'last_used', 'usage']);
+    if (sort) apiKeysQuery.sort = sort;
+    apiKeysQuery.offset = 0;
+    const search = $('apiKeysSearch');
+    if (search) search.value = apiKeysQuery.q;
+    [['apiKeysFilterStatus', apiKeysQuery.status], ['apiKeysFilterUsage', apiKeysQuery.usage],
+      ['apiKeysFilterMode', ''], ['apiKeysFilterQuota', ''], ['apiKeysFilterGroup', ''],
+      ['apiKeysSort', apiKeysQuery.sort]].forEach(([id, v]) => {
+      const el = $(id);
+      if (!el) return;
+      el.value = v;
+      syncCustomSelect(el);
+    });
+  }
+
   // The price book marks the models a credit-limited key would be refused on.
   function openModelGroupsPage() {
     loadModelGroups();
@@ -6524,7 +6555,7 @@
   // Leaving the page with unsaved edits asks first. The hash has already moved
   // by the time the router hears of it, so it is put back while the question
   // is open; "leave" drops the edits and navigates for real.
-  async function guardPricingLeave(route) {
+  async function guardPricingLeave(route, params) {
     history.replaceState(null, '', '#/' + PRICING_ROUTE_ID);
     setSidebar(false);
     if (pricingLeavePending) return;
@@ -6536,7 +6567,8 @@
     if (!ok) return;
     resetPricingDraft();
     renderPricing();
-    navigate(route.id);
+    const query = params ? params.toString() : '';
+    navigate(route.id + (query ? '?' + query : ''));
   }
 
   function bindPricingEvents() {
@@ -10393,10 +10425,17 @@
   //   normalize                             every bar as a share of its own total
   //   noDataBefore                          ms; earlier buckets have no data (a
   //                                         restart), which is not zero requests
+  //   isGap(b) -> bool | {band, tip}        a bucket inside the series that has no
+  //                                         data, hatched like the span before
+  //                                         coverage; true is a hole in the store,
+  //                                         an object names another reason
+  //   fmtTick(ms), fmtHead(start, end)      axis label and tooltip heading, for
+  //                                         buckets that are not clock times (days)
   //   tipExtra(b) -> html, onSelect(b, i)   extra tooltip lines; click/Enter handler
+  //   clickHint                             tooltip line for selectable buckets
   //   summary, emptyText                    accessible description; text when empty
   // Zero inside the covered span is drawn as an empty column on the baseline;
-  // the span before coverage is hatched and the tooltip says why.
+  // the span before coverage and every gap are hatched and the tooltip says why.
   function fwdBarChart(host, o) {
     if (!host) return;
     const buckets = o.buckets || [];
@@ -10405,7 +10444,9 @@
     // The charts redraw on every live refresh. When nothing they show has changed
     // (same buckets, labels and coverage) keep the DOM, so a tooltip someone is
     // reading or a focused plot survives an idle refresh.
-    const sig = JSON.stringify([buckets, segs.map(s => s.label), o.unitLabel, o.summary, o.noDataBefore || 0, !!o.normalize, o.emptyText]);
+    const gaps = o.isGap ? buckets.map(b => o.isGap(b) || false) : null;
+    const sig = JSON.stringify([buckets, segs.map(s => s.label), o.unitLabel, o.summary, o.noDataBefore || 0, !!o.normalize, o.emptyText,
+      gaps ? gaps.map(g => (g === true ? 1 : g ? g.band : 0)) : 0, o.clickHint || '']);
     if (host._bcSig === sig && host.firstChild) return;
     host._bcSig = sig;
     // Remember where the reader was, to put them back after the redraw.
@@ -10424,6 +10465,16 @@
     // Buckets that end before coverage began carry no data at all.
     let blind = 0;
     if (o.noDataBefore) while (blind < n && o.startOf(buckets[blind]) + o.bucketMs <= o.noDataBefore) blind++;
+    const anyGap = !!gaps && gaps.some(Boolean);
+    // Consecutive gap buckets are drawn as one hatched band.
+    let gapBands = '';
+    for (let i = 0; anyGap && i < n; i++) {
+      if (!gaps[i] || i < blind) continue;
+      let j = i;
+      while (j + 1 < n && gaps[j + 1]) j++;
+      gapBands += '<div class="bc-nodata" style="left:' + (i * 100 / n).toFixed(3) + '%;width:' + ((j - i + 1) * 100 / n).toFixed(3) + '%"></div>';
+      i = j;
+    }
     const max = o.normalize ? 100 : fwdNiceTop(Math.max(...totals));
     const scale = max || 1;
     const pct = x => (x * 100 / n).toFixed(3) + '%';
@@ -10431,18 +10482,22 @@
 
     // Each label sits under the middle of the bar it names (bars fill the left
     // 80% of their slot); labels at the ends are kept inside the plot.
+    const tickText = ms => o.fmtTick ? o.fmtTick(ms) : fwdFmtTick(ms, showDate);
     const ticks = fwdTimeTicks(buckets, o.startOf, o.bucketMs).map(i => {
       const at = (i + 0.4) / n;
       const edge = at < 0.08 ? ' bc-x-start' : at > 0.92 ? ' bc-x-end' : '';
       return '<span class="bc-x-tick' + edge + '" style="left:' + (at * 100).toFixed(3) + '%">' +
-        escapeHtml(fwdFmtTick(o.startOf(buckets[i]), showDate)) + '</span>';
+        escapeHtml(tickText(o.startOf(buckets[i]))) + '</span>';
     }).join('');
 
-    const used = segs.filter(s => buckets.some((b, i) => i >= blind && (Number(s.value(b)) || 0) > 0));
+    const used = segs.filter(s => buckets.some((b, i) => i >= blind && !(gaps && gaps[i]) && (Number(s.value(b)) || 0) > 0));
     const legend = used.map(s => '<span class="bc-legend-item"><i class="bc-swatch ' + s.tone + '" aria-hidden="true"></i>' +
       escapeHtml(s.label) + '</span>').join('') +
       (blind ? '<span class="bc-legend-item"><i class="bc-swatch bc-swatch--nodata" aria-hidden="true"></i>' +
-        escapeHtml(t('chart.noDataBand', fwdFmtTick(o.noDataBefore, showDate))) + '</span>' : '');
+        escapeHtml(t('chart.noDataBand', fwdFmtTick(o.noDataBefore, showDate))) + '</span>' : '') +
+      (anyGap ? [...new Set(gaps.filter((g, i) => g && i >= blind).map(g => (g === true ? t('chart.gapBand') : g.band)))]
+        .map(label => '<span class="bc-legend-item"><i class="bc-swatch bc-swatch--nodata" aria-hidden="true"></i>' +
+          escapeHtml(label) + '</span>').join('') : '');
 
     host.innerHTML =
       '<div class="bc">' +
@@ -10452,12 +10507,12 @@
           escapeHtml(o.normalize ? '0%' : o.yFormat(0)) + '</span></div>' +
         '<div class="bc-plot" tabindex="0" role="group" aria-roledescription="chart" aria-label="' +
           escapeAttr(o.summary + ' ' + t('chart.keysHint')) + '">' +
-          (blind ? '<div class="bc-nodata" style="width:' + pct(blind) + '"></div>' : '') +
+          (blind ? '<div class="bc-nodata" style="width:' + pct(blind) + '"></div>' : '') + gapBands +
           '<div class="bc-mid" style="left:' + pct(blind) + '"></div>' +
           '<div class="bc-base" style="left:' + pct(blind) + '"></div>' +
           '<div class="bc-hover" style="width:' + pct(1) + '" hidden></div>' +
           '<svg class="bc-svg" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">' +
-            fwdStackBars(buckets, segs, { w: 100, h: 40, max: scale, normalize: !!o.normalize, minSeg: 0.8, skip: i => i < blind }) +
+            fwdStackBars(buckets, segs, { w: 100, h: 40, max: scale, normalize: !!o.normalize, minSeg: 0.8, skip: i => i < blind || !!(gaps && gaps[i]) }) +
           '</svg>' +
           '<div class="bc-tip" role="tooltip" hidden></div>' +
         '</div>' +
@@ -10465,7 +10520,7 @@
         '<div class="bc-legend">' + legend + '</div>' +
         '<div class="sr-only" aria-live="polite"></div>' +
       '</div>';
-    host._bc = { o, buckets, n, blind, showDate, active: -1 };
+    host._bc = { o, buckets, n, blind, gaps, showDate, active: -1 };
     fwdBarChartBind(host);
     // A redraw replaces the plot element: hand focus and the open tooltip back.
     if (plotFocused) {
@@ -10481,7 +10536,12 @@
     const c = host._bc, o = c.o, b = c.buckets[i];
     const start = o.startOf(b);
     const end = start + o.bucketMs;
-    const head = fwdFmtTick(start, c.showDate) + ' – ' + new Date(end).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const head = o.fmtHead ? o.fmtHead(start, end)
+      : fwdFmtTick(start, c.showDate) + ' – ' + new Date(end).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    if (c.gaps && c.gaps[i] && i >= c.blind) {
+      const why = c.gaps[i] === true ? t('chart.gapTip') : c.gaps[i].tip;
+      return { html: '<strong>' + escapeHtml(head) + '</strong><div>' + escapeHtml(why) + '</div>', text: head + '. ' + why };
+    }
     if (i < c.blind) {
       return { html: '<strong>' + escapeHtml(head) + '</strong><div>' + escapeHtml(t('chart.noDataTip', fwdFmtTick(o.noDataBefore, c.showDate))) + '</div>', text: head + '. ' + t('chart.noDataTip', fwdFmtTick(o.noDataBefore, c.showDate)) };
     }
@@ -10493,7 +10553,7 @@
       escapeHtml(x.s.label) + ' <b>' + escapeHtml(show(x)) + '</b>' +
       (o.normalize && total ? ' <span class="muted-text">(' + Math.round(x.v * 100 / total) + '%)</span>' : '') + '</div>').join('');
     const extra = o.tipExtra ? o.tipExtra(b) : '';
-    const hint = o.onSelect && (!o.selectable || o.selectable(b)) ? '<div class="bc-tip-hint">' + escapeHtml(t('chart.clickHint')) + '</div>' : '';
+    const hint = o.onSelect && (!o.selectable || o.selectable(b)) ? '<div class="bc-tip-hint">' + escapeHtml(o.clickHint || t('chart.clickHint')) + '</div>' : '';
     const text = head + '. ' + vals.map(x => x.s.label + ' ' + show(x)).join(', ');
     return { html: '<strong>' + escapeHtml(head) + '</strong>' + lines + extra + hint, text };
   }
@@ -10547,7 +10607,7 @@
     };
     const select = i => {
       const c = host._bc;
-      if (!c || i < 0 || i < c.blind || !c.o.onSelect) return;
+      if (!c || i < 0 || i < c.blind || (c.gaps && c.gaps[i]) || !c.o.onSelect) return;
       if (c.o.selectable && !c.o.selectable(c.buckets[i])) return;
       c.o.onSelect(c.buckets[i], i);
     };
@@ -10838,6 +10898,39 @@
   // change the rows on screen or their order. Called once per visit to the view
   // (from its route enter hook), never from background refreshes: a list that
   // reshuffles on its own moves the card the operator is about to click.
+  // applyProvidersParams applies a status filter from a drill-down link
+  // (status=enabled|disabled), clearing the other filters.
+  function applyProvidersParams(params) {
+    const status = params ? params.get('status') : '';
+    if (status !== 'enabled' && status !== 'disabled') return;
+    clearListFilters('prov');
+    provListView.status = status;
+    const sel = $('upstreamProvStatus');
+    if (sel) { sel.value = status; syncCustomSelect(sel); }
+    renderProviders();
+  }
+
+  // revealProviderParam opens one provider from a drill-down link
+  // (provider=<id>): the list is filtered to its name, and its detail panel is
+  // opened and scrolled into view. An unknown id leaves the list as it is.
+  function revealProviderParam(params) {
+    const id = params ? params.get('provider') : '';
+    if (!id) return;
+    const entry = upstreamCache.providers.find(x => x.id === id);
+    if (!entry) return;
+    clearListFilters('prov');
+    provSearch = entry.name || entry.baseUrl || '';
+    const box = $('upstreamProvSearch');
+    if (box) box.value = provSearch;
+    renderProviders();
+    const list = $('upstreamsList');
+    const btn = list && list.querySelector('[data-upstream-action="details"][data-id="' + cssEscape(id) + '"]');
+    const host = list && list.querySelector('[data-provider-detail="' + cssEscape(id) + '"]');
+    if (btn && host && host.classList.contains('hidden')) toggleProviderDetail(id, btn, list);
+    const card = list && list.querySelector('[data-upstream-id="' + cssEscape(id) + '"]');
+    if (card) requestAnimationFrame(() => card.scrollIntoView({ block: 'start' }));
+  }
+
   function resortListIfStale(kind) {
     if (kind === 'prov') {
       if (upstreamCache.providers.length && listSignature(providerListModel()) !== provListView.renderedSig) renderProviders();
@@ -12888,6 +12981,57 @@
     loadTopTab(topTab);
   }
 
+  // applyTopParams opens the leaderboard a drill-down names: tab (ips, keys,
+  // models), a preset range (hours, 0 for all time; Top has no custom range),
+  // sort (a column of that tab, largest first) and q (the tab's text filter).
+  // Other filters of the tab are cleared so the named row is not hidden.
+  function applyTopParams(params) {
+    if (!params) return;
+    const tab = params.get('tab');
+    if (TOP_TABS.includes(tab)) {
+      topTab = tab;
+      writeListPref('kiro_top_tab', tab);
+    }
+    const r = routeParamRange(params);
+    if (r && !r.from) {
+      topHours = r.hours;
+      const sel = $('topIpsRangeSelect');
+      if (sel) { sel.value = r.hours ? String(r.hours) : ''; syncCustomSelect(sel); }
+      topIpsView.page = 0;
+      topKeysView.page = 0;
+      topModelsView.page = 0;
+    }
+    const sortKey = params.get('sort');
+    const sort = topTab === 'keys' ? topKeysSort : topTab === 'models' ? topModelsSort : null;
+    if (sort && sortKey && sort.allowed.includes(sortKey) && !sort.textKeys.includes(sortKey)) {
+      sort.key = sortKey;
+      sort.desc = true;
+      writeListPref(sort.prefKey + '_sort', sort.key);
+      writeListPref(sort.prefKey + '_sort_dir', 'desc');
+    }
+    if (params.has('q')) {
+      const q = params.get('q').slice(0, 200);
+      const setBox = (id, v) => { const el = $(id); if (el) el.value = v; };
+      if (topTab === 'keys') {
+        topKeysQuery = q;
+        topKeysStatus = '';
+        setBox('topKeysFilter', q);
+        const st = $('topKeysStatus');
+        if (st) { st.value = ''; syncCustomSelect(st); }
+        topKeysView.page = 0;
+      } else if (topTab === 'models') {
+        topModelsQuery = q;
+        topModelsProvider = '';
+        setBox('topModelsFilter', q);
+        topModelsView.page = 0;
+      } else {
+        topIpsQuery = q;
+        setBox('topIpsFilterIp', q);
+        topIpsView.page = 0;
+      }
+    }
+  }
+
   function loadTopTab(tab) {
     if (tab === 'keys') loadTopKeys();
     else if (tab === 'models') loadTopModels();
@@ -13404,6 +13548,29 @@
     loadForwardStats();
     loadStatsWindow();
     loadStatsCharts();
+  }
+
+  // applyStatsParams takes the range of a drill-down link: hours (a preset, 0 for
+  // all time) or a custom from/to, shown in the picker like one typed there.
+  function applyStatsParams(params) {
+    const r = routeParamRange(params);
+    if (!r) return;
+    const sel = $('statsRangeSelect');
+    if (r.from) {
+      statsCustomRange = { from: r.from, to: r.to };
+      const from = $('statsCustomFrom');
+      const to = $('statsCustomTo');
+      if (from) from.value = toLocalInputValue(r.from);
+      if (to) to.value = toLocalInputValue(r.to);
+      showStatsCustomRange();
+      if (sel) sel.value = 'custom';
+    } else {
+      statsCustomRange = null;
+      hideStatsCustomRange();
+      statsHistoryHours = r.hours;
+      if (sel) sel.value = String(r.hours);
+    }
+    if (sel) syncCustomSelect(sel);
   }
 
   // ===== Provider multi-filter (Stats tab) =====
@@ -14498,6 +14665,34 @@
     fwdEventsOffset = 0;
     loadForwardStats();
     loadForwardEvents();
+  }
+
+  // applyActivityParams narrows the log to a drill-down: status (success or
+  // error), and a range as hours (a preset, 0 for all time) or an exact from/to
+  // window. Like openActivityWindow, the other filters are reset so the list is
+  // exactly that slice. A link without any of these leaves the filters alone.
+  function applyActivityParams(params) {
+    if (!params || !['status', 'hours', 'from', 'to'].some(k => params.has(k))) return;
+    const setSel = (id, value) => {
+      const sel = $(id);
+      if (!sel) return;
+      sel.value = value;
+      syncCustomSelect(sel);
+    };
+    const status = params.get('status');
+    setSel('fwdFilterProvider', '');
+    setSel('fwdFilterModel', '');
+    setSel('fwdFilterCache', '');
+    setSel('fwdFilterStatus', status === 'success' || status === 'error' ? status : '');
+    fwdWindow = null;
+    const r = routeParamRange(params);
+    if (r && r.from) {
+      setSel('fwdFilterRange', '');
+      fwdWindow = { since: r.from, until: r.to, label: fmtRangeLabel(r.from, r.to), providers: [] };
+    } else {
+      setSel('fwdFilterRange', r && r.hours ? String(r.hours) : '');
+    }
+    renderFwdWindowChip();
   }
 
   function bindForwardEvents() {
@@ -16626,6 +16821,1074 @@
     scrollNavSchedule();
   }
 
+  // ===== Overview =====
+  //
+  // The default view: one read-only snapshot of the gateway for the selected
+  // range, from GET /admin/api/overview. The page only formats. Every figure,
+  // threshold and health state comes from the server, which also says where
+  // each block's data begins. Two rules hold in every renderer below:
+  //   null is "not measured" and reads as "—", never as 0;
+  //   a block whose data starts after the range start says "Since …", so a short
+  //   history never reads as a quiet period.
+  // Each figure links to the page that owns its detail, carrying the range (and
+  // the clicked row) as route params.
+
+  const OV_RANGE_HOURS = [1, 6, 24, 168, 720];
+  // Auto refresh while the page is open and the browser tab is visible.
+  const OV_POLL_MS = 60000;
+  const OV_KPIS = ['requests', 'tokens', 'credits', 'successRate', 'latencyP95', 'cacheRead'];
+  const OV_METRICS = ['requests', 'tokens', 'money', 'errors'];
+  const OV_TOP_BY = ['requests', 'tokens', 'credits', 'amount'];
+  // The selected range: hours (0 = all time), or a frozen custom from/to that a
+  // refresh asks for again instead of sliding with the clock.
+  let ovRange = { hours: 24, from: 0, to: 0 };
+  // The last good response and the range it was asked for. A failed refresh
+  // keeps them on screen under an error line rather than blanking the page.
+  let ovData = null;
+  let ovDataRange = null;
+  let ovError = '';
+  let ovLoading = false;
+  let ovSeq = 0;
+  let ovTimer = 0;
+  // View choices hide nothing, so they are remembered like the list sorts.
+  let ovMetric = readListPref('kiro_ov_metric', OV_METRICS, 'requests');
+  let ovMoney = readListPref('kiro_ov_money', ['credits', 'amount'], 'credits');
+  let ovTopBy = readListPref('kiro_ov_top_by', OV_TOP_BY, 'requests');
+
+  // ovNum keeps a finite number and turns anything else (null, missing, a
+  // string from a malformed payload) into null, which renders as "—".
+  function ovNum(v) {
+    return typeof v === 'number' && isFinite(v) ? v : null;
+  }
+  function ovDash(v, fmt) {
+    const n = ovNum(v);
+    return n === null ? '—' : fmt(n);
+  }
+  function ovExact(v, fmt) {
+    const n = ovNum(v);
+    return n === null ? '' : fmt(n);
+  }
+
+  // ---- Money ----
+  // An amount is compact like every other figure (formatNum's K/M/B/T), with
+  // the currency symbol the UI language uses, on the side that language puts
+  // it: "₫3.3M" in English, "3.3M ₫" in Vietnamese. The exact amount in the
+  // tooltip is Intl's full currency format. A code Intl does not know is shown
+  // as the code itself after the number.
+  const ovCurrencyCache = new Map();
+  function ovCurrencyParts(code) {
+    const key = currentLang + ':' + code;
+    if (ovCurrencyCache.has(key)) return ovCurrencyCache.get(key);
+    let parts = { symbol: code, before: false, fmt: null };
+    if (code) {
+      try {
+        const fmt = new Intl.NumberFormat(appLocale(), { style: 'currency', currency: code, currencyDisplay: 'narrowSymbol' });
+        const p = fmt.formatToParts(1);
+        const ci = p.findIndex(x => x.type === 'currency');
+        const ni = p.findIndex(x => x.type === 'integer');
+        if (ci >= 0) parts = { symbol: p[ci].value, before: ci < ni, fmt };
+      } catch (e) { /* not an ISO 4217 code: the code itself labels the amount */ }
+    }
+    ovCurrencyCache.set(key, parts);
+    return parts;
+  }
+  function ovMoneyExact(v, code) {
+    const n = ovNum(v);
+    if (n === null) return '—';
+    const c = ovCurrencyParts(code || '');
+    if (c.fmt) return c.fmt.format(n);
+    return formatExact(n) + (code ? ' ' + code : '');
+  }
+  function ovMoneyCompact(v, code) {
+    const n = ovNum(v);
+    if (n === null) return '—';
+    if (Math.abs(n) < 1000) return ovMoneyExact(n, code);
+    const c = ovCurrencyParts(code || '');
+    if (!c.symbol) return formatNum(n);
+    return c.before ? c.symbol + formatNum(n) : formatNum(n) + ' ' + c.symbol;
+  }
+  function ovCurrency() {
+    const cr = ovData && ovData.kpis && ovData.kpis.credits;
+    return cr && typeof cr.currency === 'string' ? cr.currency : '';
+  }
+
+  // ---- Range and links ----
+  function ovRangeLabel(r) {
+    if (!r) return '';
+    if (r.from && r.to) return fmtRangeLabel(r.from, r.to);
+    return r.hours ? rangeLabel(r.hours) : t('stats.rangeAll');
+  }
+  function ovRangeQuery(r) {
+    if (r.from && r.to) return { from: String(r.from), to: String(r.to) };
+    return r.hours > 0 ? { hours: String(r.hours) } : {};
+  }
+  // ovLinkParams carries the range the data on screen was fetched for, plus
+  // extra params. presetOnly drops a custom range for pages that offer only the
+  // preset ranges (Top), which then keep their own range.
+  function ovLinkParams(extra, presetOnly) {
+    const r = ovDataRange || ovRange;
+    const p = new URLSearchParams();
+    if (r.from && r.to) {
+      if (!presetOnly) { p.set('from', String(r.from)); p.set('to', String(r.to)); }
+    } else {
+      p.set('hours', String(r.hours || 0));
+    }
+    Object.keys(extra || {}).forEach(k => {
+      const v = extra[k];
+      if (v !== null && v !== undefined && v !== '') p.set(k, String(v));
+    });
+    return p;
+  }
+
+  // ovSinceAt returns when a block's data starts if that is later than the
+  // selected range start, else 0. On all time the range has no start, so the
+  // comparison is against where the gateway's logical data begins, and a
+  // logical history with holes in it always says so.
+  function ovSinceAt(from) {
+    const at = ovNum(from);
+    if (!ovData || at === null) return 0;
+    const start = ovNum((ovData.range || {}).from);
+    if (start !== null) return at > start ? at : 0;
+    const lg = (ovData.coverage && ovData.coverage.logical) || {};
+    if (lg.partial) return at;
+    const lgFrom = ovNum(lg.from);
+    return lgFrom !== null && at > lgFrom ? at : 0;
+  }
+  function ovSinceTag(at, textKey, hintKey) {
+    const hint = t(hintKey, fwdFmtWhen(at));
+    return '<span class="ov-since" title="' + escapeAttr(hint) + '">' +
+      '<i class="fa-regular fa-clock" aria-hidden="true"></i>' + escapeHtml(t(textKey, fwdFmtSince(at))) +
+      '<span class="sr-only"> — ' + escapeHtml(hint) + '</span></span>';
+  }
+  // ovSinceHtml is the note under a block whose data does not cover the range.
+  // When the logical history has holes and the block starts where the last
+  // hole ends, its figure still counts what was recorded before the hole: the
+  // data is complete from there rather than starting there, and the note says
+  // so. o.text / o.complete name other wordings; o.plain is for data the
+  // logical history's holes do not cut (the outcome counters).
+  function ovSinceHtml(from, o) {
+    o = o || {};
+    const at = ovSinceAt(from);
+    if (!at) return '';
+    const lg = (ovData.coverage && ovData.coverage.logical) || {};
+    if (!o.plain && lg.partial && ovNum(lg.from) === at) {
+      // The gap banner already says once where the data becomes complete, so
+      // the blocks that share that start do not repeat it.
+      if (!o.complete) return '';
+      return ovSinceTag(at, o.complete, 'overview.completeSinceHint');
+    }
+    return ovSinceTag(at, o.text || 'overview.since', 'overview.sinceHint');
+  }
+
+  // ovDeltaHtml compares with the previous window of the same length, which the
+  // server sends only when that window is fully covered. Rates move in
+  // percentage points, everything else in percent. The arrow carries no color:
+  // more traffic is not good or bad by itself.
+  function ovDeltaHtml(value, prev, kind, fmtPrev) {
+    const v = ovNum(value);
+    const p = ovNum(prev);
+    if (v === null || p === null) return '';
+    let text;
+    let dir;
+    if (kind === 'pp') {
+      const d = Math.round((v - p) * 10) / 10;
+      dir = Math.sign(d);
+      text = (d > 0 ? '+' : '') + d.toFixed(1) + ' ' + t('overview.pp');
+    } else if (p === 0) {
+      dir = Math.sign(v);
+      text = v ? t('overview.deltaFromZero') : '0%';
+    } else {
+      const d = (v - p) * 100 / Math.abs(p);
+      const shown = Math.abs(d) >= 100 ? Math.round(d) : Math.round(d * 10) / 10;
+      dir = Math.sign(shown);
+      text = (shown > 0 ? '+' : '') + (Math.abs(d) >= 100 ? String(shown) : shown.toFixed(1)) + '%';
+    }
+    const hint = t('overview.deltaHint', fmtPrev(p));
+    const icon = dir > 0 ? 'fa-arrow-trend-up' : dir < 0 ? 'fa-arrow-trend-down' : 'fa-minus';
+    return '<span class="ov-delta" title="' + escapeAttr(hint) + '"><i class="fa-solid ' + icon + '" aria-hidden="true"></i>' +
+      '<b>' + escapeHtml(text) + '</b> <span class="muted-text">' + escapeHtml(t('overview.vsPrev')) + '</span>' +
+      '<span class="sr-only"> — ' + escapeHtml(hint) + '</span></span>';
+  }
+
+  function ovSkelHtml(lines) {
+    let html = '<div class="ov-skel-block" aria-hidden="true">';
+    for (let i = 0; i < lines; i++) html += '<span class="ov-skel" style="width:' + (92 - i * 17) + '%"></span>';
+    return html + '</div>';
+  }
+  // What a block shows before any data arrived: a skeleton while loading, a
+  // dash after a failed first load (the error line above says why).
+  function ovPendingHtml(lines) {
+    return ovLoading ? ovSkelHtml(lines) : '<p class="muted-text text-xs ov-empty">—</p>';
+  }
+
+  // ---- Loading and polling ----
+  async function loadOverview() {
+    const seq = ++ovSeq;
+    const range = Object.assign({}, ovRange);
+    ovLoading = true;
+    renderOvHead();
+    if (!ovData) renderOverview();
+    let failure = '';
+    let data = null;
+    try {
+      const res = await api('/overview?' + new URLSearchParams(ovRangeQuery(range)).toString());
+      if (res.status === 404) failure = t('overview.unsupported');
+      else if (!res.ok) failure = t('overview.loadFailed', 'HTTP ' + res.status);
+      else {
+        data = await res.json();
+        if (!data || typeof data !== 'object' || Array.isArray(data)) { data = null; failure = t('overview.loadFailed', t('overview.badPayload')); }
+      }
+    } catch (e) {
+      failure = t('overview.loadFailed', (e && e.message) || t('common.unknownError'));
+    }
+    // A newer request owns the page now.
+    if (seq !== ovSeq) return;
+    ovLoading = false;
+    if (data) {
+      ovData = data;
+      ovDataRange = range;
+      ovError = '';
+    } else {
+      ovError = failure;
+    }
+    renderOverview();
+  }
+
+  function stopOvPolling() {
+    if (ovTimer) { clearInterval(ovTimer); ovTimer = 0; }
+  }
+  function startOvPolling() {
+    stopOvPolling();
+    if (document.hidden) return;
+    ovTimer = setInterval(() => {
+      if (!document.hidden && isActiveRoute('overview')) loadOverview();
+    }, OV_POLL_MS);
+  }
+  // A hidden tab stops polling; coming back refreshes once and resumes.
+  function onOvVisibilityChange() {
+    if (!isActiveRoute('overview')) return;
+    if (document.hidden) { stopOvPolling(); return; }
+    loadOverview();
+    startOvPolling();
+  }
+
+  function openOverview(params) {
+    applyOverviewParams(params);
+    loadOverview();
+    startOvPolling();
+  }
+
+  // applyOverviewParams takes a range from a deep link (#/overview?hours=6).
+  function applyOverviewParams(params) {
+    const r = routeParamRange(params);
+    if (!r) return;
+    ovRange = r.from ? { hours: 0, from: r.from, to: r.to } : { hours: r.hours, from: 0, to: 0 };
+    syncOvRangeInputs();
+  }
+
+  function syncOvRangeInputs() {
+    const custom = !!(ovRange.from && ovRange.to);
+    const value = custom ? 'custom' : String(ovRange.hours || 0);
+    qsa('input[name="ovRange"]').forEach(r => { r.checked = r.value === value; });
+    if (custom) {
+      const from = $('ovCustomFrom');
+      const to = $('ovCustomTo');
+      if (from) from.value = toLocalInputValue(ovRange.from);
+      if (to) to.value = toLocalInputValue(ovRange.to);
+    }
+    const row = $('ovCustomRange');
+    if (row) row.classList.toggle('hidden', !custom);
+    const err = $('ovCustomError');
+    if (err) err.textContent = '';
+  }
+
+  function applyOvCustomRange() {
+    const fromMs = new Date(($('ovCustomFrom') || {}).value || '').getTime();
+    const toRaw = ($('ovCustomTo') || {}).value || '';
+    const toMs = toRaw ? new Date(toRaw).getTime() : Date.now();
+    const err = $('ovCustomError');
+    if (!isFinite(fromMs) || fromMs <= 0 || fromMs >= Date.now() || !isFinite(toMs) || toMs <= fromMs) {
+      if (err) err.textContent = t('overview.customInvalid');
+      return;
+    }
+    if (err) err.textContent = '';
+    ovRange = { hours: 0, from: fromMs, to: toMs };
+    loadOverview();
+  }
+
+  // ---- Rendering ----
+  function renderOverview() {
+    if (!$('tabOverview')) return;
+    renderOvHead();
+    renderOvNotices();
+    renderOvKpis();
+    renderOvAttention();
+    renderOvChart();
+    renderOvTokens();
+    renderOvPerf();
+    renderOvTop();
+    renderOvProviders();
+    renderOvResources();
+  }
+
+  const OV_STATE = {
+    operational: { icon: 'fa-circle-check', tone: 'ok' },
+    degraded: { icon: 'fa-triangle-exclamation', tone: 'warn' },
+    idle: { icon: 'fa-circle-pause', tone: 'muted' },
+    unknown: { icon: 'fa-circle-question', tone: 'muted' }
+  };
+  const OV_REASONS = ['store_unhealthy', 'low_success'];
+
+  function ovReasonText(r) {
+    return OV_REASONS.includes(r) ? t('overview.reason.' + r) : String(r);
+  }
+
+  function renderOvHead() {
+    const d = ovData;
+    const st = d && d.status && typeof d.status === 'object' ? d.status : null;
+    let html = '';
+    if (st) {
+      const state = OV_STATE[st.state] ? st.state : 'unknown';
+      const reasons = Array.isArray(st.reasons) ? st.reasons.map(ovReasonText) : [];
+      const hint = t('overview.state.' + state + 'Hint') + (reasons.length ? ' ' + reasons.join(' · ') : '');
+      html = '<span class="ov-status ov-tone-' + OV_STATE[state].tone + '" title="' + escapeAttr(hint) + '">' +
+        '<i class="fa-solid ' + OV_STATE[state].icon + '" aria-hidden="true"></i>' +
+        '<span>' + escapeHtml(t('overview.state.' + state)) + '</span>' +
+        (reasons.length ? '<span class="ov-status-why">' + escapeHtml(reasons.join(' · ')) + '</span>' : '') +
+        '<span class="sr-only"> — ' + escapeHtml(hint) + '</span></span>';
+    }
+    setHtmlIfChanged($('ovStatus'), html);
+    const up = $('ovUpdated');
+    if (up) {
+      const at = d ? ovNum(d.generatedAt) : null;
+      up.textContent = at
+        ? t('overview.updated', new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }))
+        : (ovLoading ? t('stats.loading') : '');
+      up.title = at ? fwdFmtWhen(at) : '';
+    }
+    const btn = $('ovRefreshBtn');
+    if (btn) {
+      btn.setAttribute('aria-busy', String(ovLoading));
+      const icon = btn.querySelector('i');
+      if (icon) icon.classList.toggle('fa-spin', ovLoading);
+    }
+  }
+
+  function renderOvNotices() {
+    const el = $('ovNotices');
+    if (!el) return;
+    const d = ovData;
+    const items = [];
+    if (ovError) {
+      const kept = d ? ' ' + t('overview.errorKept', ovRangeLabel(ovDataRange),
+        ovNum(d.generatedAt) ? fwdFmtSince(d.generatedAt) : '—') : '';
+      items.push({ tone: 'err', icon: 'fa-circle-exclamation', text: ovError + kept, retry: true });
+    }
+    if (d) {
+      if (d.status && d.status.state === 'unknown') {
+        items.push({ tone: 'warn', icon: 'fa-circle-question', text: t('overview.unknownNote') });
+      }
+      const lg = d.coverage && d.coverage.logical;
+      const gaps = lg && Array.isArray(lg.gaps)
+        ? lg.gaps.filter(g => g && ovNum(g.from) !== null && ovNum(g.to) !== null) : [];
+      if (gaps.length) {
+        // Gaps arrive oldest first; the latest one is what decides where the
+        // data becomes complete, so it is the one named.
+        const last = gaps[gaps.length - 1];
+        const complete = ovNum(lg.from) ? fwdFmtWhen(lg.from) : '—';
+        items.push({
+          tone: 'warn', icon: 'fa-triangle-exclamation',
+          text: t('overview.gapsNote', String(gaps.length), fmtRangeLabel(last.from, last.to), complete),
+          hint: ovNum(lg.checkedFrom) ? t('overview.gapsHint', fwdFmtWhen(lg.checkedFrom)) : ''
+        });
+      }
+      const req = d.kpis && d.kpis.requests ? ovNum(d.kpis.requests.value) : null;
+      if (req === 0) items.push({ tone: 'muted', icon: 'fa-circle-info', text: t('overview.emptyNote') });
+    }
+    setHtmlIfChanged(el, items.map(it =>
+      '<p class="ov-notice ov-tone-' + it.tone + '"' + (it.hint ? ' title="' + escapeAttr(it.hint) + '"' : '') +
+        (it.tone === 'err' ? ' role="alert"' : '') + '>' +
+        '<i class="fa-solid ' + it.icon + '" aria-hidden="true"></i><span>' + escapeHtml(it.text) +
+        (it.hint ? '<span class="sr-only"> — ' + escapeHtml(it.hint) + '</span>' : '') + '</span>' +
+        (it.retry ? '<button type="button" class="btn btn-outline btn-xs" data-ov-retry>' + escapeHtml(t('overview.retry')) + '</button>' : '') +
+      '</p>').join(''));
+  }
+
+  // ---- KPI cards ----
+  // The cards are built once and then filled part by part, so a refresh never
+  // replaces a link or the money toggle someone has focused.
+  function ensureOvKpiShell() {
+    const grid = $('ovKpis');
+    if (!grid) return null;
+    if (grid.dataset.built) return grid;
+    grid.dataset.built = '1';
+    const toggle = '<div class="seg ov-seg-xs ov-money" role="radiogroup" data-i18n-aria-label="overview.moneyLabel" aria-label="' +
+      escapeAttr(t('overview.moneyLabel')) + '">' +
+      ['credits', 'amount'].map(v => '<label class="seg-item"><input type="radio" name="ovMoney" value="' + v + '"' +
+        (ovMoney === v ? ' checked' : '') + ' /><span data-i18n="overview.money.' + v + '">' + escapeHtml(t('overview.money.' + v)) +
+        '</span></label>').join('') + '</div>';
+    grid.innerHTML = OV_KPIS.map(k => '<div class="ov-kpi" data-ov-kpi="' + k + '">' +
+      '<a class="ov-kpi-link" data-ov-part="main" href="#/overview"></a>' +
+      (k === 'credits' ? toggle : '') +
+      '<div class="ov-kpi-delta" data-ov-part="delta"></div>' +
+      '<div class="ov-kpi-sub" data-ov-part="sub"></div>' +
+      '<div class="ov-kpi-note" data-ov-part="note"></div>' +
+      '<div class="ov-kpi-extra" data-ov-part="extra"></div>' +
+      '</div>').join('');
+    return grid;
+  }
+
+  function ovSetKpi(key, o) {
+    const card = document.querySelector('#ovKpis [data-ov-kpi="' + key + '"]');
+    if (!card) return;
+    card.title = o.hint || '';
+    const main = card.querySelector('[data-ov-part="main"]');
+    if (main) {
+      if (main.getAttribute('href') !== o.href) main.setAttribute('href', o.href);
+      const value = o.pending
+        ? (ovLoading ? '<span class="ov-skel ov-skel-value" aria-hidden="true"></span><span class="sr-only">' + escapeHtml(t('stats.loading')) + '</span>' : '—')
+        : escapeHtml(o.value);
+      setHtmlIfChanged(main,
+        '<span class="ov-kpi-label">' + escapeHtml(o.label) + '<i class="fa-solid fa-arrow-right ov-kpi-go" aria-hidden="true"></i></span>' +
+        '<span class="ov-kpi-value"' + (o.exact ? ' title="' + escapeAttr(o.exact) + '"' : '') + '>' + value + '</span>' +
+        '<span class="sr-only">' + escapeHtml(o.hint || '') + '</span>');
+    }
+    ['delta', 'sub', 'note', 'extra'].forEach(part => {
+      setHtmlIfChanged(card.querySelector('[data-ov-part="' + part + '"]'), o.pending ? '' : (o[part] || ''));
+    });
+  }
+
+  function ovFigure(text, exact) {
+    return '<span' + (exact ? ' title="' + escapeAttr(exact) + '"' : '') + '>' + escapeHtml(text) + '</span>';
+  }
+
+  function renderOvKpis() {
+    if (!ensureOvKpiShell()) return;
+    qsa('input[name="ovMoney"]').forEach(r => { r.checked = r.value === ovMoney; });
+    const d = ovData;
+    const pending = !d;
+    const k = (d && d.kpis) || {};
+    const cov = (d && d.coverage) || {};
+    const logicalFrom = cov.logical ? cov.logical.from : null;
+    const rawFrom = cov.raw ? cov.raw.from : null;
+    const retention = cov.raw && ovNum(cov.raw.retentionDays) !== null ? String(cov.raw.retentionDays) : '—';
+    const statsHref = routeHref('forwarding/analytics', ovLinkParams());
+
+    const rq = k.requests || {};
+    ovSetKpi('requests', {
+      pending, label: t('overview.kpi.requests'), hint: t('overview.kpi.requestsHint'), href: statsHref,
+      value: ovDash(rq.value, formatNum), exact: ovExact(rq.value, formatInt),
+      delta: ovDeltaHtml(rq.value, rq.prev, 'rel', formatInt),
+      note: ovSinceHtml(logicalFrom)
+    });
+
+    const tk = k.tokens || {};
+    const tokSub = [];
+    if (ovNum(tk.input) !== null) tokSub.push(ovFigure(t('overview.tokIn', formatNum(tk.input)), formatInt(tk.input)));
+    if (ovNum(tk.output) !== null) tokSub.push(ovFigure(t('overview.tokOut', formatNum(tk.output)), formatInt(tk.output)));
+    ovSetKpi('tokens', {
+      pending, label: t('overview.kpi.tokens'), hint: t('overview.kpi.tokensHint'), href: statsHref,
+      value: ovDash(tk.value, formatNum), exact: ovExact(tk.value, formatInt),
+      delta: ovDeltaHtml(tk.value, tk.prev, 'rel', formatInt),
+      sub: tokSub.join(' · '),
+      note: ovSinceHtml(logicalFrom)
+    });
+
+    const cr = k.credits || {};
+    const cur = ovCurrency();
+    const amount = ovMoney === 'amount';
+    const unpriced = ovNum(cr.unpricedRequests);
+    const priced = ovNum(cr.pricedRequests);
+    let coverage = '';
+    if (unpriced !== null && unpriced > 0) {
+      const models = Array.isArray(cr.unpricedModels) ? cr.unpricedModels : [];
+      const list = models.filter(m => m && m.model).map(m => m.model + (ovNum(m.requests) !== null ? ' (' + formatInt(m.requests) + ')' : '')).join(', ');
+      const share = priced !== null ? formatShare(unpriced, priced + unpriced) : '—';
+      const hint = t('overview.unpricedHint', list || '—');
+      coverage = '<a class="ov-kpi-cov" href="#/models/pricing" title="' + escapeAttr(hint) + '">' +
+        '<i class="fa-solid fa-tag" aria-hidden="true"></i><span>' + escapeHtml(t('overview.unpricedLine', formatNum(unpriced), share)) + '</span>' +
+        '<span class="sr-only"> — ' + escapeHtml(hint) + '</span></a>';
+    }
+    ovSetKpi('credits', {
+      pending,
+      label: t(amount ? 'overview.kpi.amount' : 'overview.kpi.credits'),
+      hint: t(amount ? 'overview.kpi.amountHint' : 'overview.kpi.creditsHint'),
+      // Per-key credit use is on the API Keys page, ranked by usage.
+      href: routeHref('apikeys', new URLSearchParams({ sort: 'usage' })),
+      value: amount ? ovMoneyCompact(cr.amount, cur) : ovDash(cr.value, v => formatNumber(v, 1)),
+      exact: amount ? (ovNum(cr.amount) === null ? '' : ovMoneyExact(cr.amount, cur)) : ovExact(cr.value, formatExact),
+      // prev is the credit figure only; the amount has no previous window.
+      delta: amount ? '' : ovDeltaHtml(cr.value, cr.prev, 'rel', formatExact),
+      sub: amount
+        ? (ovNum(cr.value) === null ? '' : ovFigure(t('overview.creditsSub', formatNumber(cr.value, 1)), formatExact(cr.value)))
+        : (ovNum(cr.amount) === null ? '' : ovFigure(t('overview.amountSub', ovMoneyCompact(cr.amount, cur)), ovMoneyExact(cr.amount, cur))),
+      note: ovSinceHtml(cov.credits ? cov.credits.from : null),
+      extra: coverage
+    });
+
+    const sr = k.successRate || {};
+    const srSub = [];
+    if (ovNum(sr.failed) !== null) {
+      // Activity lists upstream attempts held in memory since the last
+      // restart, so its rows need not add up to this logical failure count.
+      srSub.push('<a class="ov-inline-link" href="' + escapeAttr(routeHref('forwarding/activity', ovLinkParams({ status: 'error' }))) + '" title="' +
+        escapeAttr(t('overview.failedLinkHint')) + '">' + escapeHtml(t('overview.srFailed', formatNum(sr.failed))) +
+        '<span class="sr-only"> — ' + escapeHtml(t('overview.failedLinkHint')) + '</span></a>');
+    }
+    if (ovNum(sr.cancelled)) srSub.push(ovFigure(t('overview.srCancelled', formatNum(sr.cancelled)), formatInt(sr.cancelled)));
+    if (ovNum(sr.rejected)) srSub.push(ovFigure(t('overview.srRejected', formatNum(sr.rejected)), formatInt(sr.rejected)));
+    ovSetKpi('successRate', {
+      pending, label: t('overview.kpi.successRate'), hint: t('overview.kpi.successRateHint'), href: statsHref,
+      value: ovDash(sr.value, fwdFmtPct),
+      exact: ovNum(sr.success) !== null && ovNum(sr.failed) !== null
+        ? t('overview.srExact', formatInt(sr.success), formatInt(sr.success + sr.failed)) : '',
+      delta: ovDeltaHtml(sr.value, sr.prev, 'pp', fwdFmtPct),
+      sub: srSub.join(' · '),
+      note: ovSinceHtml(logicalFrom)
+    });
+
+    const lat = k.latencyP95 || {};
+    const latSub = [];
+    if (ovNum(lat.p50) !== null) latSub.push(ovFigure('P50 ' + fwdFmtLatency(lat.p50)));
+    if (ovNum(lat.p99) !== null) latSub.push(ovFigure('P99 ' + fwdFmtLatency(lat.p99)));
+    if (ovNum(lat.count) !== null) latSub.push(ovFigure(t('overview.latCount', formatNum(lat.count)), formatInt(lat.count)));
+    ovSetKpi('latencyP95', {
+      pending, label: t('overview.kpi.latencyP95'), hint: t('overview.kpi.latencyP95Hint', retention), href: statsHref,
+      value: ovDash(lat.value, fwdFmtLatency), exact: ovExact(lat.value, v => formatInt(v) + ' ms'),
+      delta: ovDeltaHtml(lat.value, lat.prev, 'rel', fwdFmtLatency),
+      sub: latSub.join(' · '),
+      note: ovSinceHtml(rawFrom)
+    });
+
+    const cr2 = k.cacheRead || {};
+    ovSetKpi('cacheRead', {
+      pending, label: t('overview.kpi.cacheRead'), hint: t('overview.kpi.cacheReadHint'), href: statsHref,
+      value: ovDash(cr2.value, fwdFmtPct),
+      delta: ovDeltaHtml(cr2.value, cr2.prev, 'pp', fwdFmtPct),
+      sub: ovNum(cr2.read) !== null && ovNum(cr2.input) !== null
+        ? ovFigure(t('overview.cacheSub', formatNum(cr2.read), formatNum(cr2.input)), formatInt(cr2.read) + ' / ' + formatInt(cr2.input)) : '',
+      note: ovSinceHtml(logicalFrom)
+    });
+  }
+
+  // ---- Needs attention ----
+  const OV_ATTN = {
+    provider_failing: { icon: 'fa-circle-xmark', tone: 'err' },
+    provider_cooldown: { icon: 'fa-hourglass-half', tone: 'warn' },
+    pricing_missing: { icon: 'fa-tag', tone: 'warn' },
+    key_low_quota: { icon: 'fa-gauge-simple-high', tone: 'warn' },
+    key_expiring: { icon: 'fa-calendar-day', tone: 'warn' },
+    key_expired: { icon: 'fa-calendar-xmark', tone: 'err' },
+    data_partial: { icon: 'fa-circle-half-stroke', tone: 'warn' },
+    store_unhealthy: { icon: 'fa-database', tone: 'err' }
+  };
+
+  function ovNameList(list) {
+    const names = (Array.isArray(list) ? list : [])
+      .map(x => typeof x === 'string' ? x : (x && (x.name || x.id)) || '')
+      .filter(Boolean);
+    if (!names.length) return '';
+    return names.slice(0, 3).join(', ') + (names.length > 3 ? ' +' + (names.length - 3) : '');
+  }
+
+  function ovAttnText(it) {
+    const n = formatNum(ovNum(it.count) || 0);
+    if (!OV_ATTN[it.kind]) return t('overview.attn.other', String(it.kind || '?'), n);
+    const names = ovNameList(it.kind === 'pricing_missing' ? it.models : it.keys);
+    return t('overview.attn.' + it.kind, n) + (names ? ': ' + names : '');
+  }
+
+  // ovAttnHref links an item to its target view, narrowed where that view can
+  // apply it: one key by name, expired keys by status, low quota by the API
+  // Keys "high usage" filter (which also holds the keys close to the limit).
+  function ovAttnHref(it) {
+    const target = typeof it.target === 'string' ? it.target.split('?')[0] : '';
+    if (!target || !routeIndex.has(target)) return '';
+    const p = new URLSearchParams();
+    if (routeLeaf(routeIndex.get(target)).id === 'apikeys') {
+      const keys = Array.isArray(it.keys) ? it.keys.filter(Boolean) : [];
+      if (keys.length === 1 && (keys[0].name || keys[0].id)) p.set('q', keys[0].name || keys[0].id);
+      else if (it.kind === 'key_expired') p.set('status', 'expired');
+      else if (it.kind === 'key_low_quota') p.set('usage', 'high');
+    }
+    return routeHref(target, p);
+  }
+
+  function renderOvAttention() {
+    const host = $('ovAttention');
+    if (!host) return;
+    const count = $('ovAttentionCount');
+    if (!ovData) {
+      setHtmlIfChanged(host, ovPendingHtml(2));
+      if (count) count.textContent = '';
+      return;
+    }
+    const items = Array.isArray(ovData.attention) ? ovData.attention.filter(it => it && typeof it === 'object') : [];
+    if (count) count.textContent = items.length ? t('overview.attnCount', String(items.length)) : '';
+    if (!items.length) {
+      setHtmlIfChanged(host, '<p class="ov-empty ov-tone-ok"><i class="fa-solid fa-circle-check" aria-hidden="true"></i>' +
+        escapeHtml(t('overview.attnNone')) + '</p>');
+      return;
+    }
+    setHtmlIfChanged(host, '<ul class="ov-attn">' + items.map(it => {
+      const kind = OV_ATTN[it.kind] || { icon: 'fa-circle-info', tone: 'muted' };
+      const href = ovAttnHref(it);
+      const inner = '<i class="fa-solid ' + kind.icon + ' ov-attn-ico" aria-hidden="true"></i>' +
+        '<span class="ov-attn-text">' + escapeHtml(ovAttnText(it)) + '</span>' +
+        (href ? '<i class="fa-solid fa-chevron-right ov-attn-go" aria-hidden="true"></i>' : '');
+      return '<li class="ov-tone-' + kind.tone + '">' + (href
+        ? '<a class="ov-attn-item" href="' + escapeAttr(href) + '">' + inner + '</a>'
+        : '<div class="ov-attn-item">' + inner + '</div>') + '</li>';
+    }).join('') + '</ul>');
+  }
+
+  // ---- Usage over time ----
+  function ovMoneyLabel() {
+    return t('overview.money.' + ovMoney);
+  }
+
+  function ovChartConfig(unit) {
+    const per = what => t(unit === 'day' ? 'overview.unitPerDay' : 'overview.unitPerHour', what);
+    const cur = ovCurrency();
+    if (ovMetric === 'tokens') {
+      return {
+        segments: [fwdSeg('tok', t('chart.metricTokens'), 'bc-in', p => p.tokens)],
+        yFormat: formatNum, tipFormat: formatInt, unitLabel: per(t('overview.unitTokens')),
+        total: p => ovNum(p.tokens) || 0, fmtTotal: formatNum
+      };
+    }
+    if (ovMetric === 'money') {
+      if (ovMoney === 'amount') {
+        return {
+          segments: [fwdSeg('amount', ovMoneyLabel(), 'bc-w1h', p => p.amount)],
+          yFormat: v => ovMoneyCompact(v, cur), tipFormat: v => ovMoneyExact(v, cur),
+          unitLabel: per(cur || ovMoneyLabel()), total: p => ovNum(p.amount) || 0, fmtTotal: v => ovMoneyCompact(v, cur)
+        };
+      }
+      return {
+        segments: [fwdSeg('credits', ovMoneyLabel(), 'bc-w1h', p => p.credits)],
+        yFormat: formatNum, tipFormat: formatExact, unitLabel: per(t('overview.unitCredits')),
+        total: p => ovNum(p.credits) || 0, fmtTotal: v => formatNumber(v, 1)
+      };
+    }
+    if (ovMetric === 'errors') {
+      return {
+        segments: [fwdSeg('failed', t('chart.segFailed'), 'bc-fail', p => p.failed)],
+        yFormat: formatNum, tipFormat: formatInt, unitLabel: per(t('overview.unitErrors')),
+        total: p => ovNum(p.failed) || 0, fmtTotal: formatNum, errors: true
+      };
+    }
+    return {
+      segments: [
+        fwdSeg('ok', t('chart.segOk'), 'bc-ok', p => p.success),
+        fwdSeg('failed', t('chart.segFailed'), 'bc-fail', p => p.failed),
+        // Cancelled and rejected requests are neither; named so the columns add up.
+        fwdSeg('other', t('overview.segOther'), 'bc-cancel', p => Math.max(0, (p.requests || 0) - (p.success || 0) - (p.failed || 0)))
+      ],
+      yFormat: formatNum, tipFormat: formatInt, unitLabel: per(t('overview.unitRequests')),
+      total: p => ovNum(p.requests) || 0, fmtTotal: formatNum,
+      tipExtra: p => ovNum(p.tokens) ? '<div class="bc-tip-row">' + escapeHtml(t('chart.tipTokens', formatNum(p.tokens))) + '</div>' : ''
+    };
+  }
+
+  function renderOvChart() {
+    const host = $('ovChart');
+    const label = $('ovMetricMoneyLabel');
+    if (label) label.textContent = ovMoneyLabel();
+    qsa('input[name="ovMetric"]').forEach(r => { r.checked = r.value === ovMetric; });
+    if (!host) return;
+    if (!ovData) { fwdChartMessage(host, ovLoading ? t('stats.loading') : '—'); return; }
+    const s = ovData.series;
+    if (!s || !Array.isArray(s.points)) { fwdChartMessage(host, t('overview.noSeries')); return; }
+    const unit = s.unit === 'day' ? 'day' : 'hour';
+    const bucketMs = unit === 'day' ? 86400000 : 3600000;
+    const points = s.points.filter(p => p && ovNum(p.t) !== null);
+    // A point inside a gap carries null fields: no data, which is not zero.
+    // Credits and amounts are also null before the first price book while
+    // requests are counted; those hours are hatched with their own reason.
+    const moneyField = ovMetric === 'money' ? (ovMoney === 'amount' ? 'amount' : 'credits') : '';
+    const unpricedGap = { band: t('overview.unpricedBand'), tip: t('overview.unpricedTip') };
+    const isGap = p => {
+      if (ovNum(p.requests) === null) return true;
+      return moneyField && ovNum(p[moneyField]) === null ? unpricedGap : false;
+    };
+    const cfg = ovChartConfig(unit);
+    const counted = points.filter(p => !isGap(p));
+    const total = counted.length ? counted.reduce((a, p) => a + cfg.total(p), 0) : null;
+    const traffic = points.some(p => ovNum(p.requests) !== null && ovNum(p.requests) > 0);
+    const dayFmt = { day: 'numeric', month: 'short' };
+    // A bar opens Stats on its own hour or day. Stats keeps a limited hourly
+    // history, so older bars (all time) have nothing to open there.
+    const statsFloor = Date.now() - STATS_HISTORY_MAX_HOURS * 3600000;
+    fwdBarChart(host, {
+      buckets: points,
+      startOf: p => p.t,
+      bucketMs,
+      segments: cfg.segments,
+      yFormat: cfg.yFormat,
+      tipFormat: cfg.tipFormat,
+      unitLabel: cfg.unitLabel,
+      tipExtra: cfg.tipExtra,
+      isGap,
+      // Hour labels stay short enough for a phone: the clock time, and the date
+      // only where a day starts.
+      fmtTick: unit === 'day'
+        ? ms => new Date(ms).toLocaleDateString(appLocale(), dayFmt)
+        : ms => {
+          const d = new Date(ms);
+          return d.getHours() === 0 && d.getMinutes() === 0
+            ? d.toLocaleDateString(appLocale(), dayFmt)
+            : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        },
+      fmtHead: unit === 'day' ? ms => new Date(ms).toLocaleDateString(appLocale(), Object.assign({ weekday: 'short' }, dayFmt)) : undefined,
+      empty: !traffic && !points.some(isGap),
+      emptyText: t('overview.noTraffic'),
+      summary: t('overview.chartSummary', cfg.unitLabel, total === null ? '—' : cfg.fmtTotal(total), ovRangeLabel(ovDataRange)),
+      clickHint: t('overview.chartClickHint'),
+      selectable: p => p.t + bucketMs > statsFloor && (ovNum(p.requests) || 0) > 0,
+      onSelect: p => navigate(routeHref('forwarding/analytics', new URLSearchParams({
+        from: String(p.t), to: String(Math.min(p.t + bucketMs - 1, Date.now()))
+      })).slice(2))
+    });
+  }
+
+  // ---- Token breakdown ----
+  function ovShareBar(parts, label) {
+    const total = parts.reduce((a, p) => a + (p.n || 0), 0);
+    const bar = '<div class="fwd-share ov-share" role="img" aria-label="' + escapeAttr(label) + '">' +
+      parts.filter(p => p.n > 0).map(p =>
+        '<span class="fwd-share-seg ' + p.tone + '" style="flex:' + p.n + ' 1 0" title="' +
+        escapeAttr(p.label + ': ' + (p.exact || formatInt(p.n)) + ' (' + formatShare(p.n, total) + ')') + '"></span>').join('') +
+      '</div>';
+    const legend = '<div class="fwd-kpi-legend">' + parts.map(p =>
+      '<span class="fwd-kpi-li"' + (p.hint ? ' title="' + escapeAttr(p.hint) + '"' : '') + '><i class="bc-swatch ' + p.tone + '" aria-hidden="true"></i>' +
+        '<b title="' + escapeAttr(p.n === null ? '' : (p.exact || formatInt(p.n))) + '">' + escapeHtml(p.n === null ? '—' : (p.compact || formatNum(p.n))) + '</b> ' +
+        escapeHtml(p.label) +
+        (p.n !== null && total ? ' <span class="muted-text">' + escapeHtml(formatShare(p.n, total)) + '</span>' : '') +
+      '</span>').join('') + '</div>';
+    return bar + legend;
+  }
+
+  function renderOvTokens() {
+    const host = $('ovTokens');
+    if (!host) return;
+    if (!ovData) { setHtmlIfChanged(host, ovPendingHtml(3)); return; }
+    const tk = ovData.tokens && typeof ovData.tokens === 'object' ? ovData.tokens : {};
+    const unc = ovNum(tk.uncachedInput);
+    const read = ovNum(tk.cacheRead);
+    const write = ovNum(tk.cacheWrite);
+    const out = ovNum(tk.output);
+    const w5 = ovNum(tk.cacheWrite5m);
+    const w1 = ovNum(tk.cacheWrite1h);
+    if ([unc, read, write, out].every(v => v === null)) {
+      setHtmlIfChanged(host, '<p class="muted-text text-xs ov-empty">' + escapeHtml(t('overview.tokNone')) + '</p>');
+      return;
+    }
+    // The 5m/1h split comes from the raw request log, the write total from the
+    // logical ledger. The split goes inside the bar only when it fits in the
+    // total; otherwise it is reported beside the bar, not mixed into it.
+    const split = write !== null && w5 !== null && w1 !== null && w5 + w1 > 0 && w5 + w1 <= write;
+    const parts = [{ label: t('forward.usageUncached'), tone: 'bc-unc', n: unc, hint: t('overview.tokUncachedHint') },
+      { label: t('forward.usageCacheRead'), tone: 'bc-read', n: read }];
+    if (split) {
+      parts.push({ label: t('cache.seg5m'), tone: 'bc-w5m', n: w5 });
+      parts.push({ label: t('cache.seg1h'), tone: 'bc-w1h', n: w1 });
+      if (write - w5 - w1 > 0) parts.push({ label: t('cache.segUntiered'), tone: 'ov-bc-wun', n: write - w5 - w1, hint: t('overview.tokUntieredHint') });
+    } else {
+      parts.push({ label: t('forward.usageCacheWrite'), tone: 'bc-write', n: write });
+    }
+    parts.push({ label: t('overview.tokOutput'), tone: 'ov-bc-output', n: out });
+    const total = parts.reduce((a, p) => a + (p.n || 0), 0);
+    let html = ovShareBar(parts, t('overview.tokSummary', formatNum(total)));
+    if (!split && (w5 !== null || w1 !== null)) {
+      html += '<p class="ov-line">' + escapeHtml(t('overview.ttlLine', ovDash(w5, formatNum), ovDash(w1, formatNum))) + '</p>';
+    }
+    const ttlSince = (w5 !== null || w1 !== null) ? ovSinceHtml(tk.ttlFrom, { text: 'overview.ttlSince', complete: 'overview.ttlCompleteSince' }) : '';
+    if (ttlSince) html += '<p class="ov-line">' + ttlSince + '</p>';
+    const cr = ovData.kpis && ovData.kpis.cacheRead;
+    if (cr && ovNum(cr.value) !== null) {
+      html += '<p class="ov-line"><b>' + escapeHtml(t('overview.cacheRatio', fwdFmtPct(cr.value))) + '</b> ' +
+        '<span class="muted-text">' + escapeHtml(t('overview.cacheRatioDenom', ovDash(cr.read, formatNum), ovDash(cr.input, formatNum))) + '</span></p>';
+    }
+    const since = ovSinceHtml(ovData.coverage && ovData.coverage.logical ? ovData.coverage.logical.from : null);
+    if (since) html += '<p class="ov-line">' + since + '</p>';
+    setHtmlIfChanged(host, html);
+  }
+
+  // ---- Request performance ----
+  function ovTile(label, value, exact, hint) {
+    return '<div class="pd-tile"' + (hint ? ' title="' + escapeAttr(hint) + '"' : '') + '>' +
+      '<div class="pd-tile-label">' + escapeHtml(label) + '</div>' +
+      '<div class="pd-tile-value"' + (exact ? ' title="' + escapeAttr(exact) + '"' : '') + '>' + escapeHtml(value) + '</div>' +
+      (hint ? '<span class="sr-only">' + escapeHtml(hint) + '</span>' : '') +
+      '</div>';
+  }
+
+  function renderOvPerf() {
+    const host = $('ovPerf');
+    if (!host) return;
+    if (!ovData) { setHtmlIfChanged(host, ovPendingHtml(3)); return; }
+    const pf = ovData.performance && typeof ovData.performance === 'object' ? ovData.performance : {};
+    const apr = ovNum(pf.attemptsPerRequest);
+    let html = '<div class="ov-tiles">' +
+      ovTile(t('overview.perf.logical'), ovDash(pf.logicalRequests, formatNum), ovExact(pf.logicalRequests, formatInt), t('overview.perf.logicalHint')) +
+      ovTile(t('overview.perf.attempts'), ovDash(pf.upstreamAttempts, formatNum), ovExact(pf.upstreamAttempts, formatInt), t('overview.perf.attemptsHint')) +
+      ovTile(t('overview.perf.perRequest'),
+        apr === null ? '—' : apr.toLocaleString(appLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 3 }), '', t('overview.perf.perRequestHint')) +
+      ovTile(t('overview.perf.finalSuccess'), ovDash(pf.finalSuccessRate, fwdFmtPct), '', t('overview.perf.finalSuccessHint')) +
+      '</div>';
+    // These figures come from hourly rollups: whole hours from hoursFrom, which
+    // can start before the range, so they are not the Requests card's window.
+    const hoursFrom = ovNum(pf.hoursFrom);
+    if (hoursFrom !== null) {
+      const hint = t('overview.perf.hoursHint', fwdFmtWhen(hoursFrom));
+      html += '<p class="ov-line ov-hours-note muted-text" title="' + escapeAttr(hint) + '">' +
+        '<i class="fa-regular fa-clock" aria-hidden="true"></i><span>' + escapeHtml(t('overview.perf.hoursNote', fwdFmtSince(hoursFrom))) +
+        '<span class="sr-only"> — ' + escapeHtml(hint) + '</span></span></p>';
+    }
+    // The same hourly ledger carries the logical history's holes.
+    const lg = ovData.coverage && ovData.coverage.logical;
+    const gapNote = lg && lg.partial ? ovSinceHtml(lg.from) : '';
+    if (gapNote) html += '<p class="ov-line">' + gapNote + '</p>';
+    const oc = pf.outcomes && typeof pf.outcomes === 'object' ? pf.outcomes : null;
+    const ocFrom = ovData.coverage && ovData.coverage.outcomes ? ovNum(ovData.coverage.outcomes.from) : null;
+    html += '<div class="ov-subhead">' + escapeHtml(t('overview.perf.outcomesTitle')) + '</div>';
+    if (!oc && ocFrom === null) {
+      html += '<p class="muted-text text-xs ov-empty">' + escapeHtml(t('overview.perf.outcomesPending')) + '</p>';
+    } else if (!oc || ['firstAttempt', 'recoveredRetry', 'recoveredFallback', 'finalFailed', 'cancelled'].every(k => !ovNum(oc[k]))) {
+      // The counters run but recorded nothing in this range.
+      html += '<p class="muted-text text-xs ov-empty">' + escapeHtml(t('overview.perf.outcomesNone')) + '</p>';
+      if (ocFrom !== null) html += '<p class="ov-line">' + ovSinceTag(ocFrom, 'overview.since', 'overview.perf.outcomesSinceHint') + '</p>';
+    } else {
+      const parts = [
+        { label: t('overview.perf.firstAttempt'), tone: 'bc-ok', n: ovNum(oc.firstAttempt), hint: t('overview.perf.firstAttemptHint') },
+        { label: t('overview.perf.retry'), tone: 'bc-in', n: ovNum(oc.recoveredRetry), hint: t('overview.perf.retryHint') },
+        { label: t('overview.perf.fallback'), tone: 'bc-w1h', n: ovNum(oc.recoveredFallback), hint: t('overview.perf.fallbackHint') },
+        { label: t('overview.perf.finalFailed'), tone: 'bc-fail', n: ovNum(oc.finalFailed), hint: t('overview.perf.finalFailedHint') }
+      ];
+      if (ovNum(oc.cancelled)) parts.push({ label: t('overview.perf.cancelled'), tone: 'bc-cancel', n: ovNum(oc.cancelled) });
+      const total = parts.reduce((a, p) => a + (p.n || 0), 0);
+      html += ovShareBar(parts, t('overview.perf.outcomesSummary', formatNum(total)));
+      const ocSince = ovSinceHtml(ocFrom, { plain: true });
+      if (ocSince) html += '<p class="ov-line">' + ocSince + '</p>';
+    }
+    setHtmlIfChanged(host, html);
+  }
+
+  // ---- Top models and keys ----
+  function ovRankValue(row, by) {
+    const v = ovNum(row[by]);
+    if (v === null) return { text: '—', exact: '' };
+    if (by === 'amount') return { text: ovMoneyCompact(v, ovCurrency()), exact: ovMoneyExact(v, ovCurrency()) };
+    if (by === 'credits') return { text: formatNumber(v, 1), exact: formatExact(v) };
+    return { text: formatNum(v), exact: formatInt(v) };
+  }
+
+  // Top sorts by requests and tokens; it has no money columns, so a money
+  // ranking opens Top in its own order.
+  function ovTopSort(by) {
+    return by === 'requests' || by === 'tokens' ? by : '';
+  }
+
+  function ovRankHtml(block, kind) {
+    if (!block || typeof block !== 'object') return '<li class="ov-rank-empty muted-text">—</li>';
+    const rows = block.rank && Array.isArray(block.rank[ovTopBy]) ? block.rank[ovTopBy].filter(r => r && typeof r === 'object') : [];
+    if (!rows.length) {
+      // A range that ends before the first price book has no credits at all:
+      // the money rankings are empty for that reason, not for lack of traffic.
+      const unpriced = (ovTopBy === 'credits' || ovTopBy === 'amount') && block.total && typeof block.total === 'object' && ovNum(block.total.credits) === null;
+      return '<li class="ov-rank-empty muted-text">' + escapeHtml(t(unpriced ? 'overview.unpricedTip' : 'overview.topEmpty')) + '</li>';
+    }
+    return rows.map((r, i) => {
+      const name = kind === 'models'
+        ? (r.model || '—')
+        : (r.name || (r.id ? String(r.id).slice(0, 8) : t('top.keyUnkeyed')));
+      const q = kind === 'models' ? (r.model || '') : (r.name || r.id || '');
+      const href = routeHref('forwarding/callers', ovLinkParams({ tab: kind, sort: ovTopSort(ovTopBy), q }, true));
+      const v = ovRankValue(r, ovTopBy);
+      const share = ovNum(r.share);
+      const pct = share === null ? '—' : formatShare(share, 100);
+      return '<li><a class="ov-rank-row" href="' + escapeAttr(href) + '">' +
+        '<span class="ov-rank-n" aria-hidden="true">' + (i + 1) + '</span>' +
+        '<span class="ov-rank-name' + (kind === 'models' ? ' font-mono' : '') + '" title="' + escapeAttr(name) + '">' + escapeHtml(name) + '</span>' +
+        '<span class="ov-rank-val" title="' + escapeAttr(v.exact) + '">' + escapeHtml(v.text) + '</span>' +
+        '<span class="ov-rank-pct">' + escapeHtml(pct) + '</span>' +
+        '<span class="ov-rank-bar" aria-hidden="true"><span style="width:' + Math.max(0, Math.min(100, share || 0)).toFixed(1) + '%"></span></span>' +
+        '</a></li>';
+    }).join('');
+  }
+
+  function renderOvTop() {
+    qsa('input[name="ovTopBy"]').forEach(r => { r.checked = r.value === ovTopBy; });
+    const top = ovData && ovData.top && typeof ovData.top === 'object' ? ovData.top : null;
+    const models = top ? top.models : null;
+    const keys = top ? top.keys : null;
+    const setList = (id, html) => setHtmlIfChanged($(id), html);
+    if (!ovData) {
+      const pend = ovLoading ? '<li aria-hidden="true">' + ovSkelHtml(3) + '</li>' : '<li class="ov-rank-empty muted-text">—</li>';
+      setList('ovTopModels', pend);
+      setList('ovTopKeys', pend);
+    } else {
+      setList('ovTopModels', ovRankHtml(models, 'models'));
+      setList('ovTopKeys', ovRankHtml(keys, 'keys'));
+    }
+    // Top Models are read from the raw request log, which keeps a limited
+    // number of days; on all time that window is named outright.
+    let modelsNote = '';
+    if (ovData && models && ovNum(models.from) !== null) {
+      const allTime = ovNum((ovData.range || {}).from) === null;
+      const days = ovData.coverage && ovData.coverage.raw && ovNum(ovData.coverage.raw.retentionDays);
+      modelsNote = allTime
+        ? '<span class="ov-since" title="' + escapeAttr(t('overview.sinceHint', fwdFmtWhen(models.from))) + '"><i class="fa-regular fa-clock" aria-hidden="true"></i>' +
+          escapeHtml(t('overview.topModelsRaw', days !== null && days !== undefined ? String(days) : '—', fwdFmtSince(models.from))) +
+          '<span class="sr-only"> — ' + escapeHtml(t('overview.sinceHint', fwdFmtWhen(models.from))) + '</span></span>'
+        : ovSinceHtml(models.from);
+    }
+    setHtmlIfChanged($('ovTopModelsNote'), modelsNote);
+    setHtmlIfChanged($('ovTopKeysNote'), ovData && keys ? ovSinceHtml(keys.from) : '');
+    const sort = ovTopSort(ovTopBy);
+    const allModels = $('ovTopModelsAll');
+    if (allModels) {
+      allModels.setAttribute('href', routeHref('forwarding/callers', ovLinkParams({ tab: 'models', sort }, true)));
+      allModels.setAttribute('aria-label', t('overview.viewAllOf', t('top.tabModels')));
+    }
+    const allKeys = $('ovTopKeysAll');
+    if (allKeys) {
+      allKeys.setAttribute('href', routeHref('forwarding/callers', ovLinkParams({ tab: 'keys', sort }, true)));
+      allKeys.setAttribute('aria-label', t('overview.viewAllOf', t('top.tabKeys')));
+    }
+  }
+
+  // ---- Provider health ----
+  // States come from the server's named rules; the page only colors them.
+  // Enabled is not healthy, and stale or no traffic is not failing.
+  const OV_PROV_STATES = [
+    ['healthy', 'ok'], ['degraded', 'warn'], ['cooldown', 'warn'],
+    ['failing', 'err'], ['stale', 'muted'], ['noTraffic', 'muted']
+  ];
+
+  function ovProvState(state) {
+    const found = OV_PROV_STATES.find(s => s[0] === state);
+    return found ? { label: t('overview.prov.' + found[0]), hint: t('overview.prov.' + found[0] + 'Hint'), tone: found[1] }
+      : { label: String(state || '?'), hint: '', tone: 'muted' };
+  }
+
+  function renderOvProviders() {
+    const host = $('ovProviders');
+    if (!host) return;
+    if (!ovData) { setHtmlIfChanged(host, ovPendingHtml(3)); return; }
+    const p = ovData.providers && typeof ovData.providers === 'object' ? ovData.providers : null;
+    if (!p) { setHtmlIfChanged(host, '<p class="muted-text text-xs ov-empty">—</p>'); return; }
+    const disabledHref = routeHref('forwarding/providers', new URLSearchParams({ status: 'disabled' }));
+    let html = '<p class="ov-line">' + escapeHtml(t('overview.prov.counts', ovDash(p.total, formatInt), ovDash(p.enabled, formatInt))) +
+      (ovNum(p.disabled) ? ' · <a class="ov-inline-link" href="' + escapeAttr(disabledHref) + '">' + escapeHtml(t('overview.prov.disabledCount', formatInt(p.disabled))) + '</a>'
+        : ' · ' + escapeHtml(t('overview.prov.disabledCount', ovDash(p.disabled, formatInt)))) + '</p>';
+    const states = p.states && typeof p.states === 'object' ? p.states : {};
+    html += '<div class="ov-chips">' + OV_PROV_STATES.map(([key]) => {
+      const st = ovProvState(key);
+      const n = ovNum(states[key]);
+      return '<span class="ov-chip ov-tone-' + (n ? st.tone : 'muted') + '" title="' + escapeAttr(st.hint) + '">' +
+        '<i class="ov-dot" aria-hidden="true"></i>' + escapeHtml(st.label) + ' <b>' + escapeHtml(n === null ? '—' : formatInt(n)) + '</b>' +
+        '<span class="sr-only"> — ' + escapeHtml(st.hint) + '</span></span>';
+    }).join('') + '</div>';
+    const list = Array.isArray(p.attention) ? p.attention.filter(x => x && typeof x === 'object') : [];
+    if (list.length) {
+      html += '<ul class="ov-prov-list">' + list.map(x => {
+        const st = ovProvState(x.state);
+        const href = x.id ? routeHref('forwarding/providers', new URLSearchParams({ provider: x.id })) : '#/forwarding/providers';
+        const bits = [];
+        if (ovNum(x.failStreak)) bits.push(t('overview.prov.streak', formatInt(x.failStreak)));
+        bits.push(ovNum(x.lastOk) ? t('overview.prov.lastOk', fmtAgo(x.lastOk)) : t('overview.prov.neverOk'));
+        return '<li><a class="ov-prov-row" href="' + escapeAttr(href) + '"' +
+          (ovNum(x.lastOk) ? ' title="' + escapeAttr(t('overview.prov.lastOkAt', fwdFmtWhen(x.lastOk))) + '"' : '') + '>' +
+          '<span class="ov-prov-name" title="' + escapeAttr(x.name || x.id || '') + '">' + escapeHtml(x.name || x.id || t('upstreams.unnamed')) + '</span>' +
+          '<span class="ov-chip ov-tone-' + st.tone + '"><i class="ov-dot" aria-hidden="true"></i>' + escapeHtml(st.label) + '</span>' +
+          '<span class="ov-prov-meta muted-text">' + escapeHtml(bits.join(' · ')) + '</span>' +
+          '</a></li>';
+      }).join('') + '</ul>';
+    } else {
+      html += '<p class="ov-empty ov-tone-ok"><i class="fa-solid fa-circle-check" aria-hidden="true"></i>' + escapeHtml(t('overview.prov.noneAttention')) + '</p>';
+    }
+    setHtmlIfChanged(host, html);
+  }
+
+  // ---- Gateway resources ----
+  function renderOvResources() {
+    const host = $('ovResources');
+    if (!host) return;
+    if (!ovData) { setHtmlIfChanged(host, ovPendingHtml(4)); return; }
+    const r = ovData.resources && typeof ovData.resources === 'object' ? ovData.resources : {};
+    const k = r.apiKeys && typeof r.apiKeys === 'object' ? r.apiKeys : {};
+    const row = (label, value, href, warn, hint) => '<div class="ov-res-row' + (warn ? ' ov-tone-warn' : '') + '"' +
+      (hint ? ' title="' + escapeAttr(hint) + '"' : '') + '>' +
+      '<dt>' + escapeHtml(label) + '</dt><dd>' +
+      (href ? '<a class="ov-inline-link" href="' + escapeAttr(href) + '">' + escapeHtml(value) + '</a>' : escapeHtml(value)) + '</dd></div>';
+    const keysHref = routeHref('apikeys');
+    const html = '<dl class="ov-res">' +
+      row(t('upstreams.routesTitle'), ovDash(r.routes, formatInt), '#/forwarding/routes') +
+      row(t('overview.res.models'), ovDash(r.models, formatInt), '#/models/pricing', false, t('overview.res.modelsHint')) +
+      row(t('nav.modelGroups'), ovDash(r.modelGroups, formatInt), '#/models/groups') +
+      row(t('overview.res.keys'), t('overview.res.keysValue', ovDash(k.active, formatInt), ovDash(k.total, formatInt)), keysHref) +
+      row(t('overview.res.lowQuota'), ovDash(k.lowQuota, formatInt), routeHref('apikeys', new URLSearchParams({ usage: 'high' })), ovNum(k.lowQuota) > 0, t('overview.res.lowQuotaHint')) +
+      row(t('overview.res.expiring'), ovDash(k.expiringSoon, formatInt), keysHref, ovNum(k.expiringSoon) > 0) +
+      row(t('overview.res.expired'), ovDash(k.expired, formatInt), routeHref('apikeys', new URLSearchParams({ status: 'expired' })), ovNum(k.expired) > 0) +
+      '</dl>';
+    setHtmlIfChanged(host, html);
+  }
+
+  function bindOverviewEvents() {
+    qsa('input[name="ovRange"]').forEach(r => r.addEventListener('change', () => {
+      if (!r.checked) return;
+      if (r.value === 'custom') {
+        // Choosing Custom only reveals the picker; Apply commits.
+        const row = $('ovCustomRange');
+        const from = $('ovCustomFrom');
+        const to = $('ovCustomTo');
+        if (from && !from.value) from.value = toLocalInputValue(Date.now() - 24 * 3600000);
+        if (to && !to.value) to.value = toLocalInputValue(Date.now());
+        if (row) row.classList.remove('hidden');
+        return;
+      }
+      const hours = parseInt(r.value, 10);
+      if (!(hours === 0 || OV_RANGE_HOURS.includes(hours))) return;
+      ovRange = { hours, from: 0, to: 0 };
+      const row = $('ovCustomRange');
+      if (row) row.classList.add('hidden');
+      loadOverview();
+    }));
+    const apply = $('ovCustomApply');
+    if (apply) apply.addEventListener('click', applyOvCustomRange);
+    const refresh = $('ovRefreshBtn');
+    if (refresh) refresh.addEventListener('click', () => loadOverview());
+    const notices = $('ovNotices');
+    if (notices) notices.addEventListener('click', e => {
+      if (e.target.closest('[data-ov-retry]')) loadOverview();
+    });
+    qsa('input[name="ovMetric"]').forEach(r => r.addEventListener('change', () => {
+      if (!r.checked || !OV_METRICS.includes(r.value)) return;
+      ovMetric = r.value;
+      writeListPref('kiro_ov_metric', ovMetric);
+      renderOvChart();
+    }));
+    qsa('input[name="ovTopBy"]').forEach(r => r.addEventListener('change', () => {
+      if (!r.checked || !OV_TOP_BY.includes(r.value)) return;
+      ovTopBy = r.value;
+      writeListPref('kiro_ov_top_by', ovTopBy);
+      renderOvTop();
+    }));
+    // The money toggle lives inside the KPI grid, which is built from JS.
+    const kpis = $('ovKpis');
+    if (kpis) kpis.addEventListener('change', e => {
+      const r = e.target.closest('input[name="ovMoney"]');
+      if (!r || !r.checked || !['credits', 'amount'].includes(r.value)) return;
+      ovMoney = r.value;
+      writeListPref('kiro_ov_money', ovMoney);
+      renderOvKpis();
+      renderOvChart();
+    });
+    document.addEventListener('visibilitychange', onOvVisibilityChange);
+  }
+
   // ===== Navigation: route registry and hash router =====
   //
   // ROUTES is the single source of truth for four things that used to be edited
@@ -16646,7 +17909,12 @@
   // than in the shortcut layer so one table still answers every question about a
   // view: where it appears, what it shows, what it streams, and how to reach it
   // from the keyboard.
+  //
+  // `enter` receives the route params (URLSearchParams, empty when the link has
+  // none); `leave` runs when another view takes over.
   const ROUTES = [
+    // First, so it is also the default view (DEFAULT_ROUTE_ID below).
+    { id: 'overview', labelKey: 'tabs.overview', icon: 'fa-gauge-high', panel: 'tabOverview', key: 'o', enter: p => openOverview(p), leave: () => stopOvPolling() },
     {
       id: 'accounts', labelKey: 'tabs.accounts', icon: 'fa-users', children: [
         { id: 'accounts/pool', labelKey: 'nav.accountsPool', panel: 'tabAccounts', key: 'a' },
@@ -16655,7 +17923,7 @@
     },
     { id: 'settings', labelKey: 'tabs.settings', icon: 'fa-sliders', panel: 'tabSettings', key: 's' },
     { id: 'api', labelKey: 'tabs.api', icon: 'fa-plug', panel: 'tabApi', key: 'i' },
-    { id: 'apikeys', labelKey: 'tabs.apikeys', icon: 'fa-key', panel: 'tabApikeys', key: 'k', enter: () => openApiKeysPage() },
+    { id: 'apikeys', labelKey: 'tabs.apikeys', icon: 'fa-key', panel: 'tabApikeys', key: 'k', enter: p => { applyApiKeysParams(p); openApiKeysPage(); } },
     {
       // What is sold: which models a key may call (groups) and what each costs
       // (the price book). Later per-group settings live on the groups page.
@@ -16670,16 +17938,16 @@
         // The pool list carries per-provider counters, so it needs the stats
         // payload but not the event stream.
         // Entering also re-sorts once: the default order ranks by those counters.
-        { id: 'forwarding/providers', labelKey: 'upstreams.providersTitle', panel: 'fwdPaneProviders', key: 'p', enter: () => loadForwardStats().then(() => resortListIfStale('prov')) },
+        { id: 'forwarding/providers', labelKey: 'upstreams.providersTitle', panel: 'fwdPaneProviders', key: 'p', enter: p => { applyProvidersParams(p); loadForwardStats().then(() => { resortListIfStale('prov'); revealProviderParam(p); }); } },
         // Routes render from upstreamCache, which loadSettings already filled; the
         // stats payload carries the per-route counters for the stat line and sort.
         { id: 'forwarding/routes', labelKey: 'upstreams.routesTitle', panel: 'fwdPaneRoutes', key: 'r', enter: () => loadForwardStats().then(() => resortListIfStale('route')) },
-        { id: 'forwarding/activity', labelKey: 'forward.paneActivity', panel: 'fwdPaneActivity', key: 'e', stream: 'forward', enter: () => enterForwardActivity() },
-        { id: 'forwarding/analytics', labelKey: 'tabs.stats', panel: 'tabStats', key: 't', stream: 'forward', enter: () => openStats() },
+        { id: 'forwarding/activity', labelKey: 'forward.paneActivity', panel: 'fwdPaneActivity', key: 'e', stream: 'forward', enter: p => { applyActivityParams(p); enterForwardActivity(); } },
+        { id: 'forwarding/analytics', labelKey: 'tabs.stats', panel: 'tabStats', key: 't', stream: 'forward', enter: p => { applyStatsParams(p); openStats(); } },
         // The caller leaderboards (Top IPs, Top Keys, ...) share one page with a
         // tab per dimension rather than a sidebar row each. The route id and the
         // panel id predate the tabs and stay, so old links keep working.
-        { id: 'forwarding/callers', labelKey: 'tabs.top', panel: 'tabTopIps', key: 'w', stream: 'forward', enter: () => openTop() },
+        { id: 'forwarding/callers', labelKey: 'tabs.top', panel: 'tabTopIps', key: 'w', stream: 'forward', enter: p => { applyTopParams(p); openTop(); } },
       ],
     },
     { id: 'console', labelKey: 'tabs.console', icon: 'fa-terminal', panel: 'tabConsole', key: 'c', stream: 'console', ownScroller: 'consoleOutput' },
@@ -16827,12 +18095,20 @@
     requestAnimationFrame(apply);
   }
 
-  function applyRoute(route) {
+  function applyRoute(route, params) {
     if (!route) return;
+    params = params || new URLSearchParams();
+    const drill = params.toString() !== '';
     // Re-selecting the open view must not scroll it: on mobile the row that was
-    // just tapped is the one already showing.
-    if (activeRoute && activeRoute.id === route.id) { setSidebar(false); return; }
-    if (activeRoute && activeRoute.id === PRICING_ROUTE_ID && pricingIsDirty()) { guardPricingLeave(route); return; }
+    // just tapped is the one already showing. A link with params into the open
+    // view still applies them (a drill-down from inside the same page).
+    if (activeRoute && activeRoute.id === route.id) {
+      if (drill && typeof route.enter === 'function') route.enter(params);
+      setSidebar(false);
+      return;
+    }
+    if (activeRoute && activeRoute.id === PRICING_ROUTE_ID && pricingIsDirty()) { guardPricingLeave(route, params); return; }
+    if (activeRoute && typeof activeRoute.leave === 'function') activeRoute.leave();
     rememberRouteScroll(activeRoute);
     // What "g g" comes back to. Recorded here rather than from the URL so it
     // survives a replaceState, and only when the view really changed.
@@ -16846,8 +18122,11 @@
     syncRouteStreams(route);
     // Console scrolls in its own overflow pane; every other view scrolls the page.
     scrollNavSetTarget(route.ownScroller ? $(route.ownScroller) : null);
-    if (typeof route.enter === 'function') route.enter();
-    restoreRouteScroll(route);
+    if (typeof route.enter === 'function') route.enter(params);
+    // A drill-down lands on the filters it just set, at the top of the view,
+    // not at wherever the view was last scrolled to.
+    if (drill) window.scrollTo({ top: 0, behavior: 'auto' });
+    else restoreRouteScroll(route);
     setSidebar(false);
   }
 
@@ -16856,32 +18135,70 @@
   // whatever prefix an operator reverse-proxies this panel under. Fragments are
   // namespaced with a leading slash so they can never match an element id and
   // trigger the browser's own scroll-to-fragment.
-  function hashRouteId() {
-    return (location.hash || '').replace(/^#\/?/, '');
+  //
+  // A view may take optional params after a '?', like a query string:
+  // '#/forwarding/analytics?hours=24'. They are how a drill-down carries the
+  // range and the clicked row to the view that owns the detail. Each view's
+  // enter hook reads only the params it can apply and ignores the rest, and a
+  // link without params behaves exactly as before.
+  function splitRouteRef(ref) {
+    const raw = String(ref || '');
+    const at = raw.indexOf('?');
+    return at < 0 ? { id: raw, query: '' } : { id: raw.slice(0, at), query: raw.slice(at + 1) };
+  }
+
+  function hashRouteRef() {
+    return splitRouteRef((location.hash || '').replace(/^#\/?/, ''));
+  }
+
+  // routeHref is the link to a view with optional params.
+  function routeHref(id, params) {
+    const query = params ? params.toString() : '';
+    return '#/' + id + (query ? '?' + query : '');
+  }
+
+  // routeParamRange reads a range from route params: hours (one of the preset
+  // ranges, 0 for all time) or an explicit from/to in epoch ms. Anything else
+  // is no range, so a hand-edited URL cannot ask for a window no page offers.
+  const ROUTE_RANGE_HOURS = [0, 1, 6, 24, 168, 720];
+  function routeParamRange(params) {
+    if (!params) return null;
+    if (params.has('from') && params.has('to')) {
+      const from = Number(params.get('from'));
+      const to = Number(params.get('to'));
+      if (Number.isFinite(from) && Number.isFinite(to) && from > 0 && to > from) return { from, to };
+    }
+    if (params.has('hours')) {
+      const hours = Number(params.get('hours'));
+      if (ROUTE_RANGE_HOURS.includes(hours)) return { hours };
+    }
+    return null;
   }
 
   // Single entry point from the URL to a view, so the address bar and the shown
   // panel cannot disagree: an unknown id falls back to the default, and a section
   // id is rewritten to the view it resolves to rather than left in the URL naming
-  // something that is not a view.
+  // something that is not a view. Params survive that rewrite.
   function applyHash() {
-    const raw = hashRouteId();
-    const route = routeLeaf(routeIndex.get(raw));
+    const ref = hashRouteRef();
+    const route = routeLeaf(routeIndex.get(ref.id));
     if (!route) { navigate(DEFAULT_ROUTE_ID, { replace: true }); return; }
-    if (route.id !== raw) { navigate(route.id, { replace: true }); return; }
-    applyRoute(route);
+    if (route.id !== ref.id) { navigate(route.id + (ref.query ? '?' + ref.query : ''), { replace: true }); return; }
+    applyRoute(route, new URLSearchParams(ref.query));
   }
 
+  // navigate takes a route id, optionally with params ('apikeys?status=expired').
   function navigate(id, opts) {
-    const target = routeLeaf(routeIndex.get(id));
+    const ref = splitRouteRef(id);
+    const target = routeLeaf(routeIndex.get(ref.id));
     if (!target) return;
-    const hash = '#/' + target.id;
-    if (location.hash === hash) { applyRoute(target); return; }
+    const hash = '#/' + target.id + (ref.query ? '?' + ref.query : '');
+    if (location.hash === hash) { applyRoute(target, new URLSearchParams(ref.query)); return; }
     // replace is for the boot fallback: an unknown or empty hash should not
     // leave a history entry nobody can go back to.
     if (opts && opts.replace) {
       history.replaceState(null, '', hash);
-      applyRoute(target);
+      applyRoute(target, new URLSearchParams(ref.query));
       return;
     }
     location.hash = hash; // hashchange drives applyRoute, so there is one path in
@@ -17840,6 +19157,7 @@
     bindConsoleEvents();
     bindForwardEvents();
     bindStatsEvents();
+    bindOverviewEvents();
     bindShortcutEvents();
   }
 
@@ -17862,7 +19180,9 @@
     if (yr) yr.textContent = new Date().getFullYear();
     wireEvents();
     if (password) tryAutoLogin();
+    // Paused while the browser tab is hidden: nobody is reading the figures.
     setInterval(() => {
+      if (document.hidden) return;
       if (!$('mainPage').classList.contains('hidden')) loadStats();
     }, 10000);
   }

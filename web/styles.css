@@ -8362,3 +8362,640 @@ kbd {
   color: var(--foreground);
   font-weight: 500;
 }
+
+/* ===== Overview =====
+   The default view. Built from the shared pieces (cards, seg toggles, share bars,
+   bar charts, pd tiles) so it reads like the rest of the panel. Color is reserved
+   for state: the --ov-tone of a status, notice, attention row or provider state.
+   Volume figures and deltas stay in the text colors. */
+.ov-tone-ok { --ov-tone: var(--success); }
+/* Amber is too light for an icon on a white card; darkened toward the text color
+   in light mode and lightened in dark mode, it keeps 3:1 in both. */
+.ov-tone-warn { --ov-tone: color-mix(in oklab, var(--warning) 72%, var(--foreground)); }
+.ov-tone-err { --ov-tone: var(--destructive); }
+.ov-tone-muted { --ov-tone: var(--muted-foreground); }
+
+.ov-card {
+  min-width: 0;
+}
+.ov-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+  padding-bottom: 1rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+}
+.ov-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  min-width: 0;
+}
+.ov-title {
+  margin: 0;
+}
+.ov-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-width: 0;
+}
+/* Range chips: a 1px gap over the border color draws the dividers, so a row
+   that wraps on a phone keeps clean lines between every chip. */
+.ov-range {
+  gap: 1px;
+  background: var(--border);
+}
+.ov-range .seg-item {
+  flex: 1 1 auto;
+  background: var(--muted);
+}
+.ov-range .seg-item + .seg-item {
+  border-left: 0;
+}
+.ov-range .seg-item span {
+  padding: 0.375rem 0.7rem;
+  text-align: center;
+}
+.ov-seg-sm .seg-item span {
+  padding: 0.3rem 0.7rem;
+  font-size: 0.78rem;
+}
+.ov-seg-xs {
+  align-self: flex-start;
+}
+.ov-seg-xs .seg-item span {
+  padding: 0.15rem 0.5rem;
+  font-size: 0.7rem;
+}
+
+.ov-status {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding: 0.1rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.ov-status > i {
+  color: var(--ov-tone);
+}
+.ov-status-why {
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+
+.ov-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-bottom: 0.9rem;
+}
+.ov-notices:empty {
+  display: none;
+}
+.ov-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--ov-tone);
+  border-radius: var(--radius-md);
+  background: var(--muted);
+  font-size: 0.8125rem;
+}
+.ov-notice > i {
+  color: var(--ov-tone);
+  margin-top: 0.2rem;
+  flex: none;
+}
+.ov-notice > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ov-notice > .btn {
+  flex: none;
+}
+
+/* KPI cards */
+.ov-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.625rem;
+}
+@media (min-width: 1400px) {
+  .ov-kpis {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .ov-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.ov-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+}
+.ov-kpi-link {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  color: inherit;
+  text-decoration: none;
+  border-radius: var(--radius-sm);
+}
+.ov-kpi-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted-foreground);
+}
+.ov-kpi-go {
+  font-size: 0.65rem;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.ov-kpi-link:hover .ov-kpi-go,
+.ov-kpi-link:focus-visible .ov-kpi-go {
+  opacity: 1;
+}
+.ov-kpi-value {
+  font-size: 1.5rem;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.ov-kpi-link:hover .ov-kpi-value {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.ov-kpi-delta,
+.ov-kpi-sub,
+.ov-kpi-note,
+.ov-kpi-extra {
+  min-width: 0;
+  font-size: 0.72rem;
+  overflow-wrap: anywhere;
+}
+.ov-kpi-sub {
+  color: var(--muted-foreground);
+}
+.ov-kpi-delta:empty,
+.ov-kpi-sub:empty,
+.ov-kpi-note:empty,
+.ov-kpi-extra:empty {
+  display: none;
+}
+.ov-delta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.ov-delta > i {
+  color: var(--muted-foreground);
+}
+.ov-delta b {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ov-kpi-cov {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+  color: var(--foreground);
+  text-decoration: underline;
+  text-decoration-color: var(--border-focus);
+  text-underline-offset: 2px;
+}
+.ov-kpi-cov > i {
+  margin-top: 0.15rem;
+  color: color-mix(in oklab, var(--warning) 72%, var(--foreground));
+}
+
+/* "Since …": the data of a block starts after the selected range does. Same
+   look as the scope tags, but allowed to wrap inside a narrow card. */
+.ov-since {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: 100%;
+  padding: 0.05rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 0.68rem;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.ov-inline-link {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--border-focus);
+  text-underline-offset: 2px;
+}
+.ov-inline-link:hover,
+.ov-kpi-cov:hover {
+  text-decoration-color: currentColor;
+}
+.ov-kpi-link:focus-visible,
+.ov-inline-link:focus-visible,
+.ov-kpi-cov:focus-visible,
+.ov-view-all:focus-visible,
+.ov-attn-item:focus-visible,
+.ov-rank-row:focus-visible,
+.ov-prov-row:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* Sections */
+.ov-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+@media (max-width: 900px) {
+  .ov-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.ov-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  margin-bottom: 0.75rem;
+}
+.ov-sec-title {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+.ov-sub-title {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.ov-subhead {
+  margin-top: 0.9rem;
+  margin-bottom: 0.35rem;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted-foreground);
+}
+.ov-line {
+  margin: 0.55rem 0 0;
+  font-size: 0.75rem;
+}
+.ov-line b {
+  font-weight: 600;
+}
+.ov-empty {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted-foreground);
+}
+.ov-empty > i {
+  color: var(--ov-tone);
+}
+.ov-share {
+  height: 10px;
+  margin-top: 0.25rem;
+}
+
+/* Needs attention */
+.ov-attn {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ov-attn-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--foreground);
+  font-size: 0.8125rem;
+  text-decoration: none;
+}
+a.ov-attn-item:hover {
+  background: var(--muted);
+}
+.ov-attn-ico {
+  flex: none;
+  width: 1rem;
+  text-align: center;
+  color: var(--ov-tone);
+}
+.ov-attn-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ov-attn-go {
+  flex: none;
+  font-size: 0.7rem;
+  color: var(--muted-foreground);
+}
+
+/* Token and outcome bars: the share bar of the Stats strip, two extra tones. */
+.ov-bc-output { --bc: var(--foreground); }
+.ov-bc-wun { --bc: color-mix(in oklab, var(--info) 45%, var(--card)); }
+
+.ov-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+/* Top models and keys */
+.ov-top-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem 1.5rem;
+}
+@media (max-width: 900px) {
+  .ov-top-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.ov-top-col {
+  min-width: 0;
+}
+.ov-top-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.6rem;
+  margin-bottom: 0.4rem;
+}
+.ov-view-all {
+  margin-left: auto;
+}
+.ov-rank {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ov-rank-row {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr) auto 3.75rem;
+  grid-template-areas:
+    "n name val pct"
+    ". bar bar bar";
+  align-items: center;
+  column-gap: 0.5rem;
+  row-gap: 0.3rem;
+  padding: 0.45rem 0.25rem;
+  border-bottom: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  font-size: 0.8125rem;
+  text-decoration: none;
+}
+.ov-rank li:last-child .ov-rank-row {
+  border-bottom: 0;
+}
+.ov-rank-row:hover {
+  background: var(--muted);
+}
+.ov-rank-n {
+  grid-area: n;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+.ov-rank-name {
+  grid-area: name;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ov-rank-val {
+  grid-area: val;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ov-rank-pct {
+  grid-area: pct;
+  text-align: right;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+.ov-rank-bar {
+  grid-area: bar;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--muted);
+  overflow: hidden;
+}
+.ov-rank-bar > span {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  background: var(--muted-foreground);
+}
+.ov-rank-empty {
+  padding: 0.5rem 0.25rem;
+  font-size: 0.8125rem;
+}
+
+/* Provider health */
+.ov-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.6rem;
+}
+.ov-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.1rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+.ov-chip b {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ov-dot {
+  display: inline-block;
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--ov-tone, var(--muted-foreground));
+}
+.ov-prov-list {
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.ov-prov-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "name state"
+    "meta meta";
+  align-items: center;
+  gap: 0.15rem 0.5rem;
+  padding: 0.45rem 0.25rem;
+  border-top: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  font-size: 0.8125rem;
+  text-decoration: none;
+}
+.ov-prov-row:hover {
+  background: var(--muted);
+}
+.ov-prov-name {
+  grid-area: name;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.ov-prov-row .ov-chip {
+  grid-area: state;
+}
+.ov-prov-meta {
+  grid-area: meta;
+  font-size: 0.72rem;
+}
+
+/* Gateway resources */
+.ov-res {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+.ov-res-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.4rem 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.8125rem;
+}
+.ov-res-row:last-child {
+  border-bottom: 0;
+}
+.ov-res-row dt {
+  color: var(--muted-foreground);
+}
+.ov-res-row dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ov-res-row.ov-tone-warn dd::before {
+  content: "";
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-right: 0.4rem;
+  border-radius: 50%;
+  background: var(--ov-tone);
+}
+
+/* Loading skeleton: shown until the first answer arrives, never over data. */
+.ov-skel {
+  display: block;
+  height: 0.75rem;
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--muted) 0%, color-mix(in oklab, var(--muted) 55%, var(--border)) 50%, var(--muted) 100%);
+  background-size: 200% 100%;
+  animation: ov-skel 1.2s ease-in-out infinite;
+}
+.ov-skel-value {
+  display: inline-block;
+  width: 5rem;
+  height: 1.5rem;
+  vertical-align: middle;
+}
+.ov-skel-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+}
+@keyframes ov-skel {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ov-skel {
+    animation: none;
+  }
+  .ov-kpi-go {
+    transition: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .ov-head-actions {
+    width: 100%;
+  }
+  .ov-range {
+    flex: 1 1 100%;
+  }
+  .ov-kpi {
+    padding: 0.65rem 0.75rem;
+  }
+  .ov-kpi-value {
+    font-size: 1.3rem;
+  }
+}
+.ov-hours-note {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+}
