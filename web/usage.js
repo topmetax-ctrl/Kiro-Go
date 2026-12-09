@@ -981,9 +981,13 @@
 
   function rowHtml(ev, fresh) {
     const d = toDate(ev.timestamp);
-    const time = d ? '<span class="cell-time" title="' + escapeHtml(fmtDateTime(ev.timestamp)) + '">' + escapeHtml(fmtClock(d, true)) + '</span>' +
-      (sameDay(d, new Date()) ? '' : '<span class="cell-sub">' + escapeHtml(fmtShortDate(d)) + '</span>') : escapeHtml(t('portal.na'));
     const id = ev.requestId || '';
+    // The time opens the request drawer; it is the row's keyboard handle (the
+    // whole row is also clickable).
+    const clock = d ? fmtClock(d, true) : t('portal.na');
+    const time = '<button type="button" class="ev-open cell-time" title="' + escapeHtml(d ? fmtDateTime(ev.timestamp) : '') + '" aria-label="' +
+        escapeHtml(t('portal.req.open', clock, id.slice(0, 8))) + '">' + escapeHtml(clock) + '</button>' +
+      (d && !sameDay(d, new Date()) ? '<span class="cell-sub">' + escapeHtml(fmtShortDate(d)) + '</span>' : '');
     const req = id
       ? '<span class="req"><code title="' + escapeHtml(id) + '">' + escapeHtml(id.slice(0, 8)) + '</code>' +
         '<button type="button" class="copy-btn" data-copy="' + escapeHtml(id) + '" title="' + escapeHtml(t('portal.copyId')) + '" aria-label="' +
@@ -995,7 +999,7 @@
     const err = ev.errorCode ? (ERROR_LABEL[ev.errorCode] ? t(ERROR_LABEL[ev.errorCode]) : ev.errorCode) : '';
     const errSub = err || (st !== 'success' && ev.statusCode ? 'HTTP ' + ev.statusCode : '');
     const ttfb = ev.ttfbMs != null ? '<span class="cell-sub">' + escapeHtml(t('portal.kpi.ttfb')) + ' ' + escapeHtml(fmtMs(ev.ttfbMs)) + '</span>' : '';
-    return '<tr' + (fresh ? ' class="fresh"' : '') + '>' +
+    return '<tr class="ev-row' + (fresh ? ' fresh' : '') + '" data-ev="' + escapeHtml(eventKey(ev)) + '">' +
       '<td>' + time + '</td>' +
       '<td>' + req + '</td>' +
       '<td><span class="model">' + escapeHtml(model || t('portal.na')) + '</span><span class="cell-sub">' + escapeHtml(route) + '</span></td>' +
@@ -1003,7 +1007,7 @@
         (errSub ? '<span class="cell-sub" title="' + escapeHtml(errSub) + '">' + escapeHtml(errSub) + '</span>' : '') + '</td>' +
       '<td class="num">' + inCell(ev) + '</td>' +
       '<td class="num"><span title="' + escapeHtml(fmtNum(ev.outputTokens)) + '">' + escapeHtml(fmtCompact(ev.outputTokens)) + '</span></td>' +
-      '<td class="num col-credits">' + escapeHtml(fmtNum(ev.credits || 0)) + '</td>' +
+      '<td class="num col-credits">' + creditCell(ev) + '</td>' +
       '<td class="num">' + escapeHtml(fmtMs(ev.latencyMs)) + ttfb + '</td>' +
       '</tr>';
   }
@@ -1017,12 +1021,229 @@
     $('eventRows').innerHTML = state.events.length ? state.events.map((ev) => rowHtml(ev, false)).join('') : emptyRow();
     show($('loadMore'), !!state.hasMore);
     renderRetention();
+    renderMixLegend();
   }
 
   function prependEvent(ev) {
     const rows = $('eventRows');
     if (state.events.length === 1) rows.innerHTML = '';
     rows.insertAdjacentHTML('afterbegin', rowHtml(ev, true));
+    renderMixLegend();
+  }
+
+  // ---------- Credit breakdown ----------
+
+  // The server attaches ev.credit only when re-pricing the request with the
+  // price book version that charged it gives exactly the stored credits, so
+  // everything below is display arithmetic on the server's figures.
+  //
+  // The bar groups the kinds a buyer reads in the Input cell, with the same
+  // colours: cache read (the struck grey total), uncached input (the green
+  // bolt), cache write (the blue "+write") and output.
+  const MIX = ['input', 'cacheRead', 'cacheWrite', 'output'];
+  const MIX_OF = { input: 'input', cacheRead: 'cacheRead', cacheWrite5m: 'cacheWrite', cacheWrite1h: 'cacheWrite', output: 'output' };
+
+  function eventKey(ev) {
+    return String(ev.eventId || ev.requestId || '');
+  }
+
+  // creditMix sums the explanation's lines into the bar's groups. Shares use
+  // weighted units; the multiplier scales every group alike.
+  function creditMix(c) {
+    const units = {};
+    let total = 0;
+    (c.lines || []).forEach((l) => {
+      const g = MIX_OF[l.kind];
+      const u = Number(l.units) || 0;
+      if (!g || !(u > 0)) return;
+      units[g] = (units[g] || 0) + u;
+      total += u;
+    });
+    if (!(total > 0)) return [];
+    const m = Number(c.multiplier) || 0;
+    return MIX.filter((g) => units[g] > 0).map((g) => ({ group: g, share: units[g] / total, credits: units[g] * m }));
+  }
+
+  function mixBarHtml(parts, cls) {
+    return '<span class="mix ' + cls + '" aria-hidden="true">' + parts.map((p) =>
+      '<i class="mix-' + p.group + '" style="width:' + (p.share * 100).toFixed(3) + '%"></i>').join('') + '</span>';
+  }
+
+  function fmtDec(v, digits) {
+    return Number(v || 0).toLocaleString(locale(), { maximumFractionDigits: digits == null ? 2 : digits });
+  }
+
+  // fmtShare keeps a used kind from reading as 0%.
+  function fmtShare(share) {
+    return share > 0 && share < 0.0005 ? '<0.1%' : fmtPct(share);
+  }
+
+  function mixSummary(parts) {
+    return parts.map((p) => t('portal.mix.' + p.group) + ' ' + fmtShare(p.share)).join(' · ');
+  }
+
+  function creditCell(ev) {
+    const n = escapeHtml(fmtNum(ev.credits || 0));
+    const parts = ev.credit && ev.credits > 0 ? creditMix(ev.credit) : [];
+    if (!parts.length) return '<span class="cr-num">' + n + '</span>';
+    const tip = parts.map((p) => t('portal.mix.' + p.group) + ': ' + fmtShare(p.share) + ' (' + fmtDec(p.credits, 0) + ')').join('\n');
+    return '<span class="cr-cell" title="' + escapeHtml(tip + '\n' + t('portal.req.clickHint')) + '">' +
+      '<span class="cr-num">' + n + '</span>' + mixBarHtml(parts, 'mix-row') +
+      '<span class="sr-only">' + escapeHtml(mixSummary(parts)) + '</span></span>';
+  }
+
+  // One legend for the whole table, shown once any row has a breakdown.
+  function renderMixLegend() {
+    const el = $('mixLegend');
+    if (!el) return;
+    const on = hasCredits() && state.events.some((ev) => ev.credit && ev.credits > 0);
+    show(el, on);
+    if (!on) return;
+    el.innerHTML = '<span class="mix-legend-title">' + escapeHtml(t('portal.mix.legend')) + '</span>' +
+      MIX.map((g) => '<span class="mix-key"><i class="mix-' + g + '"></i>' + escapeHtml(t('portal.mix.' + g)) + '</span>').join('') +
+      '<span class="mix-hint">' + escapeHtml(t('portal.req.clickHint')) + '</span>';
+  }
+
+  // ---------- Request drawer ----------
+
+  const drawer = { key: '', trigger: null };
+
+  function findEvent(key) {
+    return state.events.find((ev) => eventKey(ev) === key) || null;
+  }
+
+  function openDetail(key, trigger) {
+    const ev = findEvent(key);
+    if (!ev) return;
+    drawer.key = key;
+    drawer.trigger = trigger || document.activeElement;
+    renderDetail();
+    show($('reqDrawer'), true);
+    document.body.classList.add('drawer-open');
+    $('reqClose').focus();
+  }
+
+  function closeDetail() {
+    if (!drawer.key) return;
+    const key = drawer.key;
+    drawer.key = '';
+    show($('reqDrawer'), false);
+    document.body.classList.remove('drawer-open');
+    let back = drawer.trigger;
+    drawer.trigger = null;
+    // A re-render (language, sync, credits appearing) replaces the rows, so
+    // find the request's time button again rather than lose focus.
+    if (!back || !document.contains(back)) {
+      back = qsa('#eventRows tr.ev-row').find((r) => r.dataset.ev === key);
+      back = back ? back.querySelector('.ev-open') : null;
+    }
+    if (back && back.focus) back.focus();
+  }
+
+  function renderDetail() {
+    const ev = drawer.key ? findEvent(drawer.key) : null;
+    if (!ev) { closeDetail(); return; }
+    $('reqBody').innerHTML = detailHtml(ev);
+  }
+
+  function dlRow(label, value) {
+    return '<div class="dl-row"><dt>' + escapeHtml(label) + '</dt><dd>' + value + '</dd></div>';
+  }
+
+  function detailHtml(ev) {
+    const id = ev.requestId || '';
+    const st = ev.status || '';
+    const err = ev.errorCode ? (ERROR_LABEL[ev.errorCode] ? t(ERROR_LABEL[ev.errorCode]) : ev.errorCode) : '';
+    const model = ev.model || ev.effectiveModel || ev.clientModel || t('portal.na');
+    let modelVal = '<span class="model">' + escapeHtml(model) + '</span>';
+    if (ev.clientModel && ev.clientModel !== model) {
+      modelVal += '<span class="cell-sub">' + escapeHtml(t('portal.req.requested', ev.clientModel)) + '</span>';
+    }
+    const route = [ENDPOINTS[ev.endpoint] || ev.endpoint || '', ev.streaming ? t('portal.streaming.yes') : t('portal.streaming.no')].filter(Boolean).join(' · ');
+    let html = '<dl class="req-meta">' +
+      dlRow(t('portal.req.time'), escapeHtml(fmtDateTime(ev.timestamp))) +
+      dlRow(t('portal.col.request'), id
+        ? '<span class="req"><code class="req-id">' + escapeHtml(id) + '</code><button type="button" class="copy-btn" data-copy="' + escapeHtml(id) +
+          '" title="' + escapeHtml(t('portal.copyId')) + '" aria-label="' + escapeHtml(t('portal.copyId') + ' ' + id) + '">' + ICON_COPY + '</button></span>'
+        : escapeHtml(t('portal.na'))) +
+      dlRow(t('portal.col.model'), modelVal + (route ? '<span class="cell-sub">' + escapeHtml(route) + '</span>' : '')) +
+      dlRow(t('portal.col.status'), '<span class="st st-' + escapeHtml(st) + '">' + escapeHtml(STATUS_LABEL[st] ? t(STATUS_LABEL[st]) : st) + '</span>' +
+        (err ? '<span class="cell-sub">' + escapeHtml(err) + '</span>' : (st !== 'success' && ev.statusCode ? '<span class="cell-sub">HTTP ' + ev.statusCode + '</span>' : ''))) +
+      dlRow(t('portal.col.latency'), escapeHtml(fmtMs(ev.latencyMs)) +
+        (ev.ttfbMs != null ? '<span class="cell-sub">' + escapeHtml(t('portal.kpi.ttfb')) + ' ' + escapeHtml(fmtMs(ev.ttfbMs)) + '</span>' : '')) +
+      '</dl>';
+    html += tokensHtml(ev);
+    if (hasCredits() || ev.credits > 0) html += creditDetailHtml(ev);
+    return html;
+  }
+
+  // tokensHtml lists the request's exact token counts. Input includes the
+  // cache figures, so they are shown as its parts.
+  function tokensHtml(ev) {
+    const read = ev.cacheReadTokens;
+    const write = ev.cacheWriteTokens;
+    const row = (label, v, cls) => '<tr' + (cls ? ' class="' + cls + '"' : '') + '><th scope="row">' + escapeHtml(label) + '</th><td class="num">' + escapeHtml(fmtNum(v)) + '</td></tr>';
+    let rows = row(t('portal.req.inputTotal'), ev.inputTokens || 0, '');
+    if (read != null || write != null) {
+      const r = read || 0;
+      const w = write || 0;
+      if (read != null) rows += row(t('portal.cache.read'), r, 'sub');
+      if (write != null) rows += row(t('portal.cache.write'), w, 'sub');
+      rows += row(t('portal.cache.uncached'), Math.max(0, (ev.inputTokens || 0) - r - w), 'sub');
+    }
+    rows += row(t('portal.col.out'), ev.outputTokens || 0, '');
+    return '<section class="req-sec"><h3>' + escapeHtml(t('portal.req.tokens')) +
+      (ev.usageEstimated ? ' <span class="est" title="' + escapeHtml(t('portal.estimated')) + '">~</span>' : '') + '</h3>' +
+      '<table class="req-table"><tbody>' + rows + '</tbody></table></section>';
+  }
+
+  function creditDetailHtml(ev) {
+    const c = ev.credit;
+    let html = '<section class="req-sec"><h3>' + escapeHtml(t('portal.req.credits')) +
+      (c ? '<span class="req-ver">' + escapeHtml(t('portal.req.version', c.version)) + '</span>' : '') + '</h3>';
+    if (!c) {
+      const msg = ev.credits > 0 ? t('portal.req.noBreakdown') : t('portal.req.free');
+      return html + '<p class="req-total"><span>' + escapeHtml(t('portal.req.charged')) + '</span><b>' + escapeHtml(fmtNum(ev.credits || 0)) + '</b></p>' +
+        '<p class="req-note">' + escapeHtml(msg) + '</p></section>';
+    }
+    const parts = creditMix(c);
+    if (parts.length) {
+      const top = parts.reduce((a, b) => (b.share > a.share ? b : a));
+      html += '<p class="req-lead">' + escapeHtml(t('portal.req.mainCost', t('portal.mix.' + top.group), fmtShare(top.share))) + '</p>' +
+        mixBarHtml(parts, 'mix-big') +
+        '<ul class="mix-list">' + parts.map((p) =>
+          '<li><i class="mix-' + p.group + '"></i><span>' + escapeHtml(t('portal.mix.' + p.group)) + '</span><b>' + escapeHtml(fmtShare(p.share)) + '</b></li>').join('') + '</ul>';
+    }
+    const sum = (c.lines || []).reduce((a, l) => a + (Number(l.units) || 0), 0);
+    const line = (l) => '<tr><th scope="row">' + escapeHtml(t('portal.kind.' + l.kind)) + '</th><td class="num">' + escapeHtml(fmtNum(l.tokens)) +
+      '</td><td class="num muted">× ' + escapeHtml(fmtDec(l.weight, 4)) + '</td><td class="num">' + escapeHtml(fmtDec(l.units)) + '</td></tr>';
+    const rounding = (Number(c.credits) || 0) - (Number(c.raw) || 0);
+    html += '<table class="req-table calc"><thead><tr><th>' + escapeHtml(t('portal.req.kind')) + '</th><th class="num">' + escapeHtml(t('portal.req.tokensCol')) +
+      '</th><th class="num">' + escapeHtml(t('portal.req.weight')) + '</th><th class="num">' + escapeHtml(t('portal.req.units')) + '</th></tr></thead><tbody>' +
+      (c.lines || []).map(line).join('') +
+      '<tr class="sum"><th scope="row" colspan="3">' + escapeHtml(t('portal.req.subtotal')) + '</th><td class="num">' + escapeHtml(fmtDec(sum)) + '</td></tr>' +
+      '<tr><th scope="row" colspan="2">' + escapeHtml(t('portal.req.multiplier', c.model)) + '</th><td class="num muted">× ' + escapeHtml(fmtDec(c.multiplier, 4)) +
+        '</td><td class="num">' + escapeHtml(fmtDec(c.raw)) + '</td></tr>' +
+      (rounding > 0.005 ? '<tr><th scope="row" colspan="3">' + escapeHtml(t('portal.req.rounding')) + '</th><td class="num">+' + escapeHtml(fmtDec(rounding)) + '</td></tr>' : '') +
+      '</tbody></table>' +
+      '<p class="req-total"><span>' + escapeHtml(t('portal.req.charged')) + '</span><b>' + escapeHtml(fmtNum(c.credits)) + '</b></p>';
+    if (c.unitPrice > 0) {
+      html += '<p class="req-money">' + escapeHtml(t('portal.req.money', fmtMoney(c.credits * c.unitPrice / 1e6, c.currency),
+        fmtMoney(c.unitPrice, c.currency), c.version)) + '</p>';
+    }
+    return html + '<p class="req-note">' + escapeHtml(t('portal.req.formula')) + '</p></section>';
+  }
+
+  function trapDrawerFocus(e) {
+    const panel = $('reqDrawer').querySelector('.drawer-panel');
+    const f = qsa('button, [href], [tabindex]:not([tabindex="-1"])', panel).filter((el) => !el.disabled && el.offsetParent !== null);
+    if (!f.length) return;
+    const first = f[0];
+    const last = f[f.length - 1];
+    // Focus can fall outside (a click on plain text in the panel); bring it back.
+    if (!panel.contains(document.activeElement)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+    else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
   }
 
   function renderRetention() {
@@ -1292,6 +1513,7 @@
   }
 
   function showGate(msg) {
+    closeDetail();
     show($('dash'), false);
     show($('gate'), true);
     banner('gateError', msg || '');
@@ -1499,7 +1721,21 @@
     $('loadMore').onclick = loadMore;
     $('eventRows').addEventListener('click', (e) => {
       const btn = e.target.closest('.copy-btn');
-      if (btn) onCopyClick(btn);
+      if (btn) { onCopyClick(btn); return; }
+      // A text selection (copying a figure) is not a request to open the row.
+      if (!e.target.closest('.ev-open') && String(window.getSelection ? window.getSelection() : '')) return;
+      const row = e.target.closest('tr.ev-row');
+      if (row) openDetail(row.dataset.ev, e.target.closest('.ev-open') || row.querySelector('.ev-open'));
+    });
+    $('reqDrawer').addEventListener('click', (e) => {
+      const btn = e.target.closest('.copy-btn[data-copy]');
+      if (btn) { onCopyClick(btn); return; }
+      if (e.target.closest('[data-close]')) closeDetail();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (!drawer.key) return;
+      if (e.key === 'Escape') { e.preventDefault(); closeDetail(); }
+      else if (e.key === 'Tab') trapDrawerFocus(e);
     });
     bindChart();
     const onLang = async (e) => {
@@ -1512,6 +1748,7 @@
       renderKpis();
       renderChart();
       renderEvents();
+      if (drawer.key) renderDetail();
       renderLive();
     };
     $('gateLang').onchange = onLang;

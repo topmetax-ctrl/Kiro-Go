@@ -50,13 +50,77 @@ func (b *Book) Quote(model string, u Usage) (Charge, error) {
 	if !ok {
 		return Charge{}, ErrNoPrice
 	}
-	w := b.WeightsFor(m)
-	raw := m.Multiplier * (float64(nonNeg(u.Input))*w.Input +
+	raw := rawCredits(m.Multiplier, b.WeightsFor(m), u)
+	return Charge{Model: m.Model, Version: b.Version, Credits: ceilCredits(raw), Raw: raw}, nil
+}
+
+// rawCredits is the one pricing formula, before rounding. Quote and Explain
+// both use it, so an explanation can never disagree with a charge.
+func rawCredits(multiplier float64, w PerKind, u Usage) float64 {
+	return multiplier * (float64(nonNeg(u.Input))*w.Input +
 		float64(nonNeg(u.Output))*w.Output +
 		float64(nonNeg(u.CacheRead))*w.CacheRead +
 		float64(nonNeg(u.CacheWrite5m))*w.CacheWrite5m +
 		float64(nonNeg(u.CacheWrite1h))*w.CacheWrite1h)
-	return Charge{Model: m.Model, Version: b.Version, Credits: ceilCredits(raw), Raw: raw}, nil
+}
+
+// Token kinds as an Explanation names them.
+const (
+	KindInput        = "input"
+	KindCacheRead    = "cacheRead"
+	KindCacheWrite5m = "cacheWrite5m"
+	KindCacheWrite1h = "cacheWrite1h"
+	KindOutput       = "output"
+)
+
+// Line is one billable token kind of a priced request.
+type Line struct {
+	Kind   string  `json:"kind"`
+	Tokens int64   `json:"tokens"`
+	Weight float64 `json:"weight"`
+	// Units is Tokens × Weight: the kind's credits before the model multiplier.
+	Units float64 `json:"units"`
+}
+
+// Explanation is a charge shown step by step: each kind's tokens times its
+// weight, the sum times the model multiplier (Raw), then rounded up (Credits).
+// Lines lists only the kinds the request used, in a fixed order.
+type Explanation struct {
+	// Model is the price row's primary model name (aliases resolve to it).
+	Model      string  `json:"model"`
+	Version    int64   `json:"version"`
+	Multiplier float64 `json:"multiplier"`
+	Lines      []Line  `json:"lines"`
+	Raw        float64 `json:"raw"`
+	Credits    int64   `json:"credits"`
+}
+
+// Explain prices usage like Quote and also returns how the figure was reached.
+// It is for read paths (usage history); the request path calls Quote.
+func (b *Book) Explain(model string, u Usage) (Explanation, error) {
+	m, ok := b.Lookup(model)
+	if !ok {
+		return Explanation{}, ErrNoPrice
+	}
+	w := b.WeightsFor(m)
+	raw := rawCredits(m.Multiplier, w, u)
+	ex := Explanation{Model: m.Model, Version: b.Version, Multiplier: m.Multiplier, Raw: raw, Credits: ceilCredits(raw), Lines: []Line{}}
+	for _, k := range []struct {
+		kind   string
+		tokens int64
+		weight float64
+	}{
+		{KindInput, u.Input, w.Input},
+		{KindCacheRead, u.CacheRead, w.CacheRead},
+		{KindCacheWrite5m, u.CacheWrite5m, w.CacheWrite5m},
+		{KindCacheWrite1h, u.CacheWrite1h, w.CacheWrite1h},
+		{KindOutput, u.Output, w.Output},
+	} {
+		if t := nonNeg(k.tokens); t > 0 {
+			ex.Lines = append(ex.Lines, Line{Kind: k.kind, Tokens: t, Weight: k.weight, Units: float64(t) * k.weight})
+		}
+	}
+	return ex, nil
 }
 
 // Estimate is the most a request can cost before it runs: every prompt token

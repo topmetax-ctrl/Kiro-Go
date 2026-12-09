@@ -431,6 +431,40 @@ The usage portal shows a key's own credit spending.
   still answered and `byModel` and `byModelFrom` are both `null`; the failure
   is logged.
 
+- Each row of `GET /portal/api/events` and each `request` event of the SSE
+  stream carries `credit`, how that request's credits were charged:
+
+  ```json
+  "credit": {
+    "model": "claude-opus-5-5", "version": 3, "multiplier": 2,
+    "lines": [
+      {"kind": "input", "tokens": 2, "weight": 1, "units": 2},
+      {"kind": "cacheRead", "tokens": 145580, "weight": 0.05, "units": 7279},
+      {"kind": "cacheWrite1h", "tokens": 3003, "weight": 2, "units": 6006},
+      {"kind": "output", "tokens": 532, "weight": 5, "units": 2660}
+    ],
+    "raw": 31894, "credits": 31894, "unitPrice": 4400, "currency": "VND"
+  }
+  ```
+
+  `lines` lists the kinds the request used (`input` is the uncached part,
+  then `cacheRead`, `cacheWrite5m`, `cacheWrite1h`, `output`); `units` is
+  tokens × weight, `raw` their sum × the multiplier, `credits` that rounded
+  up. The server re-prices the stored figures with the book version that
+  charged the request (`request_events.price_version`), through the same
+  formula as the charge (`Book.Explain` shares it with `Book.Quote`), and
+  sends `credit` only when that gives exactly the stored `credits`. Requests
+  that were never priced (before credit billing, unpriced models, rejected)
+  have no `credit`. `unitPrice` and `currency` are present only when that
+  version was published. Old versions are read once per process and kept in
+  memory; the active one never needs a read. Nothing on the request path
+  changes.
+- The page shows the full credit number with a thin bar of where it came
+  from (uncached input, cache read, cache write, output, in the Input cell's
+  colours) and one legend for the table. Clicking a row opens the request:
+  exact tokens, each kind's weight and credits, the multiplier, rounding, the
+  charged total and its value at the version's list price.
+
 The breakdown, the raw-event series and the events list run on a separate
 read-only connection to the key store (two connections, `mode=ro`,
 `query_only`). Authentication, admission and settling keep the main

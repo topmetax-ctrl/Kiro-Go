@@ -29,7 +29,7 @@ func sanitizeError(s string) string {
 
 const eventSelectCols = `id,request_id,key_id,ts,endpoint,client_model,effective_model,status_code,status,
 		input_tokens,output_tokens,total_tokens,credits,latency_ms,ttfb_ms,ttfb_known,stream,error_code,usage_source,usage_estimated,
-		cache_read_tokens,cache_write_tokens`
+		cache_read_tokens,cache_write_tokens,cache_write_1h_tokens,price_version`
 
 func (q EventQuery) where(keyID string) (string, []interface{}) {
 	var parts []string
@@ -152,10 +152,10 @@ func scanEvent(sc eventScanner) (PublicEvent, error) {
 	var ts, ttfb int64
 	var ttfbKnown, stream, estimated int
 	var keyID string
-	var cacheRead, cacheWrite sql.NullInt64
+	var cacheRead, cacheWrite, cacheWrite1h, priceVersion sql.NullInt64
 	if err := sc.Scan(&ev.EventID, &ev.RequestID, &keyID, &ts, &ev.Endpoint, &ev.ClientModel, &ev.EffectiveModel, &ev.StatusCode, &ev.Status,
 		&ev.InputTokens, &ev.OutputTokens, &ev.TotalTokens, &ev.Credits, &ev.LatencyMs, &ttfb, &ttfbKnown, &stream, &ev.ErrorCode,
-		&ev.UsageSource, &estimated, &cacheRead, &cacheWrite); err != nil {
+		&ev.UsageSource, &estimated, &cacheRead, &cacheWrite, &cacheWrite1h, &priceVersion); err != nil {
 		return PublicEvent{}, err
 	}
 	if cacheRead.Valid {
@@ -165,6 +165,13 @@ func scanEvent(sc eventScanner) (PublicEvent, error) {
 	if cacheWrite.Valid {
 		v := cacheWrite.Int64
 		ev.CacheWriteTokens = &v
+	}
+	if cacheWrite1h.Valid {
+		v := cacheWrite1h.Int64
+		ev.CacheWrite1hTokens = &v
+	}
+	if priceVersion.Valid {
+		ev.PriceVersion = priceVersion.Int64
 	}
 	ev.ApiKeyID = keyID
 	ev.Timestamp = time.Unix(ts, 0).UTC()

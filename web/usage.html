@@ -11,7 +11,7 @@
   <link rel="icon" href="/brand/favicon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="manifest" href="/brand/site.webmanifest" />
-  <link rel="stylesheet" href="/usage/usage.css?v=20261209c" />
+  <link rel="stylesheet" href="/usage/usage.css?v=20261209d" />
 </head>
 <body>
   <div id="gate" class="gate-screen">
@@ -127,6 +127,7 @@
             <h2 data-i18n="portal.historyTitle">Request history</h2>
             <span id="historyNote" class="muted"></span>
           </div>
+          <div id="mixLegend" class="mix-legend hidden"></div>
         </div>
         <div class="table-wrap">
           <table id="eventTable">
@@ -151,7 +152,19 @@
       </section>
     </div>
   </div>
+  <div id="reqDrawer" class="drawer hidden">
+    <div class="drawer-backdrop" data-close="1"></div>
+    <section class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="reqTitle">
+      <header class="drawer-head">
+        <h2 id="reqTitle" data-i18n="portal.req.title">Request details</h2>
+        <button type="button" id="reqClose" class="copy-btn drawer-close" data-close="1" data-i18n-aria-label="portal.req.close" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4z"/></svg>
+        </button>
+      </header>
+      <div id="reqBody" class="drawer-body"></div>
+    </section>
+  </div>
   <div id="copyLive" class="sr-only" aria-live="polite"></div>
-  <script src="/usage/usage.js?v=20261209c"></script>
+  <script src="/usage/usage.js?v=20261209d"></script>
 </body>
 </html>

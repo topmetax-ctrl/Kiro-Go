@@ -375,6 +375,13 @@ type PublicEvent struct {
 	// Cache figures are part of inputTokens. Absent = not reported upstream.
 	CacheReadTokens  *int64 `json:"cacheReadTokens,omitempty"`
 	CacheWriteTokens *int64 `json:"cacheWriteTokens,omitempty"`
+	// CacheWrite1hTokens and PriceVersion are what explaining Credits needs:
+	// the 1-hour part of CacheWriteTokens (nil = tier not reported, billed at
+	// the 5-minute rate) and the price book version that priced the request
+	// (0 = not priced). They stay out of the JSON; the portal turns them into
+	// its own credit breakdown.
+	CacheWrite1hTokens *int64 `json:"-"`
+	PriceVersion       int64  `json:"-"`
 }
 
 // PortalView strips identity that the session already implies so a captured

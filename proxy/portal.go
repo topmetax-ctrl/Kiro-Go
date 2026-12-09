@@ -401,9 +401,9 @@ func (h *Handler) portalEvents(w http.ResponseWriter, r *http.Request) {
 		writePortalDataErr(w, err)
 		return
 	}
-	items := make([]apikey.PublicEvent, len(page.Items))
+	items := make([]portalEvent, len(page.Items))
 	for i, ev := range page.Items {
-		items[i] = ev.PortalView()
+		items[i] = h.portalEventView(ev)
 	}
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"items":            items,
@@ -468,7 +468,7 @@ func (h *Handler) portalEventStream(w http.ResponseWriter, r *http.Request) {
 		if !filter.Match(ev) {
 			return
 		}
-		data, _ := json.Marshal(ev.PortalView())
+		data, _ := json.Marshal(h.portalEventView(ev))
 		fmt.Fprintf(w, "id: %d\nevent: request\ndata: %s\n\n", ev.EventID, data)
 		flusher.Flush()
 	}

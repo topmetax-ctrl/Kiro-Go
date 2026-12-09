@@ -98,6 +98,9 @@ type Handler struct {
 	// pricing_billing.go). Nil in unit tests that build a bare Handler, which
 	// then charge no price-book credits.
 	pricing *billing.Catalog
+	// portalBooks keeps older price book versions the usage portal explains
+	// charges with (see portal_credit_breakdown.go).
+	portalBooks portalBookCache
 	// modelCache owns the model-routing cache concern (the /v1/models aggregate,
 	// per-account model metadata, and their locking). Extracted from this
 	// god-object; see proxy/model_cache.go. Upstream's cachedModels/modelsCacheMu/

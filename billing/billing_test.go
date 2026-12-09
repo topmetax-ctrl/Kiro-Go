@@ -368,3 +368,57 @@ func TestPublicDropsAliasesFromBuyerView(t *testing.T) {
 		t.Fatal("admin preview lost the aliases")
 	}
 }
+
+func TestExplainAgreesWithQuoteAndListsUsedKinds(t *testing.T) {
+	b := testBook()
+	cases := []struct {
+		model string
+		u     Usage
+	}{
+		{"sonnet", Usage{Input: 1000, Output: 100, CacheRead: 10000, CacheWrite5m: 400, CacheWrite1h: 100}},
+		{"opus-thinking", Usage{Output: 125, CacheRead: 626300, CacheWrite1h: 2300}},
+		{"opus", Usage{Input: 3, Output: 7, CacheRead: 11}},
+		{"hidden", Usage{}},
+	}
+	for _, c := range cases {
+		q, qerr := b.Quote(c.model, c.u)
+		ex, eerr := b.Explain(c.model, c.u)
+		if qerr != nil || eerr != nil {
+			t.Fatalf("%s: quote %v explain %v", c.model, qerr, eerr)
+		}
+		if ex.Credits != q.Credits || ex.Raw != q.Raw || ex.Model != q.Model || ex.Version != q.Version {
+			t.Fatalf("%s: explain %+v disagrees with quote %+v", c.model, ex, q)
+		}
+		sum := 0.0
+		for _, l := range ex.Lines {
+			if l.Tokens <= 0 || l.Units != float64(l.Tokens)*l.Weight {
+				t.Fatalf("%s: bad line %+v", c.model, l)
+			}
+			sum += l.Units
+		}
+		if math.Abs(sum*ex.Multiplier-ex.Raw) > 1e-6 {
+			t.Fatalf("%s: lines sum %v × %v != raw %v", c.model, sum, ex.Multiplier, ex.Raw)
+		}
+	}
+
+	ex, _ := b.Explain("opus-thinking", Usage{Output: 125, CacheRead: 626300, CacheWrite1h: 2300})
+	want := []Line{
+		{Kind: KindCacheRead, Tokens: 626300, Weight: 0.05, Units: 31315},
+		{Kind: KindCacheWrite1h, Tokens: 2300, Weight: 2, Units: 4600},
+		{Kind: KindOutput, Tokens: 125, Weight: 5, Units: 625},
+	}
+	if ex.Model != "opus" || ex.Multiplier != 2 || ex.Credits != 73080 || len(ex.Lines) != len(want) {
+		t.Fatalf("alias explanation %+v", ex)
+	}
+	for i := range want {
+		if ex.Lines[i] != want[i] {
+			t.Fatalf("line %d = %+v, want %+v", i, ex.Lines[i], want[i])
+		}
+	}
+	if empty, _ := b.Explain("hidden", Usage{}); empty.Lines == nil || len(empty.Lines) != 0 || empty.Credits != 0 {
+		t.Fatalf("zero usage should explain as no lines and 0 credits: %+v", empty)
+	}
+	if _, err := b.Explain("nope", Usage{Input: 1}); !errors.Is(err, ErrNoPrice) {
+		t.Fatalf("unknown model: %v", err)
+	}
+}

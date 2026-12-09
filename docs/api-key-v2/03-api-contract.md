@@ -231,6 +231,11 @@ on another target.
 `credits` is the whole number of billed credits the price book charged; `0`
 for rejected requests and models the book does not list.
 
+The portal adds `credit` to a priced event: the price book version, model
+row, multiplier and per-kind lines that produced `credits`, sent only when
+re-pricing with that version gives exactly the stored figure. See
+`docs/billing-and-pricing.md`, "The buyer's usage page".
+
 Public `errorCode` taxonomy: `validation_error`, `authentication_failed`,
 `api_key_disabled`, `api_key_expired`, `model_not_allowed`, `model_not_priced`,
 `insufficient_quota`, `request_quota_exceeded`,
