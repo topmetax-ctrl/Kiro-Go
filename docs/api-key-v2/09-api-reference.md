@@ -26,6 +26,8 @@ Matching is exact, the same rule forwarding routes use. The check runs on `/v1/m
 
 A model group is a named list of model names. A key may hold several groups plus individually picked models; it may call the union. Group objects are `{id, name, description, models, keyCount, createdAt, updatedAt}` (ids look like `mg_…`, times are Unix seconds). All endpoints answer `501` when the SQLite key store is unavailable.
 
+In the admin UI, groups are created and edited under Models › Model groups (`#/models/groups`). The API Keys page only assigns them: the key form, the bulk assign dialog, and the group filter. Clicking a group's key count opens the API Keys list filtered to that group.
+
 - `GET /admin/api/model-groups` returns `{groups}` sorted by name (case-insensitive)
 - `POST /admin/api/model-groups` `{name, description, models}` returns `{success, group}`
 - `PUT /admin/api/model-groups/{id}` `{name, description, models}` (full replace) returns `{success, group, keysUpdated}`; every key holding the group gets its effective list rewritten in the same transaction

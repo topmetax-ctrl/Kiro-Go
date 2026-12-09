@@ -2528,7 +2528,7 @@
   // the operator changed them (see submitApiKeyModal).
   let apiKeyModelOpened = { scope: 'all', groups: [], extras: [] };
   // Model groups: named model lists a key holds instead of (or besides)
-  // individually ticked models. One cache serves the groups tab, the key modal,
+  // individually ticked models. One cache serves the groups page, the key modal,
   // the list's group filter and badges, and the bulk-assign dialog;
   // loadModelGroups refreshes it after every change that moves a group or its
   // key count.
@@ -2540,8 +2540,9 @@
   // Group ids ticked in the key modal, and in the bulk dialog's two lists.
   let apiKeyGroupChecked = new Set();
   const modelGroupAssign = { add: new Set(), remove: new Set(), submitting: false };
-  const API_KEYS_TABS = ['keys', 'groups'];
-  let apiKeysTab = readListPref('kiro_apikeys_tab', API_KEYS_TABS, 'keys');
+  // Set while the group editor was opened from the key modal's "New group":
+  // the group it creates is ticked on that key.
+  let modelGroupTickOnCreate = false;
 
   let upstreamCache = { providers: [], routes: [] };
   let upstreamEditingId = '';
@@ -3006,6 +3007,7 @@
     }
     applyApiKeyDefaultLimit();
     syncApiKeyCreditHelper();
+    renderModelGroups();
     if (isDialogOpen('apiKeyModal')) renderModelPicker(apiKeyModelPicker);
     if (isDialogOpen('modelGroupModal')) renderModelPicker(groupModelPicker);
   }
@@ -3709,15 +3711,26 @@
         : modelGroupsState === 'unsupported' ? 'modelGroups.unsupported' : 'modelGroups.empty');
       return;
     }
+    const priced = apiKeyPricing.state === 'ready' ? apiKeyPricing.priced : null;
     body.innerHTML = modelGroupsCache.map(g => {
       const id = escapeAttr(g.id);
       const models = modelGroupModels(g);
+      // A credit-limited key holding this group is refused on these.
+      const unpriced = priced ? models.filter(n => !priced.has(n)) : [];
+      const keyCount = Number(g.keyCount) || 0;
       return '<tr data-group-id="' + id + '">' +
         '<td class="ak-group-cell-name">' + escapeHtml(g.name || g.id) + '</td>' +
         '<td class="ak-group-cell-desc">' + (g.description ? escapeHtml(g.description) : '<span class="muted-text">—</span>') + '</td>' +
         '<td class="num"><span class="ak-group-models" title="' + escapeAttr(models.join(', ')) + '">' +
-          escapeHtml(t('apiKeys.modelsBadge', formatNum(models.length))) + '</span></td>' +
-        '<td class="num">' + escapeHtml(formatNum(g.keyCount || 0)) + '</td>' +
+          escapeHtml(t('apiKeys.modelsBadge', formatNum(models.length))) + '</span>' +
+          (unpriced.length ? '<span class="ak-group-unpriced" title="' + escapeAttr(t('modelGroups.unpricedTip', unpriced.join(', '))) + '">' +
+            '<i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>' +
+            escapeHtml(t('modelGroups.unpricedCount', formatNum(unpriced.length))) + '</span>' : '') +
+          '</td>' +
+        '<td class="num">' + (keyCount > 0
+          ? '<button type="button" class="ak-group-keys-link" data-group-action="keys" data-id="' + id + '" title="' +
+            escapeAttr(t('modelGroups.showKeys')) + '">' + escapeHtml(formatNum(keyCount)) + '</button>'
+          : escapeHtml(formatNum(0))) + '</td>' +
         '<td><div class="flex items-center gap-1" style="flex-wrap:wrap;">' +
           '<button class="btn btn-outline btn-sm" type="button" data-group-action="edit" data-id="' + id + '">' + escapeHtml(t('apiKeys.actionEdit')) + '</button>' +
           '<button class="btn btn-danger btn-sm" type="button" data-group-action="delete" data-id="' + id + '">' + escapeHtml(t('apiKeys.actionDelete')) + '</button>' +
@@ -3752,30 +3765,37 @@
     }
   }
 
-  // ---- API Keys page tabs (same WAI-ARIA tabs pattern as the Top page) ----
+  // ---- Page entry points ----
   function openApiKeysPage() {
-    showApiKeysTab(apiKeysTab, false);
     loadApiKeys();
     loadModelGroups();
     ensureApiKeyPricing();
   }
 
-  function showApiKeysTab(tab, load) {
-    if (!API_KEYS_TABS.includes(tab)) return;
-    apiKeysTab = tab;
-    writeListPref('kiro_apikeys_tab', tab);
-    qsa('#apiKeysTabs [data-ak-tab]').forEach(btn => {
-      const on = btn.dataset.akTab === tab;
-      btn.setAttribute('aria-selected', String(on));
-      btn.tabIndex = on ? 0 : -1;
-      const pane = $(btn.getAttribute('aria-controls'));
-      if (pane) pane.hidden = !on;
+  // The price book marks the models a credit-limited key would be refused on.
+  function openModelGroupsPage() {
+    loadModelGroups();
+    ensureApiKeyPricing();
+  }
+
+  // A group's key count opens the key list showing exactly those keys, so the
+  // other filters are cleared rather than left to hide some of them.
+  function showModelGroupKeys(gid) {
+    apiKeysQuery.q = '';
+    apiKeysQuery.status = '';
+    apiKeysQuery.quota = '';
+    apiKeysQuery.usage = '';
+    apiKeysQuery.modelGroup = gid;
+    apiKeysQuery.offset = 0;
+    if ($('apiKeysSearch')) $('apiKeysSearch').value = '';
+    ['apiKeysFilterStatus', 'apiKeysFilterQuota', 'apiKeysFilterUsage'].forEach(id => {
+      const el = $(id);
+      if (!el) return;
+      el.value = '';
+      syncCustomSelect(el);
     });
-    const keyActions = $('apiKeysActions');
-    if (keyActions) keyActions.classList.toggle('hidden', tab !== 'keys');
-    const groupActions = $('modelGroupsActions');
-    if (groupActions) groupActions.classList.toggle('hidden', tab !== 'groups');
-    if (load) loadModelGroups();
+    populateApiKeyGroupFilter();
+    navigate('apikeys');
   }
 
   // ---- Group editor ----
@@ -3786,8 +3806,9 @@
     el.classList.toggle('hidden', !msg);
   }
 
-  function openModelGroupModal(group) {
+  function openModelGroupModal(group, opts) {
     modelGroupEditingId = group ? group.id : '';
+    modelGroupTickOnCreate = !group && !!(opts && opts.tickOnKey);
     ensureApiKeyPricing();
     const title = $('modelGroupModalTitle');
     if (title) {
@@ -3863,8 +3884,13 @@
       const updated = Number(d.keysUpdated) || 0;
       toast(!editing ? t('modelGroups.created')
         : updated > 0 ? t('modelGroups.updatedKeys', formatNum(updated)) : t('modelGroups.updated'), 'success');
+      const tickId = !editing && modelGroupTickOnCreate && d.group && d.group.id ? d.group.id : '';
       closeModelGroupModal();
       await loadModelGroups();
+      if (tickId && isDialogOpen('apiKeyModal')) {
+        apiKeyGroupChecked.add(tickId);
+        syncModelScopeUI();
+      }
     } catch (e) {
       setModelGroupError((e && e.message) || t('common.saveFailed'));
     } finally {
@@ -4024,27 +4050,11 @@
   }
 
   function bindModelGroupEvents() {
-    const tabs = $('apiKeysTabs');
-    if (tabs) {
-      tabs.addEventListener('click', e => {
-        const btn = e.target.closest('[data-ak-tab]');
-        if (btn) showApiKeysTab(btn.dataset.akTab, true);
-      });
-      tabs.addEventListener('keydown', e => {
-        const keys = { ArrowLeft: -1, ArrowRight: 1, Home: 'first', End: 'last' };
-        if (!(e.key in keys)) return;
-        e.preventDefault();
-        const i = API_KEYS_TABS.indexOf(apiKeysTab);
-        const step = keys[e.key];
-        const next = step === 'first' ? 0 : step === 'last' ? API_KEYS_TABS.length - 1
-          : (i + step + API_KEYS_TABS.length) % API_KEYS_TABS.length;
-        showApiKeysTab(API_KEYS_TABS[next], true);
-        const btn = tabs.querySelector('[data-ak-tab="' + API_KEYS_TABS[next] + '"]');
-        if (btn) btn.focus();
-      });
-    }
     const addBtn = $('addModelGroupBtn');
     if (addBtn) addBtn.addEventListener('click', () => openModelGroupModal(null));
+    // The key modal stays open underneath, so nothing typed there is lost.
+    const newGroupBtn = $('apiKeyForm_newGroup');
+    if (newGroupBtn) newGroupBtn.addEventListener('click', () => openModelGroupModal(null, { tickOnKey: true }));
     const list = $('modelGroupsList');
     if (list) list.addEventListener('click', e => {
       const btn = e.target.closest('[data-group-action]');
@@ -4054,6 +4064,8 @@
         if (g) openModelGroupModal(g);
       } else if (btn.dataset.groupAction === 'delete') {
         deleteModelGroup(btn.dataset.id);
+      } else if (btn.dataset.groupAction === 'keys') {
+        showModelGroupKeys(btn.dataset.id);
       }
     });
     bindModelPicker(groupModelPicker);
@@ -4242,7 +4254,7 @@
   // /admin/api/pricing/preview (debounced) and the returned read model fills the
   // price columns, so no token-times-weight arithmetic lives in the browser.
   // A save PUTs the whole book; the server stores it as a new version.
-  const PRICING_ROUTE_ID = 'pricing';
+  const PRICING_ROUTE_ID = 'models/pricing';
   const PRICING_KINDS = ['input', 'output', 'cacheRead', 'cacheWrite5m', 'cacheWrite1h'];
   const PRICING_PREVIEW_DELAY_MS = 400;
   const PRICING_PV_KEYS = ['in', 'out', 'turn', 'credits'];
@@ -4425,7 +4437,7 @@
       pricing.versions = Array.isArray(d.versions) ? d.versions : [];
       pricing.routeModels = Array.isArray(d.routeModels) ? d.routeModels : [];
       pricing.loaded = true;
-      rememberApiKeyPricing(d.preview);
+      rememberApiKeyPricing(d.preview, d.book);
       showPricingPane('editor');
       renderPricing();
     } catch (e) {
@@ -5402,7 +5414,7 @@
       closePricingSave();
       applyPricingSaved(d.book, d.preview);
       renderPricing();
-      if (d.preview) rememberApiKeyPricing(d.preview);
+      if (d.preview) rememberApiKeyPricing(d.preview, d.book);
       else schedulePricingPreview();
       toast(t('pricing.saved', d.book.version), 'success');
       refreshPricingVersions();
@@ -15560,7 +15572,15 @@
     { id: 'settings', labelKey: 'tabs.settings', icon: 'fa-sliders', panel: 'tabSettings', key: 's' },
     { id: 'api', labelKey: 'tabs.api', icon: 'fa-plug', panel: 'tabApi', key: 'i' },
     { id: 'apikeys', labelKey: 'tabs.apikeys', icon: 'fa-key', panel: 'tabApikeys', key: 'k', enter: () => openApiKeysPage() },
-    { id: 'pricing', labelKey: 'tabs.pricing', icon: 'fa-tags', panel: 'tabPricing', key: 'b', enter: () => loadPricing() },
+    {
+      // What is sold: which models a key may call (groups) and what each costs
+      // (the price book). Later per-group settings live on the groups page.
+      // `aliases` keeps links from before the section existed working.
+      id: 'models', labelKey: 'tabs.models', icon: 'fa-cubes', children: [
+        { id: 'models/groups', labelKey: 'nav.modelGroups', panel: 'tabModelGroups', key: 'm', enter: () => openModelGroupsPage() },
+        { id: 'models/pricing', labelKey: 'tabs.pricing', panel: 'tabPricing', key: 'b', aliases: ['pricing'], enter: () => loadPricing() },
+      ],
+    },
     {
       id: 'forwarding', labelKey: 'tabs.forwarding', icon: 'fa-diagram-project', children: [
         // The pool list carries per-provider counters, so it needs the stats
@@ -15604,6 +15624,8 @@
   });
   function registerLeafRoute(route) {
     routeOrder.push(route);
+    // An alias resolves like the route, and applyHash rewrites it to the real id.
+    (route.aliases || []).forEach(alias => routeIndex.set(alias, route));
     if (!route.key) return;
     if (routeByKey[route.key]) {
       console.warn('[nav] shortcut key already taken:', route.key, routeByKey[route.key].id, 'vs', route.id);

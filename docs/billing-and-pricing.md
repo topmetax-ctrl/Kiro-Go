@@ -248,7 +248,7 @@ the single legacy `apiKey` then applies as before.
 
 ## Editing and publishing the book
 
-The admin Pricing page edits the whole book: currency, unit name, list price,
+The admin Pricing page (Models › Pricing, `#/models/pricing`; the old `#/pricing` link redirects there) edits the whole book: currency, unit name, list price,
 default weights, the typical request used for examples, the model rows and the
 credit packages. The page never computes prices itself. It asks the server
 for a preview of the draft (`POST /admin/api/pricing/preview`), which returns

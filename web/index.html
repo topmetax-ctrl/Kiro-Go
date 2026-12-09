@@ -812,8 +812,8 @@
         </div>
       </div>
 
-      <!-- API Keys tab: the keys and the model groups they hold, one tab each
-           (same tab pattern as the Top page). -->
+      <!-- API Keys tab: the keys. Model groups are defined on their own page
+           (Model > Nhóm model); this page only assigns them. -->
       <div id="tabApikeys" class="tab-content hidden">
         <div class="card">
           <div class="card-header">
@@ -828,27 +828,9 @@
                 <span data-i18n="apiKeys.add"></span>
               </button>
             </div>
-            <div class="card-actions hidden" id="modelGroupsActions">
-              <button class="btn btn-primary btn-sm" id="addModelGroupBtn" type="button">
-                <i class="fa-solid fa-plus"></i>
-                <span data-i18n="modelGroups.add"></span>
-              </button>
-            </div>
-          </div>
-          <div class="top-tabs-bar">
-            <div class="subtabs" role="tablist" id="apiKeysTabs" data-i18n-aria-label="apiKeys.views">
-              <button type="button" class="subtab" role="tab" id="apiKeysTabKeys" data-ak-tab="keys"
-                aria-controls="apiKeysPaneKeys" aria-selected="true">
-                <i class="fa-solid fa-key" aria-hidden="true"></i><span data-i18n="apiKeys.tabKeys"></span>
-              </button>
-              <button type="button" class="subtab" role="tab" id="apiKeysTabGroups" data-ak-tab="groups"
-                aria-controls="apiKeysPaneGroups" aria-selected="false" tabindex="-1">
-                <i class="fa-solid fa-object-group" aria-hidden="true"></i><span data-i18n="apiKeys.tabGroups"></span>
-              </button>
-            </div>
           </div>
 
-          <div id="apiKeysPaneKeys" role="tabpanel" aria-labelledby="apiKeysTabKeys">
+          <div id="apiKeysPaneKeys">
             <p class="api-hint" data-i18n="apiKeys.listHint"></p>
             <p class="api-hint api-addr-warning hidden" id="apiKeysStoreWarning" role="status"><i class="fa-solid fa-triangle-exclamation"></i> <span></span></p>
             <div class="toolbar" id="apiKeysToolbar">
@@ -920,23 +902,36 @@
             </div>
             <div id="apiKeysPager" class="toolbar" style="margin-top:0.75rem;"></div>
           </div>
+        </div>
+      </div>
 
-          <div id="apiKeysPaneGroups" role="tabpanel" aria-labelledby="apiKeysTabGroups" hidden>
-            <p class="api-hint" data-i18n="modelGroups.hint"></p>
-            <div class="table-wrap">
-              <table class="stats-table" id="modelGroupsTable">
-                <thead>
-                  <tr>
-                    <th data-i18n="apiKeys.colName"></th>
-                    <th data-i18n="modelGroups.colDescription"></th>
-                    <th class="num" data-i18n="modelGroups.colModels"></th>
-                    <th class="num" data-i18n="modelGroups.colKeys"></th>
-                    <th data-i18n="apiKeys.colActions"></th>
-                  </tr>
-                </thead>
-                <tbody id="modelGroupsList"></tbody>
-              </table>
+      <!-- Model groups: named model lists that API keys hold. Defined here,
+           assigned on the API Keys page; the rows are rendered by app.js. -->
+      <div id="tabModelGroups" class="tab-content hidden">
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title" data-i18n="nav.modelGroups"></span>
+            <div class="card-actions">
+              <button class="btn btn-primary btn-sm" id="addModelGroupBtn" type="button">
+                <i class="fa-solid fa-plus"></i>
+                <span data-i18n="modelGroups.add"></span>
+              </button>
             </div>
+          </div>
+          <p class="api-hint" data-i18n="modelGroups.hint"></p>
+          <div class="table-wrap">
+            <table class="stats-table" id="modelGroupsTable">
+              <thead>
+                <tr>
+                  <th data-i18n="apiKeys.colName"></th>
+                  <th data-i18n="modelGroups.colDescription"></th>
+                  <th class="num" data-i18n="modelGroups.colModels"></th>
+                  <th class="num" data-i18n="modelGroups.colKeys"></th>
+                  <th data-i18n="apiKeys.colActions"></th>
+                </tr>
+              </thead>
+              <tbody id="modelGroupsList"></tbody>
+            </table>
           </div>
         </div>
       </div>
@@ -2014,7 +2009,12 @@
           </div>
           <div class="form-group hidden" id="apiKeyForm_modelsGroup">
             <div class="ak-subsection">
-              <span class="ak-subhead" id="apiKeyForm_groupHead" data-i18n="apiKeys.groupsLabel"></span>
+              <div class="ak-subhead-row">
+                <span class="ak-subhead" id="apiKeyForm_groupHead" data-i18n="apiKeys.groupsLabel"></span>
+                <button type="button" class="ak-preset" id="apiKeyForm_newGroup">
+                  <i class="fa-solid fa-plus" aria-hidden="true"></i> <span data-i18n="apiKeys.newGroup"></span>
+                </button>
+              </div>
               <div class="ak-group-chips" id="apiKeyForm_groupList" role="group" aria-labelledby="apiKeyForm_groupHead"></div>
               <small data-i18n="apiKeys.groupsHint"></small>
             </div>

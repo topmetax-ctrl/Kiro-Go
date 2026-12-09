@@ -6344,7 +6344,8 @@ body.modal-open .scroll-nav {
 .ak-row-80 td:nth-child(6) { color: #d97706; }
 .ak-row-90 td:nth-child(6) { color: #ea580c; }
 .ak-row-100 td:nth-child(6) { color: #dc2626; font-weight: 600; }
-#tabApikeys .table-wrap { overflow-x: auto; }
+#tabApikeys .table-wrap,
+#tabModelGroups .table-wrap { overflow-x: auto; }
 #apiKeysTable { min-width: 1000px; }
 #modelGroupsTable { min-width: 640px; }
 #tabApikeys .toolbar {
@@ -6364,9 +6365,43 @@ body.modal-open .scroll-nav {
 .ak-bulk-bar {
   margin-bottom: 0.75rem;
 }
-/* Model groups tab */
-#apiKeysPaneGroups > .api-hint {
+/* Model groups page */
+#tabModelGroups .card > .api-hint {
   margin-bottom: 0.75rem;
+}
+/* The key count opens the API Keys list filtered to that group. */
+.ak-group-keys-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.ak-group-keys-link:hover {
+  opacity: 0.8;
+}
+.ak-group-keys-link:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+/* Models a credit-limited key would be refused on (no price in the book). */
+.ak-group-unpriced {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-left: 0.5rem;
+  color: var(--foreground);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  cursor: help;
+}
+.ak-group-unpriced .fa-triangle-exclamation {
+  color: var(--warning);
 }
 .ak-group-cell-name {
   font-weight: 600;
@@ -6580,6 +6615,20 @@ body.modal-open .scroll-nav {
 /* Group checkboxes above the key modal's model list and in the bulk dialog. */
 .ak-subsection {
   margin-bottom: 1.1rem;
+}
+.ak-subhead-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.55rem;
+}
+.ak-subhead-row .ak-subhead {
+  margin-bottom: 0;
+}
+.ak-subhead-row .ak-preset {
+  flex: none;
+  gap: 0.35rem;
 }
 .ak-subhead {
   display: block;
