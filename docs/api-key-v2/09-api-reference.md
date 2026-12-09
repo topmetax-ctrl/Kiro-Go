@@ -4,7 +4,7 @@ See [03-api-contract.md](03-api-contract.md) for envelopes and field lists.
 
 ## Admin (password: `X-Admin-Password` or `admin_password` cookie)
 
-- `GET /admin/api/api-keys?q&status&quota&usage&sort&offset&limit` returns `{apiKeys, total, storeHealth}`; `storeHealth` is described in [13-accounting-telemetry.md](13-accounting-telemetry.md#store-health)
+- `GET /admin/api/api-keys?q&status&quota&usage&mode&modelGroup&sort&offset&limit` returns `{apiKeys, total, storeHealth}`; `storeHealth` is described in [13-accounting-telemetry.md](13-accounting-telemetry.md#store-health). `mode` is `fixed` (some limit, `resetPolicy` lifetime), `recurring` (some limit, daily/weekly/monthly) or `unlimited` (every limit 0)
 - `POST /admin/api/api-keys`
 - `POST /admin/api/api-keys/batch` `{count,name?,enabled?,tokenLimit?,creditLimit?,requestLimit?,expiresAt?,resetPolicy?,enforcementMode?,modelGroups?,extraModels?,allowedModels?}`
 - `GET|PUT|DELETE /admin/api/api-keys/{id}`
@@ -18,9 +18,41 @@ Matching is exact, the same rule forwarding routes use. The check runs on `/v1/m
 
 `GET /v1/models` is not filtered by the list: every key sees the full catalog. `count_tokens` is not gated.
 
-- `POST /admin/api/api-keys/{id}/reset-usage`
+- `POST /admin/api/api-keys/{id}/reset-usage` (see below: `409 reset_lifetime` for a key that never resets)
+- `POST /admin/api/api-keys/{id}/quota-grant` (see below)
+- `GET /admin/api/api-keys/{id}/events` (see below)
 - `POST /admin/api/api-keys/{id}/rotate`
 - `POST|DELETE /admin/api/api-keys/{id}/portal-token`
+
+### Limits, quota grants and admin history
+
+All endpoints below answer `501` without the SQLite key store. Errors are `{error, code}`; an unknown key is `404 {error}`.
+
+**Limits.** `tokenLimit` and `requestLimit` are integers from 0 to 1e15, `creditLimit` a finite number from 0 to 1e15; 0 means no limit of that kind. Anything else on create, batch create or `PUT` (negative, fractional for an integer limit, over 1e15, not a number) is `400 {error, code:"invalid_limit", field}` and nothing is written. The config-file fallback applies the same check.
+
+**Key view.** List, get and every write response carry `periodEnd` (unix seconds the current period ends; `0` for a key that never resets) and `lifetimeUsage` `{tokens, credits, requests}`: all periods together. For a lifetime key it equals the usage fields; for a periodic key it is read from the lifetime row (admin path only), and left out when that read fails.
+
+**`PUT /admin/api/api-keys/{id}`.** An absent field is unchanged. The update re-reads the key inside its transaction and writes only the columns it was sent, so a form that sends only `name` keeps every limit, including one raised by a grant since the form loaded. The period bounds move only when `resetPolicy` actually changes. Optional:
+- `expect` `{name?, enabled?, expiresAt?, tokenLimit?, creditLimit?, requestLimit?, resetPolicy?, enforcementMode?}`: the values the client loaded (`expiresAt` 0 = none). If a sent one differs from the stored key: `409 {error, code:"conflict", fields:[...], apiKey}` with `apiKey` the current view, and nothing is written. Usage counters are never compared.
+- `reason` (at most 500 characters, else `400 invalid_reason`), stored on the event.
+
+**`POST /admin/api/api-keys/{id}/quota-grant`** `{kind, amount, reason?, opId}` adds `amount` to one limit of a key that never resets, in one transaction with its `grant` event. `kind` is `credits`, `tokens` or `requests`. Usage, secret, expiry, `enabled` and the other limits are untouched.
+- `200 {success:true, apiKey, event, replayed:false}`.
+- The same `opId` again for the same key, kind and amount: `200` with the stored `event`, the current `apiKey` and `replayed:true`; nothing is granted again. The same `opId` with anything else: `409 op_conflict`.
+- `400 invalid_kind`; `400 invalid_amount` (not > 0, not finite, a fraction for tokens or requests, over 1e15, or a new limit over 1e15); `400 invalid_op_id` (`opId` must be 8 to 64 visible ASCII characters); `400 invalid_reason`; `409 limit_not_set` (that limit is 0, unlimited); `409 periodic_key` (`resetPolicy` is not `lifetime`: change the limit with `PUT` instead).
+
+**`POST /admin/api/api-keys/{id}/reset-usage`.** A key that resets each period gets its current period's counters set to 0 (requests, tokens, credits; in-flight reservations are kept) and a `reset` event holding the counters before. The lifetime row, earlier periods and the request history are untouched. A lifetime key is refused with `409 {error, code:"reset_lifetime"}` and nothing changes: its counter is the lifetime total, so add quota instead.
+
+**`GET /admin/api/api-keys/{id}/events?limit=50&before=<eventId>`** returns `{events, hasMore}`, newest first. `limit` is 1 to 200 (default 50; out-of-range values are clamped); `before` pages to older events (`400 invalid_cursor` when it is not a non-negative integer). It works for a deleted key id; an unknown id returns `[]`. Each event is `{id, ts, action, changes, kind, amount, reason, actor, ip}`:
+- `action`: `create`, `update`, `grant`, `reset`, `rotate` or `delete`. `actor` is always `"admin"` (one shared password); `ip` is the caller's address as the admin API resolves it (empty for bulk model-group assignment). `kind` and `amount` are set on grants only (`""` and `0` otherwise).
+- `changes` maps a field to `{from, to}`; a missing side is `null`. Fields use the `PUT` names: `name`, `enabled`, `expiresAt`, `tokenLimit`, `creditLimit`, `requestLimit`, `resetPolicy`, `enforcementMode`, `modelGroups`, `extraModels`, `allowedModels` (lists as arrays).
+  - `create`: every field above with `from: null`.
+  - `update`: only the fields whose value changed; nothing changed records no event. A toggle is an `update` with `enabled`. Bulk model-group assignment records one `update` per key whose selection changed.
+  - `grant`: the raised limit, for example `tokenLimit: {from: 1000, to: 1500}`.
+  - `reset`: the counters cleared, each `{from: <before>, to: 0}`: `requestsCount`, `requestsSuccess`, `requestsFailed`, `requestsCancelled`, `requestsRejected`, `inputTokens`, `outputTokens`, `tokensUsed`, `creditsUsed`.
+  - `rotate`: `{}`. `delete`: `name: {from: <name>, to: null}`.
+
+Storage: table `api_key_admin_events` (`id`, `key_id`, `ts`, `action`, `changes` JSON, `limit_kind`, `amount`, `reason`, `actor`, `ip`, `op_id` unique when set), created with the base schema. It has no foreign key, so history outlives the key. Every admin write and its event commit in one transaction. It never stores a secret, digest or key prefix, and the request path never reads or writes it.
 
 ### Model groups
 

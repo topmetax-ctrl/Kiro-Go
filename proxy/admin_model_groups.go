@@ -201,7 +201,7 @@ func (h *Handler) apiAssignModelGroups(w http.ResponseWriter, r *http.Request) {
 	if !decodeModelGroupBody(w, r, &req) {
 		return
 	}
-	res, err := h.keys.AssignModelGroups(req.KeyIDs, req.Add, req.Remove)
+	res, err := h.keys.AssignModelGroups(req.KeyIDs, req.Add, req.Remove, adminMeta(r))
 	if err != nil {
 		writeModelGroupError(w, err)
 		return

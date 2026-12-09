@@ -6340,13 +6340,15 @@ body.modal-open .scroll-nav {
 .ak-status-disabled { background: rgba(127, 127, 127, 0.15); color: #6b7280; }
 .ak-status-expired { background: rgba(245, 158, 11, 0.18); color: #d97706; }
 .ak-status-exhausted { background: rgba(239, 68, 68, 0.15); color: #ef4444; }
-/* The Used column, sixth after the row checkbox. */
-.ak-row-80 td:nth-child(6) { color: #d97706; }
-.ak-row-90 td:nth-child(6) { color: #ea580c; }
-.ak-row-100 td:nth-child(6) { color: #dc2626; font-weight: 600; }
+/* A key near or past a limit: its quota lines take the warning colour. */
+.ak-row-80 .ak-quota-line { color: #d97706; }
+.ak-row-90 .ak-quota-line { color: #ea580c; }
+.ak-row-100 .ak-quota-line { color: #dc2626; font-weight: 600; }
 #tabApikeys .table-wrap,
 #tabModelGroups .table-wrap { overflow-x: auto; }
-#apiKeysTable { min-width: 1000px; }
+/* Eight columns that fit the content width at 1280px; below the minimum the
+   wrapper scrolls sideways instead of the page. */
+#apiKeysTable { min-width: 760px; }
 #modelGroupsTable { min-width: 640px; }
 #tabApikeys .toolbar {
   gap: 0.65rem;
@@ -6800,6 +6802,457 @@ body.modal-open .scroll-nav {
   font-family: var(--font-mono);
   font-size: 0.75rem;
   word-break: break-all;
+}
+
+/* API key list: compact cells */
+#apiKeysTable th,
+#apiKeysTable td {
+  padding-left: 0.5rem;
+  padding-right: 0.5rem;
+}
+/* Headers may wrap ("Last used") so they never set a column's width. */
+#apiKeysTable th {
+  white-space: normal;
+}
+.ak-key-cell {
+  max-width: 13rem;
+}
+.ak-key-name {
+  display: block;
+  max-width: 10rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ak-key-name:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ak-key-name:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+.ak-key-masked {
+  display: block;
+  margin-top: 0.15rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--muted-foreground);
+}
+#apiKeysTable .ak-key-badges {
+  max-width: 12rem;
+}
+#apiKeysTable .ak-key-badges .ak-group-badge {
+  max-width: 9rem;
+}
+.ak-status-cell {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.ak-status-cell .switch {
+  margin-inline-end: 0;
+}
+/* The quota cell is one button: a click shows full figures in place. Its
+   lines wrap only between their " · " parts. */
+/* Beats the .stats-table td nowrap rule, so a long quota line wraps between
+   its parts instead of widening the table past the card. */
+#apiKeysTable td.ak-quota-cell {
+  white-space: normal;
+}
+.ak-nowrap {
+  white-space: nowrap;
+}
+.ak-quota-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.2rem;
+  width: 100%;
+  min-width: 9rem;
+  padding: 0.25rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ak-quota-btn:hover {
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+.ak-quota-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.ak-quota-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 0.5rem;
+}
+.ak-quota-mode {
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.ak-quota-reset {
+  font-size: 0.7rem;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.ak-quota-line {
+  display: block;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+.ak-quota-btn.is-exact .ak-quota-line {
+  color: var(--foreground);
+}
+.ak-bar {
+  display: block;
+  height: 4px;
+  margin-bottom: 0.15rem;
+  border-radius: 2px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+.ak-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--info);
+  transition: width 0.3s;
+}
+.ak-bar-fill.is-high {
+  background: var(--warning);
+}
+.ak-bar-fill.is-full {
+  background: var(--destructive);
+}
+/* One primary action and the row menu, side by side at every width. */
+.ak-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: nowrap;
+}
+.ak-row-actions .btn-sm {
+  padding: 0 0.65rem;
+}
+.ak-row-actions .ak-more-btn.btn-icon.btn-sm {
+  width: 2.25rem;
+  padding: 0;
+}
+/* Row menu: fixed to the viewport and placed by placeApiKeyRowMenu, above page
+   content and below dialogs (100+). Items are at least 40px tall for touch. */
+.ak-row-menu {
+  position: fixed;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  min-width: 12rem;
+  max-width: calc(100vw - 16px);
+  padding: 0.3rem;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--popover);
+  color: var(--popover-foreground);
+}
+.ak-row-menu[hidden] {
+  display: none;
+}
+.ak-row-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  min-height: 2.5rem;
+  padding: 0 0.75rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ak-row-menu-item i {
+  width: 1rem;
+  text-align: center;
+  color: var(--muted-foreground);
+}
+.ak-row-menu-item:hover,
+.ak-row-menu-item:focus {
+  outline: none;
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+.ak-row-menu-item:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+/* Delete is red only here, set apart from the other items. */
+.ak-row-menu-item.is-danger {
+  margin-top: 0.3rem;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  color: var(--destructive);
+}
+.ak-row-menu-item.is-danger i {
+  color: inherit;
+}
+.ak-row-menu-item.is-danger:hover,
+.ak-row-menu-item.is-danger:focus {
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+  color: var(--destructive);
+}
+
+/* Key form: quota panel */
+.api-key-modal .form-group .seg-item,
+.api-key-modal .form-group .ak-limit-check {
+  margin: 0;
+}
+.ak-limit-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.ak-limit-row {
+  display: grid;
+  grid-template-columns: minmax(8.5rem, 12rem) minmax(0, 1fr);
+  align-items: center;
+  gap: 0.5rem 0.9rem;
+}
+.api-key-modal .form-group .ak-limit-check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.25rem;
+  cursor: pointer;
+}
+.ak-limit-check input {
+  flex: none;
+  margin: 0;
+}
+.ak-limit-input {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.ak-limit-input input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ak-limit-unit {
+  flex: none;
+  min-width: 3.5rem;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+.ak-limit-row:not(.is-on) .ak-limit-input input {
+  opacity: 0.55;
+}
+.ak-limit-extra,
+.ak-limit-row > .ak-field-error {
+  grid-column: 2;
+}
+.ak-limit-row:not(.is-on) .ak-limit-extra {
+  display: none;
+}
+.ak-limit-extra .ak-preset-row {
+  margin: 0;
+}
+.ak-limit-extra .ak-preset-row:empty {
+  display: none;
+}
+@media (max-width: 520px) {
+  .ak-limit-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ak-limit-extra,
+  .ak-limit-row > .ak-field-error {
+    grid-column: 1;
+  }
+}
+.ak-field-error,
+.api-key-modal .form-group small.ak-field-error {
+  margin-top: 0.25rem;
+  color: var(--destructive);
+  font-weight: 500;
+}
+/* What a quota edit will do to a key in use, shown before saving. */
+.ak-quota-warn {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid color-mix(in srgb, var(--warning) 60%, var(--border));
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--warning) 10%, var(--card));
+  color: var(--foreground);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+.ak-quota-warn p {
+  margin: 0;
+}
+.ak-quota-warn .fa-triangle-exclamation {
+  color: var(--warning);
+}
+
+/* Add quota and history dialogs */
+.ak-dialog-key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+}
+.ak-dialog-key-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ak-dialog-key-masked {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+.ak-grant-kind {
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+.ak-figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.6rem 1rem;
+  margin: 0;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--muted);
+}
+.ak-figures:empty {
+  display: none;
+}
+.ak-figures-preview {
+  background: var(--card);
+}
+.ak-figure {
+  min-width: 0;
+}
+.ak-figure dt {
+  font-size: 0.72rem;
+  color: var(--muted-foreground);
+}
+.ak-figure dd {
+  margin: 0.15rem 0 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.ak-hist-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ak-hist-item {
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--border);
+}
+.ak-hist-item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.ak-hist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.ak-hist-action {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.ak-hist-action.is-grant {
+  background: color-mix(in srgb, var(--success) 15%, transparent);
+  color: var(--success);
+}
+.ak-hist-action.is-danger {
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+  color: var(--destructive);
+}
+.ak-hist-time {
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.ak-hist-amount {
+  margin-top: 0.35rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ak-hist-changes {
+  margin: 0.35rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+.ak-hist-changes li {
+  overflow-wrap: anywhere;
+}
+.ak-hist-field {
+  color: var(--muted-foreground);
+}
+.ak-hist-reason {
+  margin-top: 0.35rem;
+  font-size: 0.8125rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ak-hist-meta {
+  margin-top: 0.3rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--muted-foreground);
+}
+.ak-hist-status {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted-foreground);
+}
+.ak-hist-status.is-error {
+  color: var(--destructive);
+}
+.ak-hist-more {
+  display: flex;
+  gap: 0.5rem;
+}
+.ak-hist-more:not(:has(.btn:not(.hidden))) {
+  display: none;
 }
 
 /* ===== Keyboard shortcuts: key caps, chord echo, command palette, sheet ===== */

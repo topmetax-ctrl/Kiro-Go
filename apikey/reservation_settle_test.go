@@ -16,7 +16,7 @@ func TestImportLegacyRunsOnlyOnce(t *testing.T) {
 	if err != nil || r1.Imported != 1 {
 		t.Fatalf("first import %+v err=%v", r1, err)
 	}
-	if err := s.Delete("legacy-1"); err != nil {
+	if err := s.Delete("legacy-1", AdminMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	r2, err := s.ImportLegacy(entries)
@@ -119,11 +119,11 @@ func TestReservationSettlesOnItsAdmissionPeriod(t *testing.T) {
 	}
 }
 
-// Resetting usage clears what was consumed but not what in-flight requests
-// hold; each request releases its own share when it settles.
+// Resetting a period's usage clears what was consumed but not what in-flight
+// requests hold; each request releases its own share when it settles.
 func TestResetUsageKeepsInFlightReservations(t *testing.T) {
 	s := testService(t)
-	rec, secret, err := s.Create(CreateInput{Name: "r", Enabled: true, RequestLimit: 1, CreditLimit: 1000, EnforcementMode: EnforceStrict})
+	rec, secret, err := s.Create(CreateInput{Name: "r", Enabled: true, RequestLimit: 1, CreditLimit: 1000, EnforcementMode: EnforceStrict, ResetPolicy: ResetMonthly})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestResetUsageKeepsInFlightReservations(t *testing.T) {
 	if held, err = s.Reserve(id, held, 400, 0); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.ResetUsage(id)
+	got, err := s.ResetUsage(id, AdminMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}

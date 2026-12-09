@@ -846,6 +846,12 @@
                 <option value="expired" data-i18n="apiKeys.statusExpired"></option>
                 <option value="exhausted" data-i18n="apiKeys.statusExhausted"></option>
               </select>
+              <select id="apiKeysFilterMode" class="w-36!" data-i18n-aria-label="apiKeys.modeFilter">
+                <option value="" data-i18n="apiKeys.modeAny"></option>
+                <option value="fixed" data-i18n="apiKeys.modeFixed"></option>
+                <option value="recurring" data-i18n="apiKeys.modeRecurring"></option>
+                <option value="unlimited" data-i18n="apiKeys.modeUnlimited"></option>
+              </select>
               <select id="apiKeysFilterQuota" class="w-36!">
                 <option value="" data-i18n="apiKeys.quotaAny"></option>
                 <option value="unlimited" data-i18n="apiKeys.unlimited"></option>
@@ -884,16 +890,12 @@
                   <tr>
                     <th class="ak-check-col"><input type="checkbox" id="apiKeysSelectAll" aria-label=""
                       data-i18n-aria-label="apiKeys.selectPage" data-i18n-title="apiKeys.selectPage" /></th>
-                    <th data-i18n="apiKeys.colName"></th>
-                    <th data-i18n="apiKeys.colKey"></th>
+                    <th data-i18n="apiKeys.colApiKey"></th>
                     <th data-i18n="apiKeys.colStatus"></th>
                     <th data-i18n="apiKeys.colQuota"></th>
-                    <th data-i18n="apiKeys.colUsed"></th>
-                    <th data-i18n="apiKeys.colRemaining"></th>
-                    <th data-i18n="apiKeys.colRequests"></th>
+                    <th class="num" data-i18n="apiKeys.colRequests"></th>
                     <th data-i18n="apiKeys.colLastUsed"></th>
                     <th data-i18n="apiKeys.colExpiration"></th>
-                    <th data-i18n="apiKeys.colCreated"></th>
                     <th data-i18n="apiKeys.colActions"></th>
                   </tr>
                 </thead>
@@ -1975,24 +1977,74 @@
             <label for="apiKeyForm_key" data-i18n="apiKeys.formKey"></label>
             <input type="text" id="apiKeyForm_key" data-i18n-placeholder="apiKeys.formKeyPlaceholder" spellcheck="false" autocomplete="off" />
           </div>
-        <div class="ak-panel">
+        <!-- Quota: the mode decides which parts show. Fixed counts against the
+             key's lifetime total, recurring against the current period; a
+             key may hold several limit kinds at once. -->
+        <div class="ak-panel" id="apiKeyForm_quotaPanel">
           <div class="form-group">
-            <label for="apiKeyForm_limitBy" data-i18n="apiKeys.limitBy"></label>
-            <select id="apiKeyForm_limitBy">
-              <option value="unlimited" data-i18n="apiKeys.unlimited"></option>
-              <option value="credits" data-i18n="apiKeys.credits"></option>
-              <option value="tokens" data-i18n="apiKeys.rawTokens"></option>
-              <option value="requests" data-i18n="apiKeys.requests"></option>
+            <span class="ak-subhead" id="apiKeyForm_modeHead" data-i18n="apiKeys.formMode"></span>
+            <div class="seg" role="radiogroup" aria-labelledby="apiKeyForm_modeHead">
+              <label class="seg-item"><input type="radio" name="apiKeyForm_mode" value="fixed" /><span data-i18n="apiKeys.modeFixed"></span></label>
+              <label class="seg-item"><input type="radio" name="apiKeyForm_mode" value="recurring" /><span data-i18n="apiKeys.modeRecurring"></span></label>
+              <label class="seg-item"><input type="radio" name="apiKeyForm_mode" value="unlimited" /><span data-i18n="apiKeys.modeUnlimited"></span></label>
+            </div>
+            <small id="apiKeyForm_modeHint" aria-live="polite"></small>
+          </div>
+          <div class="form-group hidden" id="apiKeyForm_periodGroup">
+            <label for="apiKeyForm_resetPolicy" data-i18n="apiKeys.resetPolicy"></label>
+            <select id="apiKeyForm_resetPolicy">
+              <option value="daily" data-i18n="apiKeys.resetDaily"></option>
+              <option value="weekly" data-i18n="apiKeys.resetWeekly"></option>
+              <option value="monthly" data-i18n="apiKeys.resetMonthly"></option>
             </select>
+            <small data-i18n="apiKeys.periodHint"></small>
           </div>
-          <div class="form-group hidden" id="apiKeyForm_amountGroup">
-            <label for="apiKeyForm_amount" data-i18n="apiKeys.amount"></label>
-            <div class="ak-preset-row" id="apiKeyForm_presets"></div>
-            <input type="number" id="apiKeyForm_amount" min="0" step="1" value="0" />
-            <small class="ak-credit-helper hidden" id="apiKeyForm_creditHelper" aria-live="polite"></small>
-            <small class="hidden" id="apiKeyForm_rawTokensHint" data-i18n="apiKeys.rawTokensHint"></small>
-            <small data-i18n="apiKeys.limitHint"></small>
+          <div class="form-group" id="apiKeyForm_limitsGroup">
+            <span class="ak-subhead" id="apiKeyForm_limitsHead" data-i18n="apiKeys.formLimits"></span>
+            <div class="ak-limit-rows" role="group" aria-labelledby="apiKeyForm_limitsHead">
+              <div class="ak-limit-row" data-limit-kind="credits">
+                <label class="ak-limit-check"><input type="checkbox" id="apiKeyForm_creditOn" data-limit-check="credits" /><span data-i18n="apiKeys.credits"></span></label>
+                <div class="ak-limit-input">
+                  <input type="number" id="apiKeyForm_creditLimit" data-limit-input="credits" min="0" step="any" inputmode="decimal"
+                    autocomplete="off" aria-label="" data-i18n-aria-label="apiKeys.limitCredits" />
+                  <span class="ak-limit-unit" data-i18n="apiKeys.unitCredits"></span>
+                </div>
+                <div class="ak-limit-extra">
+                  <div class="ak-preset-row" data-limit-presets="credits"></div>
+                  <small class="ak-credit-helper hidden" id="apiKeyForm_creditHelper" aria-live="polite"></small>
+                </div>
+                <small class="ak-field-error hidden" data-limit-error="credits" role="alert"></small>
+              </div>
+              <div class="ak-limit-row" data-limit-kind="tokens">
+                <label class="ak-limit-check"><input type="checkbox" id="apiKeyForm_tokenOn" data-limit-check="tokens" /><span data-i18n="apiKeys.rawTokens"></span></label>
+                <div class="ak-limit-input">
+                  <input type="number" id="apiKeyForm_tokenLimit" data-limit-input="tokens" min="0" step="1" inputmode="numeric"
+                    autocomplete="off" aria-label="" data-i18n-aria-label="apiKeys.limitRawTokens" />
+                  <span class="ak-limit-unit" data-i18n="apiKeys.unitTokens"></span>
+                </div>
+                <div class="ak-limit-extra">
+                  <div class="ak-preset-row" data-limit-presets="tokens"></div>
+                  <small class="hidden" id="apiKeyForm_rawTokensHint" data-i18n="apiKeys.rawTokensHint"></small>
+                </div>
+                <small class="ak-field-error hidden" data-limit-error="tokens" role="alert"></small>
+              </div>
+              <div class="ak-limit-row" data-limit-kind="requests">
+                <label class="ak-limit-check"><input type="checkbox" id="apiKeyForm_requestOn" data-limit-check="requests" /><span data-i18n="apiKeys.requests"></span></label>
+                <div class="ak-limit-input">
+                  <input type="number" id="apiKeyForm_requestLimit" data-limit-input="requests" min="0" step="1" inputmode="numeric"
+                    autocomplete="off" aria-label="" data-i18n-aria-label="apiKeys.limitRequests" />
+                  <span class="ak-limit-unit" data-i18n="apiKeys.unitRequests"></span>
+                </div>
+                <div class="ak-limit-extra">
+                  <div class="ak-preset-row" data-limit-presets="requests"></div>
+                </div>
+                <small class="ak-field-error hidden" data-limit-error="requests" role="alert"></small>
+              </div>
+            </div>
+            <small class="ak-field-error hidden" id="apiKeyForm_limitsError" role="alert"></small>
+            <small data-i18n="apiKeys.limitsHint"></small>
           </div>
+          <div class="ak-quota-warn hidden" id="apiKeyForm_quotaWarnings" role="status" aria-live="polite"></div>
         </div>
         <div class="form-group">
           <label for="apiKeyForm_expires" data-i18n="apiKeys.expiration"></label>
@@ -2039,27 +2091,6 @@
           <summary data-i18n="apiKeys.advanced"></summary>
           <div class="ak-advanced-body">
             <div class="form-group">
-              <label for="apiKeyForm_tokenLimit" data-i18n="apiKeys.limitRawTokens"></label>
-              <input type="number" id="apiKeyForm_tokenLimit" min="0" step="1" value="0" />
-            </div>
-            <div class="form-group">
-              <label for="apiKeyForm_creditLimit" data-i18n="apiKeys.limitCredits"></label>
-              <input type="number" id="apiKeyForm_creditLimit" min="0" step="0.01" value="0" />
-            </div>
-            <div class="form-group">
-              <label for="apiKeyForm_requestLimit" data-i18n="apiKeys.limitRequests"></label>
-              <input type="number" id="apiKeyForm_requestLimit" min="0" step="1" value="0" />
-            </div>
-            <div class="form-group">
-              <label for="apiKeyForm_resetPolicy" data-i18n="apiKeys.resetPolicy"></label>
-              <select id="apiKeyForm_resetPolicy">
-                <option value="lifetime" data-i18n="apiKeys.resetLifetime"></option>
-                <option value="daily" data-i18n="apiKeys.resetDaily"></option>
-                <option value="weekly" data-i18n="apiKeys.resetWeekly"></option>
-                <option value="monthly" data-i18n="apiKeys.resetMonthly"></option>
-              </select>
-            </div>
-            <div class="form-group">
               <label for="apiKeyForm_enforcement" data-i18n="apiKeys.enforcement"></label>
               <select id="apiKeyForm_enforcement">
                 <option value="soft" data-i18n="apiKeys.enforceSoft"></option>
@@ -2073,6 +2104,76 @@
       <div class="modal-footer">
         <button class="btn btn-secondary" id="apiKeyModalCancelBtn" type="button" data-i18n="apiKeys.cancelBtn"></button>
         <button class="btn btn-primary" id="apiKeyModalSaveBtn" type="button" data-i18n="apiKeys.saveBtn"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add quota to a fixed key: one limit goes up by an amount; usage, the key,
+       its expiry and the other limits stay as they are. -->
+  <div id="apiKeyGrantModal" class="modal">
+    <div class="modal-content api-key-modal">
+      <div class="modal-header">
+        <span class="modal-title" data-i18n="apiKeys.grantTitle"></span>
+        <button class="modal-close" id="apiKeyGrantClose" type="button" aria-label=""
+          data-i18n-aria-label="common.close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="ak-dialog-key">
+          <span class="ak-dialog-key-name" id="apiKeyGrant_name"></span>
+          <span class="ak-dialog-key-masked" id="apiKeyGrant_masked"></span>
+        </div>
+        <div class="form-group">
+          <span class="ak-subhead" id="apiKeyGrant_kindHead" data-i18n="apiKeys.grantKind"></span>
+          <div class="seg hidden" id="apiKeyGrant_kinds" role="radiogroup" aria-labelledby="apiKeyGrant_kindHead"></div>
+          <div class="ak-grant-kind hidden" id="apiKeyGrant_kindSingle"></div>
+        </div>
+        <dl class="ak-figures" id="apiKeyGrant_current"></dl>
+        <div class="form-group">
+          <label for="apiKeyGrant_amount" data-i18n="apiKeys.grantAmount"></label>
+          <div class="ak-preset-row" id="apiKeyGrant_presets"></div>
+          <div class="ak-limit-input">
+            <input type="number" id="apiKeyGrant_amount" min="0" step="any" inputmode="decimal" autocomplete="off" />
+            <span class="ak-limit-unit" id="apiKeyGrant_unit"></span>
+          </div>
+          <small class="ak-field-error hidden" id="apiKeyGrant_amountError" role="alert"></small>
+        </div>
+        <div class="form-group">
+          <label for="apiKeyGrant_reason" data-i18n="apiKeys.grantReason"></label>
+          <textarea id="apiKeyGrant_reason" rows="2" maxlength="500" data-i18n-placeholder="apiKeys.grantReasonPlaceholder"></textarea>
+        </div>
+        <dl class="ak-figures ak-figures-preview" id="apiKeyGrant_preview" aria-live="polite"></dl>
+        <p class="ak-assign-note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> <span data-i18n="apiKeys.grantNote"></span></p>
+        <div class="ak-form-error hidden" id="apiKeyGrant_error" role="alert"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="apiKeyGrantCancelBtn" type="button" data-i18n="apiKeys.cancelBtn"></button>
+        <button class="btn btn-primary" id="apiKeyGrantSaveBtn" type="button" data-i18n="apiKeys.grantSubmit"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Admin changes of one key, newest first; rows are rendered by app.js. -->
+  <div id="apiKeyHistoryModal" class="modal">
+    <div class="modal-content api-key-modal">
+      <div class="modal-header">
+        <span class="modal-title" data-i18n="apiKeys.historyTitle"></span>
+        <button class="modal-close" id="apiKeyHistoryClose" type="button" aria-label=""
+          data-i18n-aria-label="common.close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="ak-dialog-key">
+          <span class="ak-dialog-key-name" id="apiKeyHistory_name"></span>
+          <span class="ak-dialog-key-masked" id="apiKeyHistory_masked"></span>
+        </div>
+        <ol class="ak-hist-list hidden" id="apiKeyHistory_list"></ol>
+        <p class="ak-hist-status hidden" id="apiKeyHistory_status" role="status" aria-live="polite"></p>
+        <div class="ak-hist-more">
+          <button class="btn btn-outline btn-sm hidden" id="apiKeyHistory_more" type="button" data-i18n="apiKeys.historyMore"></button>
+          <button class="btn btn-outline btn-sm hidden" id="apiKeyHistory_retry" type="button" data-i18n="apiKeys.historyRetry"></button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="apiKeyHistoryCloseBtn" type="button" data-i18n="apiKeys.closeBtn"></button>
       </div>
     </div>
   </div>

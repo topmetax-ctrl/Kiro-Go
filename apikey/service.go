@@ -2,7 +2,9 @@ package apikey
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,7 +13,12 @@ import (
 	"github.com/google/uuid"
 )
 
+// Create stores a new key and its create event. Limits outside 0..MaxLimit
+// are refused with *LimitError.
 func (s *Service) Create(in CreateInput) (Record, string, error) {
+	if err := CheckLimits(in.TokenLimit, in.CreditLimit, in.RequestLimit); err != nil {
+		return Record{}, "", err
+	}
 	now := s.now().UTC()
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -86,7 +93,30 @@ func (s *Service) insertKeyTx(tx *sql.Tx, in CreateInput, now time.Time) (string
 			return "", "", err
 		}
 	}
+	c := newChangeSet()
+	c.put("name", nil, strings.TrimSpace(in.Name))
+	c.put("enabled", nil, in.Enabled)
+	c.put("expiresAt", nil, unixSeconds(in.ExpiresAt))
+	c.put("tokenLimit", nil, in.TokenLimit)
+	c.put("creditLimit", nil, in.CreditLimit)
+	c.put("requestLimit", nil, in.RequestLimit)
+	c.put("resetPolicy", nil, policy)
+	c.put("enforcementMode", nil, enforce)
+	c.put("modelGroups", nil, listOrEmpty(access.Groups))
+	c.put("extraModels", nil, listOrEmpty(access.Extras))
+	c.put("allowedModels", nil, listOrEmpty(access.Allowed))
+	if _, err := insertAdminEvent(tx, AdminEvent{KeyID: id, TS: now.Unix(), Action: AdminActionCreate, IP: in.By.ip()}, c); err != nil {
+		return "", "", err
+	}
 	return id, secret, nil
+}
+
+// unixSeconds is t as unix seconds, 0 for none.
+func unixSeconds(t *time.Time) int64 {
+	if t == nil || t.IsZero() {
+		return 0
+	}
+	return t.Unix()
 }
 
 // FormatBatchName builds "prefix-01" (zero-padded). Empty prefix becomes "key".
@@ -112,6 +142,9 @@ func FormatBatchName(prefix string, index, count int) string {
 func (s *Service) CreateBatch(count int, in CreateInput) ([]IssuedKey, error) {
 	if count < 1 || count > MaxBatchCreate {
 		return nil, ErrBatchCount
+	}
+	if err := CheckLimits(in.TokenLimit, in.CreditLimit, in.RequestLimit); err != nil {
+		return nil, err
 	}
 	in.Key = ""
 	prefix := strings.TrimSpace(in.Name)
@@ -161,69 +194,66 @@ func (s *Service) Get(id string) (Record, error) {
 	return s.loadRecord(id)
 }
 
+// Update applies a sparse patch inside one transaction that first re-reads
+// the key, so it never overwrites a column it was not sent. When in.Expect is
+// set and a value in it no longer matches the stored key, nothing is written
+// and *ConflictError lists the differing fields. The period bounds are
+// recomputed only when the reset policy actually changes. One update event
+// records the fields whose value changed; nothing changed records none.
+// Limits outside 0..MaxLimit are refused with *LimitError.
 func (s *Service) Update(id string, in UpdateInput) (Record, error) {
-	cur, err := s.Get(id)
+	if err := in.checkLimits(); err != nil {
+		return Record{}, err
+	}
+	reason, err := checkReason(in.Reason)
 	if err != nil {
 		return Record{}, err
 	}
 	now := s.now().UTC()
-	name := cur.Key.Name
-	if in.Name != nil {
-		name = strings.TrimSpace(*in.Name)
-	}
-	enabled := cur.Key.Enabled
-	if in.Enabled != nil {
-		enabled = *in.Enabled
-	}
-	expires := cur.Key.ExpiresAt
-	if in.ClearExpires {
-		expires = nil
-	} else if in.ExpiresAt != nil {
-		expires = in.ExpiresAt
-	}
-	q := cur.Quota
-	if in.TokenLimit != nil {
-		q.TokenLimit = *in.TokenLimit
-	}
-	if in.CreditLimit != nil {
-		q.CreditLimit = *in.CreditLimit
-	}
-	if in.RequestLimit != nil {
-		q.RequestLimit = *in.RequestLimit
-	}
-	if in.ResetPolicy != nil {
-		q.ResetPolicy = normalizePolicy(*in.ResetPolicy)
-		start, end := periodBounds(q.ResetPolicy, now)
-		if q.ResetPolicy == ResetLifetime {
-			q.PeriodStart = now
-			q.PeriodEnd = nil
-		} else {
-			q.PeriodStart = start
-			q.PeriodEnd = end
-		}
-	}
-	if in.EnforcementMode != nil {
-		q.EnforcementMode = normalizeEnforcement(*in.EnforcementMode)
-	}
-
+	// The main pool holds one connection, so this transaction runs alone
+	// among writers: the values read here are the ones the write replaces.
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Record{}, err
 	}
 	defer tx.Rollback()
-	_, err = tx.Exec(`UPDATE api_keys SET name=?, enabled=?, updated_at=?, expires_at=? WHERE id=?`,
-		name, boolInt(enabled), now.Unix(), unixOrZero(expires), id)
+	cur, err := readKeyStateTx(tx, id)
 	if err != nil {
 		return Record{}, err
 	}
-	if in.ModelGroups != nil || in.ExtraModels != nil || in.AllowedModels != nil {
-		// Read-modify-write inside the transaction so other metadata fields
-		// survive and the groups resolved are the ones stored.
-		var raw string
-		if err := tx.QueryRow(`SELECT metadata FROM api_keys WHERE id=?`, id).Scan(&raw); err != nil {
-			return Record{}, err
+	if in.Expect != nil {
+		if fields := in.Expect.conflicts(cur); len(fields) > 0 {
+			return Record{}, &ConflictError{Fields: fields}
 		}
-		groups, extras, err := in.modelSelection(tx, id, raw)
+	}
+
+	changes := newChangeSet()
+	var keySets, quotaSets []string
+	var keyArgs, quotaArgs []any
+	setKey := func(col string, v any) { keySets = append(keySets, col+"=?"); keyArgs = append(keyArgs, v) }
+	setQuota := func(col string, v any) { quotaSets = append(quotaSets, col+"=?"); quotaArgs = append(quotaArgs, v) }
+
+	if in.Name != nil {
+		name := strings.TrimSpace(*in.Name)
+		setKey("name", name)
+		diffValue(changes, "name", cur.name, name)
+	}
+	enabled := cur.enabled
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+		setKey("enabled", boolInt(enabled))
+		diffValue(changes, "enabled", cur.enabled, enabled)
+	}
+	if in.ClearExpires || in.ExpiresAt != nil {
+		var expires *time.Time
+		if !in.ClearExpires {
+			expires = in.ExpiresAt
+		}
+		setKey("expires_at", unixOrZero(expires))
+		diffValue(changes, "expiresAt", unixSeconds(cur.expires), unixSeconds(expires))
+	}
+	if in.ModelGroups != nil || in.ExtraModels != nil || in.AllowedModels != nil {
+		groups, extras, err := in.modelSelection(tx, id, cur.meta)
 		if err != nil {
 			return Record{}, err
 		}
@@ -231,31 +261,156 @@ func (s *Service) Update(id string, in UpdateInput) (Record, error) {
 		if err != nil {
 			return Record{}, err
 		}
-		meta, err := withModelAccess(raw, access)
+		meta, err := withModelAccess(cur.meta, access)
 		if err != nil {
 			return Record{}, fmt.Errorf("metadata: %w", err)
 		}
-		if _, err := tx.Exec(`UPDATE api_keys SET metadata=? WHERE id=?`, meta, id); err != nil {
+		setKey("metadata", meta)
+		// The history compares against the selection the admin page shows.
+		// Metadata that cannot be read that way (the write above replaces it
+		// anyway) is recorded as an empty selection.
+		before, err := reconciledAccess(tx, cur.meta)
+		if err != nil {
+			before = keyModelAccess{}
+		}
+		diffList(changes, "modelGroups", before.Groups, access.Groups)
+		diffList(changes, "extraModels", before.Extras, access.Extras)
+		diffList(changes, "allowedModels", before.Allowed, access.Allowed)
+	}
+	if in.TokenLimit != nil {
+		setQuota("token_limit", *in.TokenLimit)
+		diffValue(changes, "tokenLimit", cur.quota.TokenLimit, *in.TokenLimit)
+	}
+	if in.CreditLimit != nil {
+		setQuota("credit_limit", *in.CreditLimit)
+		diffValue(changes, "creditLimit", cur.quota.CreditLimit, *in.CreditLimit)
+	}
+	if in.RequestLimit != nil {
+		setQuota("request_limit", *in.RequestLimit)
+		diffValue(changes, "requestLimit", cur.quota.RequestLimit, *in.RequestLimit)
+	}
+	newPeriod := ""
+	if in.ResetPolicy != nil {
+		policy := normalizePolicy(*in.ResetPolicy)
+		if old := normalizePolicy(cur.quota.ResetPolicy); policy != old {
+			start, end := periodBounds(policy, now)
+			if policy == ResetLifetime {
+				start, end = now, nil
+			} else {
+				newPeriod = periodKey(policy, now)
+			}
+			setQuota("reset_policy", policy)
+			setQuota("period_start", start.Unix())
+			setQuota("period_end", unixOrZero(end))
+			diffValue(changes, "resetPolicy", old, policy)
+		}
+	}
+	if in.EnforcementMode != nil {
+		mode := normalizeEnforcement(*in.EnforcementMode)
+		setQuota("enforcement_mode", mode)
+		diffValue(changes, "enforcementMode", normalizeEnforcement(cur.quota.EnforcementMode), mode)
+	}
+
+	if len(keySets) > 0 || len(quotaSets) > 0 {
+		setKey("updated_at", now.Unix())
+		// The column names come from the fixed list above, never from input.
+		if _, err := tx.Exec(`UPDATE api_keys SET `+strings.Join(keySets, ", ")+` WHERE id=?`, append(keyArgs, id)...); err != nil {
 			return Record{}, err
 		}
 	}
-	_, err = tx.Exec(`UPDATE api_key_quotas SET token_limit=?, credit_limit=?, request_limit=?, reset_policy=?, period_start=?, period_end=?, enforcement_mode=? WHERE key_id=?`,
-		q.TokenLimit, q.CreditLimit, q.RequestLimit, q.ResetPolicy, q.PeriodStart.Unix(), unixOrZero(q.PeriodEnd), q.EnforcementMode, id)
-	if err != nil {
-		return Record{}, err
+	if len(quotaSets) > 0 {
+		if _, err := tx.Exec(`UPDATE api_key_quotas SET `+strings.Join(quotaSets, ", ")+` WHERE key_id=?`, append(quotaArgs, id)...); err != nil {
+			return Record{}, err
+		}
 	}
-	if q.ResetPolicy != ResetLifetime {
-		if err := ensureUsageTx(tx, id, periodKey(q.ResetPolicy, now)); err != nil {
+	if newPeriod != "" {
+		if err := ensureUsageTx(tx, id, newPeriod); err != nil {
+			return Record{}, err
+		}
+	}
+	if !changes.empty() {
+		if _, err := insertAdminEvent(tx, AdminEvent{
+			KeyID: id, TS: now.Unix(), Action: AdminActionUpdate, Reason: reason, IP: in.By.ip(),
+		}, changes); err != nil {
 			return Record{}, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
+		ObserveSQL(err, true)
 		return Record{}, err
 	}
 	if !enabled {
 		_ = s.CloseSessionsForKey(id)
 	}
 	return s.Get(id)
+}
+
+// keyState is the stored row an update starts from.
+type keyState struct {
+	name    string
+	enabled bool
+	expires *time.Time
+	meta    string
+	quota   Quota
+}
+
+// readKeyStateTx reads a key's editable fields inside tx. A key without its
+// quota row is ErrNotFound, as Get would fail on it too.
+func readKeyStateTx(tx *sql.Tx, id string) (keyState, error) {
+	var st keyState
+	var enabled int
+	var expires, pEnd sql.NullInt64
+	var pStart int64
+	err := tx.QueryRow(`SELECT k.name, k.enabled, k.expires_at, k.metadata,
+		q.token_limit, q.credit_limit, q.request_limit, q.reset_policy, q.period_start, q.period_end, q.enforcement_mode
+		FROM api_keys k JOIN api_key_quotas q ON q.key_id = k.id WHERE k.id=?`, id).Scan(
+		&st.name, &enabled, &expires, &st.meta,
+		&st.quota.TokenLimit, &st.quota.CreditLimit, &st.quota.RequestLimit, &st.quota.ResetPolicy,
+		&pStart, &pEnd, &st.quota.EnforcementMode)
+	if errors.Is(err, sql.ErrNoRows) {
+		return keyState{}, ErrNotFound
+	}
+	if err != nil {
+		return keyState{}, err
+	}
+	st.enabled = enabled == 1
+	st.expires = scanNullInt64(expires)
+	st.quota.PeriodStart = time.Unix(pStart, 0).UTC()
+	st.quota.PeriodEnd = scanNullInt64(pEnd)
+	return st, nil
+}
+
+// conflicts lists, in a fixed order, the expected fields that differ from the
+// stored key. Policies and modes compare normalized, as they are stored. Names
+// compare trimmed on both sides: older imports stored names untrimmed, and a
+// client may trim what it shows.
+func (e *UpdateExpect) conflicts(cur keyState) []string {
+	var fields []string
+	if e.Name != nil && strings.TrimSpace(*e.Name) != strings.TrimSpace(cur.name) {
+		fields = append(fields, "name")
+	}
+	if e.Enabled != nil && *e.Enabled != cur.enabled {
+		fields = append(fields, "enabled")
+	}
+	if e.ExpiresAt != nil && max(*e.ExpiresAt, 0) != unixSeconds(cur.expires) {
+		fields = append(fields, "expiresAt")
+	}
+	if e.TokenLimit != nil && *e.TokenLimit != cur.quota.TokenLimit {
+		fields = append(fields, "tokenLimit")
+	}
+	if e.CreditLimit != nil && *e.CreditLimit != cur.quota.CreditLimit {
+		fields = append(fields, "creditLimit")
+	}
+	if e.RequestLimit != nil && *e.RequestLimit != cur.quota.RequestLimit {
+		fields = append(fields, "requestLimit")
+	}
+	if e.ResetPolicy != nil && normalizePolicy(*e.ResetPolicy) != normalizePolicy(cur.quota.ResetPolicy) {
+		fields = append(fields, "resetPolicy")
+	}
+	if e.EnforcementMode != nil && normalizeEnforcement(*e.EnforcementMode) != normalizeEnforcement(cur.quota.EnforcementMode) {
+		fields = append(fields, "enforcementMode")
+	}
+	return fields
 }
 
 // modelSelection returns the groups and extras the patch leaves key id with.
@@ -319,15 +474,40 @@ func (in UpdateInput) modelSelection(q sqlQueryer, id, raw string) (groups, extr
 	return groups, extras, nil
 }
 
-func (s *Service) Delete(id string) error {
-	_, err := s.db.Exec(`DELETE FROM api_keys WHERE id=?`, id)
-	return err
+// Delete removes a key and everything that cascades from it, and records a
+// delete event (holding the key's name) that outlives it. Deleting an unknown
+// id does nothing and is not an error.
+func (s *Service) Delete(id string, by AdminMeta) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var name string
+	if err := tx.QueryRow(`SELECT name FROM api_keys WHERE id=?`, id).Scan(&name); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	c := newChangeSet()
+	c.put("name", name, nil)
+	if _, err := insertAdminEvent(tx, AdminEvent{KeyID: id, TS: s.now().UTC().Unix(), Action: AdminActionDelete, IP: by.ip()}, c); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM api_keys WHERE id=?`, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		ObserveSQL(err, true)
+		return err
+	}
+	return nil
 }
 
-func (s *Service) Rotate(id string) (Record, string, error) {
-	if _, err := s.Get(id); err != nil {
-		return Record{}, "", err
-	}
+// Rotate replaces a key's secret and records a rotate event. The event holds
+// no secret material, not even the new prefix.
+func (s *Service) Rotate(id string, by AdminMeta) (Record, string, error) {
 	secret := GenerateSecret()
 	if secret == "" {
 		return Record{}, "", ErrEmptySecret
@@ -335,7 +515,12 @@ func (s *Service) Rotate(id string) (Record, string, error) {
 	prefix, last4 := SplitDisplay(secret)
 	digest := Digest(secret, s.pepper)
 	now := s.now().UTC().Unix()
-	_, err := s.db.Exec(`UPDATE api_keys SET secret_digest=?, key_prefix=?, key_last4=?, updated_at=? WHERE id=?`,
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Record{}, "", err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE api_keys SET secret_digest=?, key_prefix=?, key_last4=?, updated_at=? WHERE id=?`,
 		digest, prefix, last4, now, id)
 	if err != nil {
 		if isUniqueErr(err) {
@@ -343,21 +528,69 @@ func (s *Service) Rotate(id string) (Record, string, error) {
 		}
 		return Record{}, "", err
 	}
+	if n, err := res.RowsAffected(); err != nil {
+		return Record{}, "", err
+	} else if n == 0 {
+		return Record{}, "", ErrNotFound
+	}
+	if _, err := insertAdminEvent(tx, AdminEvent{KeyID: id, TS: now, Action: AdminActionRotate, IP: by.ip()}, nil); err != nil {
+		return Record{}, "", err
+	}
+	if err := tx.Commit(); err != nil {
+		ObserveSQL(err, true)
+		return Record{}, "", err
+	}
 	rec, err := s.Get(id)
 	return rec, secret, err
 }
 
-func (s *Service) ResetUsage(id string) (Record, error) {
-	if _, err := s.Get(id); err != nil {
+// ResetUsage zeroes the current period's counters of a key that resets each
+// period and records a reset event holding the counters before. The lifetime
+// row, past periods and the request history are untouched. A lifetime key has
+// no period to reset: its counter is the lifetime total, so it is refused with
+// *AdminError (reset_lifetime) and nothing changes; add quota to it instead.
+func (s *Service) ResetUsage(id string, by AdminMeta) (Record, error) {
+	now := s.now().UTC()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Record{}, err
+	}
+	defer tx.Rollback()
+	var policy string
+	if err := tx.QueryRow(`SELECT reset_policy FROM api_key_quotas WHERE key_id=?`, id).Scan(&policy); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Record{}, ErrNotFound
+		}
+		return Record{}, err
+	}
+	period := usagePeriodFor(policy, now)
+	if period == PeriodLifetime {
+		return Record{}, &AdminError{Status: http.StatusConflict, Code: CodeResetLifetime,
+			Message: "a key without a reset period cannot be reset; add quota to it instead"}
+	}
+	if err := ensureUsageTx(tx, id, period); err != nil {
+		return Record{}, err
+	}
+	var u Usage
+	if err := tx.QueryRow(`SELECT requests_total, requests_success, requests_failed, requests_cancelled, requests_rejected,
+		input_tokens, output_tokens, total_tokens, credits FROM api_key_usage WHERE key_id=? AND period=?`, id, period).Scan(
+		&u.RequestsTotal, &u.RequestsSuccess, &u.RequestsFailed, &u.RequestsCancelled, &u.RequestsRejected,
+		&u.InputTokens, &u.OutputTokens, &u.TotalTokens, &u.Credits); err != nil {
 		return Record{}, err
 	}
 	// Reserved counters belong to requests still in flight; each one releases
 	// its own share when it settles, so a reset must leave them alone.
-	_, err := s.db.Exec(`UPDATE api_key_usage SET
+	if _, err := tx.Exec(`UPDATE api_key_usage SET
 		requests_total=0, requests_success=0, requests_failed=0, requests_cancelled=0,
 		requests_rejected=0, input_tokens=0, output_tokens=0,
-		total_tokens=0, credits=0 WHERE key_id=?`, id)
-	if err != nil {
+		total_tokens=0, credits=0 WHERE key_id=? AND period=?`, id, period); err != nil {
+		return Record{}, err
+	}
+	if _, err := insertAdminEvent(tx, AdminEvent{KeyID: id, TS: now.Unix(), Action: AdminActionReset, IP: by.ip()}, usageResetChanges(u)); err != nil {
+		return Record{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		ObserveSQL(err, true)
 		return Record{}, err
 	}
 	return s.Get(id)
@@ -396,7 +629,7 @@ func (s *Service) List(q ListQuery) ([]Record, int, error) {
 	// after a broader SQL filter. For total correctness we load matching ids
 	// with a simpler SQL predicate and apply computed filters in memory when
 	// status/usage/weekly period is involved.
-	if q.Status != "" || q.Usage != "" || q.Quota != "" || q.ModelGroup != "" {
+	if q.Status != "" || q.Usage != "" || q.Quota != "" || q.ModelGroup != "" || q.Mode != "" {
 		return s.listInMemory(q, now)
 	}
 
@@ -507,6 +740,9 @@ func matchList(rec Record, q ListQuery, now time.Time) bool {
 			return false
 		}
 	}
+	if q.Mode != "" && !matchMode(rec, q.Mode) {
+		return false
+	}
 	switch q.Usage {
 	case "never":
 		if rec.Key.LastUsedAt != nil {
@@ -520,6 +756,23 @@ func matchList(rec Record, q ListQuery, now time.Time) bool {
 		if !highUsage(rec) {
 			return false
 		}
+	}
+	return true
+}
+
+// matchMode reports whether rec is in the given quota mode: fixed (some limit,
+// never resets), recurring (some limit, resets each period) or unlimited (no
+// limit). An unknown mode matches every key, like an unknown quota filter.
+func matchMode(rec Record, mode string) bool {
+	limited := rec.Quota.TokenLimit > 0 || rec.Quota.CreditLimit > 0 || rec.Quota.RequestLimit > 0
+	periodic := normalizePolicy(rec.Quota.ResetPolicy) != ResetLifetime
+	switch mode {
+	case "fixed":
+		return limited && !periodic
+	case "recurring":
+		return limited && periodic
+	case "unlimited":
+		return !limited
 	}
 	return true
 }

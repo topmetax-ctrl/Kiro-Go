@@ -640,8 +640,10 @@ type AssignResult struct {
 // any restricted key would be left with no group and no extra model (which
 // means every model) the whole call is refused with *WouldUnrestrictError and
 // nothing is written. A key whose list was edited outside its groups (see
-// reconcileAccess) is first taken as the single list it holds.
-func (s *Service) AssignModelGroups(keyIDs, add, remove []string) (AssignResult, error) {
+// reconcileAccess) is first taken as the single list it holds. Each key whose
+// selection changes records an update event in the same transaction, with
+// the caller address from by.
+func (s *Service) AssignModelGroups(keyIDs, add, remove []string, by AdminMeta) (AssignResult, error) {
 	if s == nil {
 		return AssignResult{}, ErrUnavailable
 	}
@@ -675,7 +677,10 @@ func (s *Service) AssignModelGroups(keyIDs, add, remove []string) (AssignResult,
 		}
 	}
 
-	type write struct{ id, meta string }
+	type write struct {
+		id, meta string
+		changes  *changeSet
+	}
 	var writes []write
 	var unrestrict, skippedOpen, missing []string
 	for _, kid := range ids {
@@ -727,7 +732,13 @@ func (s *Service) AssignModelGroups(keyIDs, add, remove []string) (AssignResult,
 		if err != nil {
 			return AssignResult{}, fmt.Errorf("api key %s: metadata: %w", kid, err)
 		}
-		writes = append(writes, write{kid, meta})
+		// The history compares against the selection the admin page shows
+		// (cur), so a write that only tidies stale group fields records none.
+		changes := newChangeSet()
+		diffList(changes, "modelGroups", cur.Groups, access.Groups)
+		diffList(changes, "extraModels", cur.Extras, access.Extras)
+		diffList(changes, "allowedModels", cur.Allowed, access.Allowed)
+		writes = append(writes, write{kid, meta, changes})
 	}
 	if len(missing) > 0 {
 		return AssignResult{}, &UnknownKeysError{KeyIDs: missing}
@@ -737,6 +748,12 @@ func (s *Service) AssignModelGroups(keyIDs, add, remove []string) (AssignResult,
 	}
 	for _, w := range writes {
 		if _, err := tx.Exec(`UPDATE api_keys SET metadata=?, updated_at=? WHERE id=?`, w.meta, now.Unix(), w.id); err != nil {
+			return AssignResult{}, err
+		}
+		if w.changes.empty() {
+			continue
+		}
+		if _, err := insertAdminEvent(tx, AdminEvent{KeyID: w.id, TS: now.Unix(), Action: AdminActionUpdate, IP: by.ip()}, w.changes); err != nil {
 			return AssignResult{}, err
 		}
 	}

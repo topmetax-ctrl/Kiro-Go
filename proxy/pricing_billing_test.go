@@ -499,7 +499,7 @@ func TestKeyDeletedFromStoreIsRefusedDespiteConfigMirror(t *testing.T) {
 		if _, err := config.AddApiKey(config.ApiKeyEntry{Name: "stale", Key: env.secret, Enabled: true}); err != nil {
 			t.Fatal(err)
 		}
-		if err := env.svc.Delete(env.rec.Key.ID); err != nil {
+		if err := env.svc.Delete(env.rec.Key.ID, apikey.AdminMeta{}); err != nil {
 			t.Fatal(err)
 		}
 		rec := env.post("/v1/messages", reservationClaudeBody)

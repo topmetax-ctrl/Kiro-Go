@@ -5,6 +5,7 @@ import (
 	"errors"
 	"kiro-go/apikey"
 	"kiro-go/config"
+	"kiro-go/logger"
 	"net/http"
 	"strconv"
 	"strings"
@@ -51,6 +52,20 @@ type apiKeyView struct {
 	// what the effective list was built from. Always arrays, never null.
 	ModelGroups []string `json:"modelGroups"`
 	ExtraModels []string `json:"extraModels"`
+	// PeriodEnd is when the current period ends (unix seconds); 0 for a key
+	// that never resets.
+	PeriodEnd int64 `json:"periodEnd"`
+	// LifetimeUsage is every period together. It equals the usage above for
+	// a key that never resets. It is left out when the lifetime row could not
+	// be read, so a client never mistakes a failed read for zero usage.
+	LifetimeUsage *apiKeyLifetimeUsage `json:"lifetimeUsage,omitempty"`
+}
+
+// apiKeyLifetimeUsage is a key's lifetime counters in the admin view.
+type apiKeyLifetimeUsage struct {
+	Tokens   int64   `json:"tokens"`
+	Credits  float64 `json:"credits"`
+	Requests int64   `json:"requests"`
 }
 
 // nonNilStrings returns list, or an empty slice for nil, so it encodes as [].
@@ -79,10 +94,31 @@ func toApiKeyView(e config.ApiKeyEntry) apiKeyView {
 		// The config file has no model groups: its single list is all extras.
 		ModelGroups: []string{},
 		ExtraModels: nonNilStrings(e.AllowedModels),
+		// Config-file keys never reset.
+		LifetimeUsage: &apiKeyLifetimeUsage{Tokens: e.TokensUsed, Credits: e.CreditsUsed, Requests: e.RequestsCount},
 	}
 }
 
-func toApiKeyViewRecord(rec apikey.Record, hasPortal bool) apiKeyView {
+// keyView is the admin view of rec. A key that resets each period costs one
+// extra read for its lifetime row; that read is on the admin path only. When
+// it fails the view carries no lifetime usage at all.
+func (h *Handler) keyView(rec apikey.Record, hasPortal bool) apiKeyView {
+	life := &rec.Usage
+	if rec.Usage.Period != apikey.PeriodLifetime {
+		u, err := h.keys.LifetimeUsage(rec.Key.ID)
+		if err != nil {
+			logger.Warnf("[ApiKey] lifetime usage of key %s: %v", rec.Key.ID, err)
+			life = nil
+		} else {
+			life = &u
+		}
+	}
+	return toApiKeyViewRecord(rec, hasPortal, life)
+}
+
+// toApiKeyViewRecord builds the admin view of rec; lifetime nil leaves the
+// lifetime usage out.
+func toApiKeyViewRecord(rec apikey.Record, hasPortal bool, lifetime *apikey.Usage) apiKeyView {
 	v := apiKeyView{
 		ID:                    rec.Key.ID,
 		Name:                  rec.Key.Name,
@@ -116,6 +152,14 @@ func toApiKeyViewRecord(rec apikey.Record, hasPortal bool) apiKeyView {
 		ModelGroups:           nonNilStrings(rec.Key.ModelGroups),
 		ExtraModels:           nonNilStrings(rec.Key.ExtraModels),
 	}
+	if lifetime != nil {
+		v.LifetimeUsage = &apiKeyLifetimeUsage{
+			Tokens: lifetime.TotalTokens, Credits: lifetime.Credits, Requests: lifetime.RequestsTotal,
+		}
+	}
+	if rec.Quota.PeriodEnd != nil {
+		v.PeriodEnd = rec.Quota.PeriodEnd.Unix()
+	}
 	if rec.Key.LastUsedAt != nil {
 		v.LastUsedAt = rec.Key.LastUsedAt.Unix()
 	}
@@ -134,6 +178,7 @@ func (h *Handler) apiListApiKeys(w http.ResponseWriter, r *http.Request) {
 			Usage:      r.URL.Query().Get("usage"),
 			Sort:       r.URL.Query().Get("sort"),
 			ModelGroup: strings.TrimSpace(r.URL.Query().Get("modelGroup")),
+			Mode:       r.URL.Query().Get("mode"),
 		}
 		if v := r.URL.Query().Get("limit"); v != "" {
 			q.Limit, _ = strconv.Atoi(v)
@@ -149,7 +194,7 @@ func (h *Handler) apiListApiKeys(w http.ResponseWriter, r *http.Request) {
 		}
 		out := make([]apiKeyView, len(items))
 		for i, rec := range items {
-			out[i] = toApiKeyViewRecord(rec, h.keys.HasPortalToken(rec.Key.ID))
+			out[i] = h.keyView(rec, h.keys.HasPortalToken(rec.Key.ID))
 		}
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"apiKeys":     out,
@@ -178,7 +223,7 @@ func (h *Handler) apiGetApiKey(w http.ResponseWriter, r *http.Request, id string
 			json.NewEncoder(w).Encode(map[string]string{"error": "API key not found"})
 			return
 		}
-		json.NewEncoder(w).Encode(toApiKeyViewRecord(rec, h.keys.HasPortalToken(id)))
+		json.NewEncoder(w).Encode(h.keyView(rec, h.keys.HasPortalToken(id)))
 		return
 	}
 	entry := config.GetApiKeyEntry(id)
@@ -232,8 +277,7 @@ func writeKeyStoreUnavailable(w http.ResponseWriter) {
 func (h *Handler) apiCreateApiKey(w http.ResponseWriter, r *http.Request) {
 	var req apiKeyCreateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"error": "Invalid JSON"})
+		writeAdminDecodeError(w, err)
 		return
 	}
 
@@ -265,6 +309,7 @@ func (h *Handler) apiCreateApiKey(w http.ResponseWriter, r *http.Request) {
 			ResetPolicy: req.ResetPolicy, EnforcementMode: req.EnforcementMode,
 			ModelGroups: req.ModelGroups, ExtraModels: req.ExtraModels,
 			AllowedModels: allowed,
+			By:            adminMeta(r),
 		}
 		if req.ExpiresAt != nil && *req.ExpiresAt > 0 {
 			t := time.Unix(*req.ExpiresAt, 0).UTC()
@@ -272,20 +317,19 @@ func (h *Handler) apiCreateApiKey(w http.ResponseWriter, r *http.Request) {
 		}
 		rec, secret, err := h.keys.Create(in)
 		if err != nil {
-			status := http.StatusBadRequest
-			if err == apikey.ErrDuplicate {
-				status = http.StatusBadRequest
-			}
-			w.WriteHeader(status)
-			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			h.writeApiKeyError(w, "", err, http.StatusBadRequest)
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"success": true,
 			"id":      rec.Key.ID,
 			"key":     secret,
-			"apiKey":  toApiKeyViewRecord(rec, false),
+			"apiKey":  h.keyView(rec, false),
 		})
+		return
+	}
+	if err := apikey.CheckLimits(req.TokenLimit, req.CreditLimit, req.RequestLimit); err != nil {
+		h.writeApiKeyError(w, "", err, http.StatusBadRequest)
 		return
 	}
 
@@ -324,8 +368,7 @@ type apiKeyBatchCreateRequest struct {
 func (h *Handler) apiCreateApiKeyBatch(w http.ResponseWriter, r *http.Request) {
 	var req apiKeyBatchCreateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"error": "Invalid JSON"})
+		writeAdminDecodeError(w, err)
 		return
 	}
 	if req.Count < 1 || req.Count > apikey.MaxBatchCreate {
@@ -361,6 +404,7 @@ func (h *Handler) apiCreateApiKeyBatch(w http.ResponseWriter, r *http.Request) {
 			ResetPolicy: req.ResetPolicy, EnforcementMode: req.EnforcementMode,
 			ModelGroups: req.ModelGroups, ExtraModels: req.ExtraModels,
 			AllowedModels: allowed,
+			By:            adminMeta(r),
 		}
 		if req.ExpiresAt != nil && *req.ExpiresAt > 0 {
 			t := time.Unix(*req.ExpiresAt, 0).UTC()
@@ -372,8 +416,7 @@ func (h *Handler) apiCreateApiKeyBatch(w http.ResponseWriter, r *http.Request) {
 			if err != apikey.ErrBatchCount && err != apikey.ErrDuplicate && err != apikey.ErrEmptySecret && !errors.Is(err, apikey.ErrInvalidInput) {
 				status = http.StatusInternalServerError
 			}
-			w.WriteHeader(status)
-			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			h.writeApiKeyError(w, "", err, status)
 			return
 		}
 		keys := make([]map[string]interface{}, len(issued))
@@ -382,7 +425,7 @@ func (h *Handler) apiCreateApiKeyBatch(w http.ResponseWriter, r *http.Request) {
 				"id":     item.Record.Key.ID,
 				"name":   item.Record.Key.Name,
 				"key":    item.Secret,
-				"apiKey": toApiKeyViewRecord(item.Record, false),
+				"apiKey": h.keyView(item.Record, false),
 			}
 		}
 		json.NewEncoder(w).Encode(map[string]interface{}{
@@ -393,6 +436,10 @@ func (h *Handler) apiCreateApiKeyBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := apikey.CheckLimits(req.TokenLimit, req.CreditLimit, req.RequestLimit); err != nil {
+		h.writeApiKeyError(w, "", err, http.StatusBadRequest)
+		return
+	}
 	if allowed, err = req.configModelList(allowed); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
@@ -444,13 +491,31 @@ type apiKeyUpdateRequest struct {
 	// extraModels it clears the groups and becomes the extras; [] allows every
 	// model.
 	AllowedModels *[]string `json:"allowedModels,omitempty"`
+	// Expect holds the values the client loaded. When a sent one no longer
+	// matches the stored key the update is refused with 409 code "conflict"
+	// and nothing is written.
+	Expect *apiKeyExpect `json:"expect,omitempty"`
+	// Reason (at most 500 characters) is recorded on the update event.
+	Reason *string `json:"reason,omitempty"`
+}
+
+// apiKeyExpect is the "expect" object of a key update. Its fields mirror
+// apikey.UpdateExpect one to one, so it converts directly.
+type apiKeyExpect struct {
+	Name            *string  `json:"name,omitempty"`
+	Enabled         *bool    `json:"enabled,omitempty"`
+	ExpiresAt       *int64   `json:"expiresAt,omitempty"`
+	TokenLimit      *int64   `json:"tokenLimit,omitempty"`
+	CreditLimit     *float64 `json:"creditLimit,omitempty"`
+	RequestLimit    *int64   `json:"requestLimit,omitempty"`
+	ResetPolicy     *string  `json:"resetPolicy,omitempty"`
+	EnforcementMode *string  `json:"enforcementMode,omitempty"`
 }
 
 func (h *Handler) apiUpdateApiKey(w http.ResponseWriter, r *http.Request, id string) {
 	var req apiKeyUpdateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"error": "Invalid JSON"})
+		writeAdminDecodeError(w, err)
 		return
 	}
 
@@ -461,6 +526,14 @@ func (h *Handler) apiUpdateApiKey(w http.ResponseWriter, r *http.Request, id str
 			ResetPolicy: req.ResetPolicy, EnforcementMode: req.EnforcementMode,
 			ModelGroups: req.ModelGroups, ExtraModels: req.ExtraModels,
 			AllowedModels: req.AllowedModels,
+			By:            adminMeta(r),
+		}
+		if req.Expect != nil {
+			exp := apikey.UpdateExpect(*req.Expect)
+			in.Expect = &exp
+		}
+		if req.Reason != nil {
+			in.Reason = *req.Reason
 		}
 		if req.ExpiresAt != nil {
 			if *req.ExpiresAt <= 0 {
@@ -472,23 +545,31 @@ func (h *Handler) apiUpdateApiKey(w http.ResponseWriter, r *http.Request, id str
 		}
 		rec, err := h.keys.Update(id, in)
 		if err != nil {
-			if err == apikey.ErrNotFound {
-				w.WriteHeader(http.StatusNotFound)
-				json.NewEncoder(w).Encode(map[string]string{"error": "API key not found"})
-				return
-			}
-			if errors.Is(err, apikey.ErrWouldUnrestrict) {
-				writeModelGroupError(w, err)
-				return
-			}
-			w.WriteHeader(http.StatusBadRequest)
-			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			h.writeApiKeyError(w, id, err, http.StatusBadRequest)
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"success": true,
-			"apiKey":  toApiKeyViewRecord(rec, h.keys.HasPortalToken(id)),
+			"apiKey":  h.keyView(rec, h.keys.HasPortalToken(id)),
 		})
+		return
+	}
+
+	// The config-file fallback has no history and no transaction, so expect
+	// and reason are not applied to it; its limits are still checked.
+	var tokens, requests int64
+	var credits float64
+	if req.TokenLimit != nil {
+		tokens = *req.TokenLimit
+	}
+	if req.CreditLimit != nil {
+		credits = *req.CreditLimit
+	}
+	if req.RequestLimit != nil {
+		requests = *req.RequestLimit
+	}
+	if err := apikey.CheckLimits(tokens, credits, requests); err != nil {
+		h.writeApiKeyError(w, id, err, http.StatusBadRequest)
 		return
 	}
 
@@ -564,7 +645,7 @@ func (h *Handler) apiUpdateApiKey(w http.ResponseWriter, r *http.Request, id str
 
 func (h *Handler) apiDeleteApiKey(w http.ResponseWriter, r *http.Request, id string) {
 	if h.keys != nil {
-		if err := h.keys.Delete(id); err != nil {
+		if err := h.keys.Delete(id, adminMeta(r)); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 			return
@@ -582,13 +663,12 @@ func (h *Handler) apiDeleteApiKey(w http.ResponseWriter, r *http.Request, id str
 
 func (h *Handler) apiResetApiKeyUsage(w http.ResponseWriter, r *http.Request, id string) {
 	if h.keys != nil {
-		rec, err := h.keys.ResetUsage(id)
+		rec, err := h.keys.ResetUsage(id, adminMeta(r))
 		if err != nil {
-			w.WriteHeader(http.StatusNotFound)
-			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			h.writeApiKeyError(w, id, err, http.StatusInternalServerError)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "apiKey": toApiKeyViewRecord(rec, h.keys.HasPortalToken(id))})
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "apiKey": h.keyView(rec, h.keys.HasPortalToken(id))})
 		return
 	}
 	if err := config.ResetApiKeyUsage(id); err != nil {
@@ -606,7 +686,7 @@ func (h *Handler) apiRotateApiKey(w http.ResponseWriter, r *http.Request, id str
 		json.NewEncoder(w).Encode(map[string]string{"error": "key store unavailable"})
 		return
 	}
-	rec, secret, err := h.keys.Rotate(id)
+	rec, secret, err := h.keys.Rotate(id, adminMeta(r))
 	if err != nil {
 		w.WriteHeader(http.StatusNotFound)
 		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
@@ -614,8 +694,149 @@ func (h *Handler) apiRotateApiKey(w http.ResponseWriter, r *http.Request, id str
 	}
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"success": true, "id": rec.Key.ID, "key": secret,
-		"apiKey": toApiKeyViewRecord(rec, h.keys.HasPortalToken(id)),
+		"apiKey": h.keyView(rec, h.keys.HasPortalToken(id)),
 	})
+}
+
+// writeApiKeyJSON answers with status and v as JSON.
+func writeApiKeyJSON(w http.ResponseWriter, status int, v interface{}) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// isApiKeyIDPath reports whether an admin path is /api-keys/{id} with a
+// non-empty id and nothing after it.
+func isApiKeyIDPath(path string) bool {
+	id, ok := strings.CutPrefix(path, "/api-keys/")
+	return ok && id != "" && !strings.Contains(id, "/")
+}
+
+// adminMeta is what an admin write records about its caller.
+func adminMeta(r *http.Request) apikey.AdminMeta {
+	return apikey.AdminMeta{IP: clientIP(r)}
+}
+
+// writeApiKeyError answers a refused key-store write. Typed refusals get
+// their status and machine code; anything else gets fallback and the error
+// text. id is the key the write targeted ("" for creates); a conflict carries
+// that key's current view so the client can reload it.
+func (h *Handler) writeApiKeyError(w http.ResponseWriter, id string, err error, fallback int) {
+	var limit *apikey.LimitError
+	var conflict *apikey.ConflictError
+	var refused *apikey.AdminError
+	switch {
+	case errors.As(err, &limit):
+		writeApiKeyJSON(w, http.StatusBadRequest, map[string]string{
+			"error": err.Error(), "code": "invalid_limit", "field": limit.Field,
+		})
+	case errors.As(err, &conflict):
+		body := map[string]interface{}{"error": err.Error(), "code": "conflict", "fields": nonNilStrings(conflict.Fields)}
+		if h.keys != nil {
+			if rec, gerr := h.keys.Get(id); gerr == nil {
+				body["apiKey"] = h.keyView(rec, h.keys.HasPortalToken(id))
+			}
+		}
+		writeApiKeyJSON(w, http.StatusConflict, body)
+	case errors.As(err, &refused):
+		writeApiKeyJSON(w, refused.Status, map[string]string{"error": err.Error(), "code": refused.Code})
+	case errors.Is(err, apikey.ErrNotFound):
+		writeApiKeyJSON(w, http.StatusNotFound, map[string]string{"error": "API key not found"})
+	case errors.Is(err, apikey.ErrWouldUnrestrict):
+		writeModelGroupError(w, err)
+	default:
+		writeApiKeyJSON(w, fallback, map[string]string{"error": err.Error()})
+	}
+}
+
+// decodeFieldCodes maps a request field whose JSON value has the wrong type
+// (a fraction for an integer limit, a number too large to hold, a string for
+// a number) onto the code a value out of range in that field gets.
+var decodeFieldCodes = map[string]string{
+	"tokenLimit":   "invalid_limit",
+	"creditLimit":  "invalid_limit",
+	"requestLimit": "invalid_limit",
+	"amount":       apikey.CodeInvalidAmount,
+	"kind":         apikey.CodeInvalidKind,
+	"opId":         apikey.CodeInvalidOpID,
+}
+
+// writeAdminDecodeError answers a key admin body that did not decode.
+func writeAdminDecodeError(w http.ResponseWriter, err error) {
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		if code, ok := decodeFieldCodes[typeErr.Field]; ok {
+			body := map[string]string{"error": typeErr.Field + " has an invalid value", "code": code}
+			if code == "invalid_limit" {
+				body["field"] = typeErr.Field
+			}
+			writeApiKeyJSON(w, http.StatusBadRequest, body)
+			return
+		}
+	}
+	writeApiKeyJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
+}
+
+// apiKeyGrantRequest is the POST /api-keys/{id}/quota-grant body.
+type apiKeyGrantRequest struct {
+	Kind   string  `json:"kind"`
+	Amount float64 `json:"amount"`
+	Reason string  `json:"reason"`
+	OpID   string  `json:"opId"`
+}
+
+// apiGrantApiKeyQuota POST /admin/api/api-keys/{id}/quota-grant adds to one
+// limit of a key that never resets. A repeated opId replays the first grant.
+func (h *Handler) apiGrantApiKeyQuota(w http.ResponseWriter, r *http.Request, id string) {
+	if h.keys == nil {
+		writeKeyStoreUnavailable(w)
+		return
+	}
+	var req apiKeyGrantRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeAdminDecodeError(w, err)
+		return
+	}
+	res, err := h.keys.Grant(id, apikey.GrantInput{
+		Kind: req.Kind, Amount: req.Amount, Reason: req.Reason, OpID: req.OpID, By: adminMeta(r),
+	})
+	if err != nil {
+		h.writeApiKeyError(w, id, err, http.StatusInternalServerError)
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success":  true,
+		"apiKey":   h.keyView(res.Record, h.keys.HasPortalToken(id)),
+		"event":    res.Event,
+		"replayed": res.Replayed,
+	})
+}
+
+// apiListApiKeyEvents GET /admin/api/api-keys/{id}/events?limit=&before=
+// returns the key's admin history newest first. It works for a deleted key.
+func (h *Handler) apiListApiKeyEvents(w http.ResponseWriter, r *http.Request, id string) {
+	if h.keys == nil {
+		writeKeyStoreUnavailable(w)
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	var before int64
+	if v := r.URL.Query().Get("before"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			writeApiKeyJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "before must be an event id", "code": "invalid_cursor",
+			})
+			return
+		}
+		before = n
+	}
+	events, hasMore, err := h.keys.ListAdminEvents(id, limit, before)
+	if err != nil {
+		writeApiKeyJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]interface{}{"events": events, "hasMore": hasMore})
 }
 
 func (h *Handler) apiCreatePortalToken(w http.ResponseWriter, r *http.Request, id string) {

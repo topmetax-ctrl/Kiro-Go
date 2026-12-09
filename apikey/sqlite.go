@@ -188,6 +188,23 @@ CREATE TABLE IF NOT EXISTS model_groups (
   updated_at INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_model_groups_name ON model_groups(name COLLATE NOCASE);
+
+-- Admin history of keys. No foreign key: a key's history outlives the key.
+CREATE TABLE IF NOT EXISTS api_key_admin_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  key_id TEXT NOT NULL,
+  ts INTEGER NOT NULL,
+  action TEXT NOT NULL,
+  changes TEXT NOT NULL DEFAULT '{}',
+  limit_kind TEXT NOT NULL DEFAULT '',
+  amount REAL NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '',
+  actor TEXT NOT NULL DEFAULT 'admin',
+  ip TEXT NOT NULL DEFAULT '',
+  op_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_key_admin_events_key ON api_key_admin_events(key_id, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_key_admin_events_op ON api_key_admin_events(op_id) WHERE op_id IS NOT NULL;
 `
 
 // Service is the API-key domain store. It is safe for concurrent use.

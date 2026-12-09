@@ -241,6 +241,8 @@ type CreateInput struct {
 	ModelGroups   []string
 	ExtraModels   []string
 	AllowedModels []string
+	// By is recorded on the key's create event.
+	By AdminMeta
 }
 
 // UpdateInput is a sparse admin patch. Nil pointer means "leave unchanged".
@@ -262,6 +264,26 @@ type UpdateInput struct {
 	ModelGroups   *[]string
 	ExtraModels   *[]string
 	AllowedModels *[]string
+	// Expect, when set, holds the values the caller loaded; the update is
+	// refused with *ConflictError when a set one no longer matches.
+	Expect *UpdateExpect
+	// Reason (at most 500 characters) and By are recorded on the update event.
+	Reason string
+	By     AdminMeta
+}
+
+// UpdateExpect holds the values an admin client loaded before editing a key.
+// A nil field is not compared. ExpiresAt is unix seconds, 0 for no expiry.
+// Usage counters are never compared.
+type UpdateExpect struct {
+	Name            *string
+	Enabled         *bool
+	ExpiresAt       *int64
+	TokenLimit      *int64
+	CreditLimit     *float64
+	RequestLimit    *int64
+	ResetPolicy     *string
+	EnforcementMode *string
 }
 
 // ListQuery filters and pages the admin key list.
@@ -272,9 +294,12 @@ type ListQuery struct {
 	Usage  string // high|never|recent
 	// ModelGroup keeps only keys that hold this model group id.
 	ModelGroup string
-	Sort       string
-	Offset     int
-	Limit      int
+	// Mode is fixed (some limit, never resets), recurring (some limit, resets
+	// each period) or unlimited (no limit).
+	Mode   string
+	Sort   string
+	Offset int
+	Limit  int
 }
 
 // LegacyKey is the config.json shape imported on startup.

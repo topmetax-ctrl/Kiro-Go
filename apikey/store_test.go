@@ -1,6 +1,7 @@
 package apikey
 
 import (
+	"errors"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -38,7 +39,7 @@ func TestCreateLookupRotateDelete(t *testing.T) {
 		t.Fatalf("masked leaked plaintext")
 	}
 
-	rotated, newSecret, err := s.Rotate(rec.Key.ID)
+	rotated, newSecret, err := s.Rotate(rec.Key.ID, AdminMeta{})
 	if err != nil {
 		t.Fatalf("rotate: %v", err)
 	}
@@ -52,7 +53,7 @@ func TestCreateLookupRotateDelete(t *testing.T) {
 		t.Fatalf("new secret: %v", err)
 	}
 
-	if err := s.Delete(rec.Key.ID); err != nil {
+	if err := s.Delete(rec.Key.ID, AdminMeta{}); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	if _, err := s.Get(rec.Key.ID); err != ErrNotFound {
@@ -417,16 +418,31 @@ func TestListFiltersAndPagination(t *testing.T) {
 	}
 }
 
+// Reset clears the current period of a key that resets each period and
+// keeps its lifetime count; a lifetime key is refused and keeps its usage.
 func TestResetUsage(t *testing.T) {
 	s := testService(t)
-	rec, _, _ := s.Create(CreateInput{Name: "r", Enabled: true})
+	rec, _, _ := s.Create(CreateInput{Name: "r", Enabled: true, ResetPolicy: ResetMonthly})
 	_ = s.Commit(rec.Key.ID, CommitInput{Outcome: OutcomeSuccess, InputTokens: 7})
-	got, err := s.ResetUsage(rec.Key.ID)
+	got, err := s.ResetUsage(rec.Key.ID, AdminMeta{})
 	if err != nil {
 		t.Fatalf("reset: %v", err)
 	}
 	if got.Usage.TotalTokens != 0 || got.Usage.RequestsTotal != 0 {
 		t.Fatalf("not zeroed %+v", got.Usage)
+	}
+	if life, _ := s.loadUsage(rec.Key.ID, PeriodLifetime); life.TotalTokens != 7 || life.RequestsTotal != 1 {
+		t.Fatalf("lifetime row cleared %+v", life)
+	}
+
+	life, _, _ := s.Create(CreateInput{Name: "l", Enabled: true})
+	_ = s.Commit(life.Key.ID, CommitInput{Outcome: OutcomeSuccess, InputTokens: 7})
+	var refused *AdminError
+	if _, err := s.ResetUsage(life.Key.ID, AdminMeta{}); !errors.As(err, &refused) || refused.Code != CodeResetLifetime {
+		t.Fatalf("lifetime reset: %v", err)
+	}
+	if got, _ := s.Get(life.Key.ID); got.Usage.TotalTokens != 7 || got.Usage.RequestsTotal != 1 {
+		t.Fatalf("refused reset changed usage %+v", got.Usage)
 	}
 }
 

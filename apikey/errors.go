@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // Sentinel errors for repository / service control flow.
@@ -63,6 +64,40 @@ func (e *UnknownKeysError) Error() string {
 }
 
 func (e *UnknownKeysError) Unwrap() error { return ErrInvalidInput }
+
+// LimitError refuses a token, credit or request limit outside 0..MaxLimit, or
+// a credit limit that is not a finite number. Field names the request field
+// (tokenLimit, creditLimit or requestLimit). It wraps ErrInvalidInput.
+type LimitError struct {
+	Field string
+}
+
+func (e *LimitError) Error() string {
+	return fmt.Sprintf("%s must be a number from 0 to 1e15 (0 means no limit)", e.Field)
+}
+
+func (e *LimitError) Unwrap() error { return ErrInvalidInput }
+
+// ConflictError refuses an update whose expected values no longer match the
+// stored key: it changed since the caller loaded it. Fields lists the
+// differing fields in a fixed order. Nothing was written.
+type ConflictError struct {
+	Fields []string
+}
+
+func (e *ConflictError) Error() string {
+	return "the API key was changed since it was loaded: " + strings.Join(e.Fields, ", ")
+}
+
+// AdminError is an admin write refused for a reason the admin API reports
+// with a machine code. Status is the HTTP status to answer with.
+type AdminError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *AdminError) Error() string { return e.Message }
 
 // AuthError is returned by Authenticate / OpenSession. Status and Code match
 // the existing /v1 Claude and OpenAI envelopes.

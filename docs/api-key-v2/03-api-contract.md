@@ -36,7 +36,11 @@ Unchanged paths and existing JSON field names. Additive fields on `apiKey` view:
 `requestsSuccess`, `requestsFailed`, `requestsCancelled`, `requestsRejected`,
 `requestsAttempted`, `requestsQuotaConsumed`,
 `tokenEnforcement` and `creditEnforcement` (`"soft"` or `"strict"`, following
-`enforcementMode`), `requestEnforcement` (`"reserved"` or `"none"`).
+`enforcementMode`), `requestEnforcement` (`"reserved"` or `"none"`),
+`periodEnd` (unix seconds; `0` for a key that never resets) and
+`lifetimeUsage` `{tokens, credits, requests}` (all periods together; equal to
+the usage fields for a lifetime key; left out when the lifetime row cannot be
+read).
 
 `enforcementMode=soft` (the default) checks token and credit limits against
 what earlier requests used, so requests in flight may overrun them a little.
@@ -58,6 +62,17 @@ for.
 | POST | `/admin/api/api-keys/batch` | `{count,name?,…quota}` → `{success,count,keys:[{id,name,key,apiKey}]}` once; `count` 1–100 |
 | POST | `/admin/api/api-keys/{id}/portal-token` | `{success,token,url,expiresAt}` once |
 | DELETE | `/admin/api/api-keys/{id}/portal-token` | `{success:true}` |
+| POST | `/admin/api/api-keys/{id}/quota-grant` | `{kind:"credits"\|"tokens"\|"requests", amount, reason?, opId}` → `{success, apiKey, event, replayed}`; lifetime keys with that limit set only |
+| GET | `/admin/api/api-keys/{id}/events?limit&before` | `{events:[{id, ts, action, changes, kind, amount, reason, actor, ip}], hasMore}` newest first; works for a deleted key |
+| POST | `/admin/api/api-keys/{id}/reset-usage` | `{success, apiKey}`; clears the current period of a periodic key only |
+
+Admin key error codes (`{error, code}`): `invalid_limit` (400, with
+`field`), `invalid_reason` (400), `invalid_kind`, `invalid_amount`,
+`invalid_op_id` (400), `invalid_cursor` (400, events), `conflict` (409, with
+`fields` and the current `apiKey`), `op_conflict`, `limit_not_set`,
+`periodic_key`, `reset_lifetime` (409). Details, event `changes` and the
+`api_key_admin_events` table are in
+[09-api-reference.md](09-api-reference.md#limits-quota-grants-and-admin-history).
 
 ### Pricing routes
 
@@ -77,11 +92,15 @@ for.
 
 List query: `q`, `status` (`active|disabled|expired|exhausted`), `quota`
 (`unlimited|credits|tokens|requests`), `usage` (`high|never|recent`),
+`mode` (`fixed|recurring|unlimited`), `modelGroup`,
 `sort` (`created_desc` default, `name`, `last_used`, `usage`), `offset`, `limit`
 (default 50, max 200). Empty query still returns `{apiKeys,total}`.
 
 Create/update accept optional `requestLimit`, `expiresAt` (unix seconds),
-`resetPolicy`, `enforcementMode`.
+`resetPolicy`, `enforcementMode`. Limits are 0 to 1e15 (`tokenLimit` and
+`requestLimit` integers, `creditLimit` finite); 0 means no limit. Update
+writes only the fields it is sent and accepts optional `expect` (values the
+client loaded; a stale one is `409 conflict`, nothing written) and `reason`.
 
 ## Portal
 

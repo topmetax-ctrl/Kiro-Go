@@ -3678,6 +3678,12 @@ func (h *Handler) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/api-keys/") && strings.HasSuffix(path, "/reset-usage") && r.Method == "POST":
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/api-keys/"), "/reset-usage")
 		h.apiResetApiKeyUsage(w, r, id)
+	case strings.HasPrefix(path, "/api-keys/") && strings.HasSuffix(path, "/quota-grant") && r.Method == "POST":
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/api-keys/"), "/quota-grant")
+		h.apiGrantApiKeyQuota(w, r, id)
+	case strings.HasPrefix(path, "/api-keys/") && strings.HasSuffix(path, "/events") && r.Method == "GET":
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/api-keys/"), "/events")
+		h.apiListApiKeyEvents(w, r, id)
 	case strings.HasPrefix(path, "/api-keys/") && strings.HasSuffix(path, "/rotate") && r.Method == "POST":
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/api-keys/"), "/rotate")
 		h.apiRotateApiKey(w, r, id)
@@ -3687,11 +3693,13 @@ func (h *Handler) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/api-keys/") && strings.HasSuffix(path, "/portal-token") && r.Method == "DELETE":
 		id := strings.TrimSuffix(strings.TrimPrefix(path, "/api-keys/"), "/portal-token")
 		h.apiDeletePortalToken(w, r, id)
-	case strings.HasPrefix(path, "/api-keys/") && r.Method == "GET":
+	// A key id never holds "/", so a sub-path with an unmatched method
+	// (PUT .../quota-grant, DELETE .../events) is not taken for a key id.
+	case isApiKeyIDPath(path) && r.Method == "GET":
 		h.apiGetApiKey(w, r, strings.TrimPrefix(path, "/api-keys/"))
-	case strings.HasPrefix(path, "/api-keys/") && r.Method == "PUT":
+	case isApiKeyIDPath(path) && r.Method == "PUT":
 		h.apiUpdateApiKey(w, r, strings.TrimPrefix(path, "/api-keys/"))
-	case strings.HasPrefix(path, "/api-keys/") && r.Method == "DELETE":
+	case isApiKeyIDPath(path) && r.Method == "DELETE":
 		h.apiDeleteApiKey(w, r, strings.TrimPrefix(path, "/api-keys/"))
 	case path == "/model-groups" && r.Method == "GET":
 		h.apiListModelGroups(w, r)

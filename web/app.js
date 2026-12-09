@@ -182,7 +182,7 @@
     renderApiKeys();
     renderModelGroupsViews();
     renderPricing();
-    syncApiKeyCreditHelper();
+    refreshApiKeyDialogs();
     // Inline stats and any expanded detail panels are innerHTML-built, so they
     // need an explicit re-render to pick up the new locale.
     renderProviderInlineStats();
@@ -2513,7 +2513,7 @@
   });
   const groupModelPicker = makeModelPicker('modelGroupForm', (p, total) =>
     t('apiKeys.modelsCount', p.checked.size, total));
-  let apiKeysQuery = { q: '', status: '', quota: '', usage: '', modelGroup: '', sort: 'created_desc', offset: 0, limit: 50 };
+  let apiKeysQuery = { q: '', status: '', mode: '', quota: '', usage: '', modelGroup: '', sort: 'created_desc', offset: 0, limit: 50 };
   // Keys ticked in the list, id -> { name, open }. Kept across paging and
   // filtering so a bulk change can gather keys from several pages. The name
   // labels a refusal; `open` (the key allows every model) drives the bulk
@@ -2712,6 +2712,7 @@
       const params = new URLSearchParams();
       if (q.q) params.set('q', q.q);
       if (q.status) params.set('status', q.status);
+      if (q.mode) params.set('mode', q.mode);
       if (q.quota) params.set('quota', q.quota);
       if (q.usage) params.set('usage', q.usage);
       if (q.modelGroup) params.set('modelGroup', q.modelGroup);
@@ -2777,27 +2778,6 @@
     return (Number(n) || 0).toLocaleString(appLocale(), { maximumFractionDigits: 4 });
   }
 
-  function usageBar(used, limit) {
-    if (!limit || limit <= 0) return '';
-    const ratio = Math.max(0, Math.min(1, used / limit));
-    const pct = (ratio * 100).toFixed(1);
-    let color = '#3b82f6';
-    if (ratio >= 0.95) color = '#ef4444';
-    else if (ratio >= 0.8) color = '#f59e0b';
-    return '<div style="height:6px;background:rgba(127,127,127,0.2);border-radius:3px;overflow:hidden;margin-top:4px;">' +
-      '<div style="height:100%;width:' + pct + '%;background:' + color + ';transition:width 0.3s;"></div>' +
-      '</div>';
-  }
-
-  function usageLine(label, used, limit, options) {
-    options = options || {};
-    const fmt = options.fmt || formatNumber;
-    if (!limit || limit <= 0) {
-      return '<div class="text-xs muted-text">' + escapeHtml(label) + ': ' + escapeHtml(fmt(used)) + ' / ' + escapeHtml(t('apiKeys.unlimited')) + '</div>';
-    }
-    return '<div class="text-xs muted-text">' + escapeHtml(label) + ': ' + escapeHtml(fmt(used)) + ' / ' + escapeHtml(fmt(limit)) + '</div>' + usageBar(used, limit);
-  }
-
   function apiKeyStatusBadge(item) {
     const st = item.status || (item.enabled ? 'active' : 'disabled');
     const map = { active: 'apiKeys.statusActive', disabled: 'apiKeys.statusDisabled', expired: 'apiKeys.statusExpired', exhausted: 'apiKeys.statusExhausted' };
@@ -2805,33 +2785,166 @@
     return '<span class="' + cls + '">' + escapeHtml(t(map[st] || 'apiKeys.statusActive')) + '</span>';
   }
 
-  function apiKeyQuotaLabel(item) {
-    const parts = [];
-    if (item.creditLimit > 0) parts.push(t('apiKeys.credits'));
-    if (item.tokenLimit > 0) parts.push(t('apiKeys.rawTokens'));
-    if (item.requestLimit > 0) parts.push(t('apiKeys.requests'));
-    return parts.length ? parts.join(' + ') : t('apiKeys.unlimited');
+  // ---- Quota of a key ----
+  // The three limit kinds a key can hold at once, in display order. Each names
+  // the view fields it is read from, its row in the key form and its quick-fill
+  // amounts (absolute in the key form, top-ups in the add-quota dialog).
+  const API_KEY_LIMIT_KINDS = [
+    {
+      kind: 'credits', limit: 'creditLimit', used: 'creditsUsed', remaining: 'creditsRemaining', integer: false,
+      labelKey: 'apiKeys.credits', unitKey: 'apiKeys.unitCredits', input: 'apiKeyForm_creditLimit', check: 'apiKeyForm_creditOn',
+      presets: [1e6, 5e6, 1e7, 5e7, 1e8, 5e8], grantPresets: [1e7, 5e7, 1e8]
+    },
+    {
+      kind: 'tokens', limit: 'tokenLimit', used: 'tokensUsed', remaining: 'tokensRemaining', integer: true,
+      labelKey: 'apiKeys.rawTokens', unitKey: 'apiKeys.unitTokens', input: 'apiKeyForm_tokenLimit', check: 'apiKeyForm_tokenOn',
+      presets: [5e6, 1e7, 5e7, 1e8, 2e8, 1e9, 2e9], grantPresets: [1e7, 5e7, 1e8]
+    },
+    {
+      kind: 'requests', limit: 'requestLimit', used: 'requestsCount', remaining: 'requestsRemaining', integer: true,
+      labelKey: 'apiKeys.requests', unitKey: 'apiKeys.unitRequests', input: 'apiKeyForm_requestLimit', check: 'apiKeyForm_requestOn',
+      presets: [100, 1000, 5000, 10000], grantPresets: [1000, 5000, 10000]
+    }
+  ];
+  // The largest limit the server accepts for any kind.
+  const API_KEY_LIMIT_MAX = 1e15;
+  const API_KEY_PERIODS = ['daily', 'weekly', 'monthly'];
+  const API_KEY_MODE_LABELS = { fixed: 'apiKeys.modeFixed', recurring: 'apiKeys.modeRecurring', unlimited: 'apiKeys.modeUnlimited' };
+  const API_KEY_MODE_HINTS = { fixed: 'apiKeys.modeFixedHint', recurring: 'apiKeys.modeRecurringHint', unlimited: 'apiKeys.modeUnlimitedHint' };
+  const API_KEY_PERIOD_LABELS = { daily: 'apiKeys.modeDaily', weekly: 'apiKeys.modeWeekly', monthly: 'apiKeys.modeMonthly' };
+
+  function apiKeyLimitSpec(kind) {
+    return API_KEY_LIMIT_KINDS.find(s => s.kind === kind) || null;
+  }
+  // apiKeyPolicy reads a key's reset policy; an empty one is the lifetime default.
+  function apiKeyPolicy(item) {
+    const p = item && item.resetPolicy;
+    return API_KEY_PERIODS.includes(p) ? p : 'lifetime';
+  }
+  // apiKeyMode is what the page calls a key's quota, derived from its data (no
+  // stored type): no limit of any kind is unlimited; otherwise a lifetime
+  // policy makes it fixed and a daily, weekly or monthly one recurring.
+  function apiKeyMode(item) {
+    if (!item || !API_KEY_LIMIT_KINDS.some(s => Number(item[s.limit]) > 0)) return 'unlimited';
+    return apiKeyPolicy(item) === 'lifetime' ? 'fixed' : 'recurring';
+  }
+  function apiKeyModeLabel(item) {
+    const mode = apiKeyMode(item);
+    return t(mode === 'recurring' ? API_KEY_PERIOD_LABELS[apiKeyPolicy(item)] : API_KEY_MODE_LABELS[mode]);
+  }
+  // apiKeyLimitRows lists the limits a key has set, each with what its counter
+  // has used (the current period for a recurring key) and what is left.
+  function apiKeyLimitRows(item) {
+    if (!item) return [];
+    return API_KEY_LIMIT_KINDS.filter(s => Number(item[s.limit]) > 0).map(s => {
+      const limit = Number(item[s.limit]);
+      const used = Number(item[s.used]) || 0;
+      const left = item[s.remaining];
+      const remaining = left != null && isFinite(left) ? Math.max(0, Number(left)) : Math.max(0, limit - used);
+      return { spec: s, limit, used, remaining };
+    });
+  }
+  // formatQuotaPct writes the share of a limit used as a whole percent, rounded
+  // down so a key reads 100% only once it is out; "<1" keeps a key that has
+  // started from reading 0.
+  function formatQuotaPct(used, limit) {
+    const p = limit > 0 ? used / limit * 100 : 0;
+    if (p > 0 && p < 1) return '<1';
+    return String(Math.floor(p));
+  }
+  // One limit as "12.3K / 50.0M credits · 49.9M left · 0%", compact or exact.
+  function apiKeyQuotaLineText(row, fmt) {
+    return t('apiKeys.quotaLine', fmt(row.used), fmt(row.limit), t(row.spec.unitKey), fmt(row.remaining),
+      formatQuotaPct(row.used, row.limit));
+  }
+  // The same text as HTML that wraps only between its " · " parts, so a narrow
+  // column breaks a line into whole pieces instead of splitting a figure.
+  function apiKeyQuotaPiecesHtml(text) {
+    const pieces = String(text).split(' · ');
+    return pieces.map((p, i) => '<span class="ak-nowrap">' + escapeHtml(p + (i < pieces.length - 1 ? ' ·' : '')) + '</span>').join(' ');
+  }
+  function apiKeyQuotaBar(used, limit) {
+    const ratio = limit > 0 ? Math.max(0, Math.min(1, used / limit)) : 0;
+    const level = ratio >= 0.95 ? ' is-full' : ratio >= 0.8 ? ' is-high' : '';
+    return '<span class="ak-bar" aria-hidden="true"><span class="ak-bar-fill' + level + '" style="width:' +
+      (ratio * 100).toFixed(1) + '%"></span></span>';
   }
 
-  function apiKeyUsedLabel(item, fmt) {
-    fmt = fmt || formatNumber;
-    if (item.creditLimit > 0) return fmt(item.creditsUsed || 0) + ' / ' + fmt(item.creditLimit);
-    if (item.tokenLimit > 0) return fmt(item.tokensUsed || 0) + ' / ' + fmt(item.tokenLimit);
-    if (item.requestLimit > 0) return fmt(item.requestsCount || 0) + ' / ' + fmt(item.requestLimit);
-    return fmt(item.tokensUsed || 0);
+  // Keys whose quota cell shows full figures instead of K/M/B/T. The cell is a
+  // button that flips this, so touch screens, which have no tooltip, can still
+  // read the exact numbers.
+  const apiKeyQuotaExact = new Set();
+  // The quota cell: the mode (with the next reset of a recurring key), then one
+  // line and bar per limit that is set; an unlimited key shows its token use.
+  function apiKeyQuotaCellHtml(item) {
+    const exact = apiKeyQuotaExact.has(item.id);
+    const fmt = exact ? formatExact : formatNumber;
+    const rows = apiKeyLimitRows(item);
+    const periodEnd = apiKeyMode(item) === 'recurring' ? Number(item.periodEnd) || 0 : 0;
+    let head = '<span class="ak-quota-mode">' + escapeHtml(apiKeyModeLabel(item)) + '</span>';
+    if (periodEnd > 0) {
+      head += '<span class="ak-quota-reset">' +
+        escapeHtml(t('apiKeys.nextReset', exact ? fmtUnixLocal(periodEnd) : fmtUnixShort(periodEnd))) + '</span>';
+    }
+    const unlimitedLine = f => t('apiKeys.quotaUnlimitedUsed', f(item.tokensUsed || 0));
+    const lines = rows.length
+      ? rows.map(r => '<span class="ak-quota-line">' + apiKeyQuotaPiecesHtml(apiKeyQuotaLineText(r, fmt)) + '</span>' + apiKeyQuotaBar(r.used, r.limit))
+      : ['<span class="ak-quota-line">' + apiKeyQuotaPiecesHtml(unlimitedLine(fmt)) + '</span>'];
+    const tip = rows.length ? rows.map(r => apiKeyQuotaLineText(r, formatExact)) : [unlimitedLine(formatExact)];
+    if (periodEnd > 0) tip.push(t('apiKeys.nextReset', fmtUnixLocal(periodEnd)));
+    tip.push(t(exact ? 'apiKeys.quotaExactHide' : 'apiKeys.quotaExactShow'));
+    return '<button type="button" class="ak-quota-btn' + (exact ? ' is-exact' : '') + '" data-apikey-action="quota" data-id="' +
+      escapeAttr(item.id || '') + '" aria-expanded="' + exact + '" title="' + escapeAttr(tip.join('\n')) + '">' +
+      '<span class="ak-quota-head">' + head + '</span>' + lines.join('') + '</button>';
   }
 
-  function apiKeyRemainLabel(item, fmt) {
-    fmt = fmt || formatNumber;
-    if (item.creditsRemaining != null) return fmt(item.creditsRemaining);
-    if (item.tokensRemaining != null) return fmt(item.tokensRemaining);
-    if (item.requestsRemaining != null) return fmt(item.requestsRemaining);
-    return '—';
+  // ---- Dates in the app's language ----
+  // toLocaleString follows the browser's language and prints seconds. Table
+  // cells use short forms in the language picked in the app instead, with the
+  // full moment in their title.
+  const dateFormatters = {};
+  function dateFormatter(kind) {
+    const loc = appLocale();
+    const key = (loc || '') + '|' + kind;
+    if (!dateFormatters[key]) {
+      const opts = kind === 'date' ? { day: '2-digit', month: '2-digit', year: 'numeric' }
+        : kind === 'time-s' ? { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }
+        : { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+      dateFormatters[key] = new Intl.DateTimeFormat(loc, opts);
+    }
+    return dateFormatters[key];
   }
-
+  // fmtDayMonth writes day and month in the locale's order ("08/12", "12/08"),
+  // with the year when asked ("08/12/2026", "2026/12/08").
+  function fmtDayMonth(d, withYear) {
+    const parts = dateFormatter('date').formatToParts(d);
+    const y = parts.findIndex(p => p.type === 'year');
+    if (withYear || y < 0) return parts.map(p => p.value).join('');
+    const sep = y === parts.length - 1 ? y - 1 : y + 1;
+    return parts.filter((p, i) => i !== y && !(i === sep && p.type === 'literal')).map(p => p.value).join('').trim();
+  }
+  function unixToDate(sec) {
+    const n = Number(sec);
+    if (!(n > 0)) return null;
+    const d = new Date(n * 1000);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  // fmtUnixLocal writes the full moment, "08/12/2026 21:27:05", for titles and
+  // messages.
   function fmtUnixLocal(sec) {
-    if (!sec) return '—';
-    try { return new Date(sec * 1000).toLocaleString(); } catch (e) { return '—'; }
+    const d = unixToDate(sec);
+    return d ? fmtDayMonth(d, true) + ' ' + dateFormatter('time-s').format(d) : '—';
+  }
+  // fmtUnixShort writes a moment for a table cell, "08/12 21:27", with the year
+  // when it is not the current one.
+  function fmtUnixShort(sec) {
+    const d = unixToDate(sec);
+    return d ? fmtDayMonth(d, d.getFullYear() !== new Date().getFullYear()) + ' ' + dateFormatter('time').format(d) : '—';
+  }
+  // fmtUnixDate writes the day with its year, "28/12/2026".
+  function fmtUnixDate(sec) {
+    const d = unixToDate(sec);
+    return d ? fmtDayMonth(d, true) : '—';
   }
 
   // apiKeyModelScope reads which groups and individually ticked models a key
@@ -2878,39 +2991,52 @@
   function renderApiKeys() {
     const list = $('apiKeysList');
     if (!list) return;
+    closeApiKeyRowMenu(false);
     if (!apiKeysCache.length) {
-      list.innerHTML = '<tr><td colspan="12" class="muted-text" style="padding:0.75rem;">' + escapeHtml(t('apiKeys.empty')) + '</td></tr>';
+      list.innerHTML = '<tr><td colspan="8" class="muted-text" style="padding:0.75rem;">' + escapeHtml(t('apiKeys.empty')) + '</td></tr>';
       renderApiKeysPager();
       syncApiKeySelection();
       return;
     }
+    const dateTitle = sec => Number(sec) > 0 ? ' title="' + escapeAttr(fmtUnixLocal(sec)) + '"' : '';
     list.innerHTML = apiKeysCache.map(item => {
       const id = escapeAttr(item.id || '');
       const label = item.name || t('apiKeys.unnamed');
-      const name = escapeHtml(label);
       const warn = usageWarnClass(item);
+      const mode = apiKeyMode(item);
+      const toggleTip = item.enabled ? t('accounts.disable') : t('accounts.enable');
+      // One primary action per row: a fixed key gets more quota, a recurring
+      // key has its per-period limit adjusted in the edit form, an unlimited
+      // key needs neither. Everything else sits in the row menu.
+      let primary = '';
+      if (mode === 'fixed') {
+        primary = '<button class="btn btn-outline btn-sm" type="button" data-apikey-action="grant" data-id="' + id + '">' +
+          escapeHtml(t('apiKeys.actionGrant')) + '</button>';
+      } else if (mode === 'recurring') {
+        primary = '<button class="btn btn-outline btn-sm" type="button" data-apikey-action="edit" data-id="' + id + '">' +
+          escapeHtml(t('apiKeys.actionAdjust')) + '</button>';
+      }
       return '<tr data-apikey-id="' + id + '"' + (warn ? ' class="' + warn + '"' : '') + '>' +
         '<td class="ak-check-col"><input type="checkbox" data-apikey-select="1" data-id="' + id + '"' +
           (apiKeySelected.has(item.id) ? ' checked' : '') + ' aria-label="' + escapeAttr(t('apiKeys.selectKey', label)) + '" /></td>' +
-        '<td>' + name + apiKeyModelBadges(item) + '</td>' +
-        '<td class="font-mono text-xs">' + escapeHtml(item.keyMasked || '') + '</td>' +
-        '<td>' + apiKeyStatusBadge(item) + '</td>' +
-        '<td>' + escapeHtml(apiKeyQuotaLabel(item)) + '</td>' +
-        '<td title="' + escapeAttr(apiKeyUsedLabel(item, formatExact)) + '">' + escapeHtml(apiKeyUsedLabel(item)) + usageBar(primaryUsed(item), primaryLimit(item)) + '</td>' +
-        '<td title="' + escapeAttr(apiKeyRemainLabel(item, formatExact)) + '">' + escapeHtml(apiKeyRemainLabel(item)) + '</td>' +
-        '<td title="' + escapeAttr(formatExact(item.requestsCount || 0)) + '">' + escapeHtml(formatNumber(item.requestsCount || 0)) + '</td>' +
-        '<td class="text-xs">' + escapeHtml(fmtUnixLocal(item.lastUsedAt)) + '</td>' +
-        '<td class="text-xs">' + escapeHtml(fmtUnixLocal(item.expiresAt)) + '</td>' +
-        '<td class="text-xs">' + escapeHtml(fmtUnixLocal(item.createdAt)) + '</td>' +
-        '<td><div class="flex items-center gap-1" style="flex-wrap:wrap;">' +
-          '<label class="switch" title="' + escapeAttr(item.enabled ? t('accounts.disable') : t('accounts.enable')) + '">' +
-            '<input type="checkbox" data-apikey-action="toggle" data-id="' + id + '"' + (item.enabled ? ' checked' : '') + ' />' +
-            '<span class="slider"></span></label>' +
-          '<button class="btn btn-outline btn-sm" type="button" data-apikey-action="edit" data-id="' + id + '">' + escapeHtml(t('apiKeys.actionEdit')) + '</button>' +
-          '<button class="btn btn-outline btn-sm" type="button" data-apikey-action="rotate" data-id="' + id + '">' + escapeHtml(t('apiKeys.actionRotate')) + '</button>' +
-          '<button class="btn btn-outline btn-sm" type="button" data-apikey-action="portal" data-id="' + id + '">' + escapeHtml(t('apiKeys.actionPortal')) + '</button>' +
-          '<button class="btn btn-outline btn-sm" type="button" data-apikey-action="reset" data-id="' + id + '">' + escapeHtml(t('apiKeys.actionReset')) + '</button>' +
-          '<button class="btn btn-danger btn-sm" type="button" data-apikey-action="delete" data-id="' + id + '">' + escapeHtml(t('apiKeys.actionDelete')) + '</button>' +
+        '<td class="ak-key-cell"' + (item.createdAt ? ' title="' + escapeAttr(t('apiKeys.createdTitle', fmtUnixLocal(item.createdAt))) + '"' : '') + '>' +
+          '<button type="button" class="ak-key-name" data-apikey-action="edit" data-id="' + id + '">' + escapeHtml(label) + '</button>' +
+          '<span class="ak-key-masked">' + escapeHtml(item.keyMasked || '') + '</span>' +
+          apiKeyModelBadges(item) + '</td>' +
+        '<td><div class="ak-status-cell">' + apiKeyStatusBadge(item) +
+          '<label class="switch" title="' + escapeAttr(toggleTip) + '">' +
+            '<input type="checkbox" data-apikey-action="toggle" data-id="' + id + '"' + (item.enabled ? ' checked' : '') +
+              ' aria-label="' + escapeAttr(t('apiKeys.enableKey', label)) + '" />' +
+            '<span class="slider"></span></label></div></td>' +
+        '<td class="ak-quota-cell">' + apiKeyQuotaCellHtml(item) + '</td>' +
+        '<td class="num" title="' + escapeAttr(formatExact(item.requestsCount || 0)) + '">' + escapeHtml(formatNumber(item.requestsCount || 0)) + '</td>' +
+        '<td class="text-xs"' + dateTitle(item.lastUsedAt) + '>' + escapeHtml(fmtUnixShort(item.lastUsedAt)) + '</td>' +
+        '<td class="text-xs"' + dateTitle(item.expiresAt) + '>' + escapeHtml(fmtUnixDate(item.expiresAt)) + '</td>' +
+        '<td><div class="ak-row-actions">' + primary +
+          '<button class="btn btn-outline btn-sm btn-icon ak-more-btn" type="button" data-apikey-action="menu" data-id="' + id + '"' +
+            ' aria-haspopup="menu" aria-expanded="false" aria-controls="apiKeyRowMenu" aria-label="' + escapeAttr(t('apiKeys.moreActions', label)) + '"' +
+            ' title="' + escapeAttr(t('apiKeys.moreActionsTip')) + '">' +
+            '<i class="fa-solid fa-ellipsis" aria-hidden="true"></i></button>' +
         '</div></td></tr>';
     }).join('');
     renderApiKeysPager();
@@ -2942,22 +3068,9 @@
     renderApiKeys();
   }
 
-  function primaryLimit(item) {
-    if (item.creditLimit > 0) return item.creditLimit;
-    if (item.tokenLimit > 0) return item.tokenLimit;
-    if (item.requestLimit > 0) return item.requestLimit;
-    return 0;
-  }
-  function primaryUsed(item) {
-    if (item.creditLimit > 0) return item.creditsUsed || 0;
-    if (item.tokenLimit > 0) return item.tokensUsed || 0;
-    if (item.requestLimit > 0) return item.requestsCount || 0;
-    return 0;
-  }
+  // usageWarnClass colours a row's quota cell by its fullest limit.
   function usageWarnClass(item) {
-    const lim = primaryLimit(item);
-    if (!lim) return '';
-    const ratio = primaryUsed(item) / lim;
+    const ratio = apiKeyLimitRows(item).reduce((m, r) => Math.max(m, r.used / r.limit), 0);
     if (ratio >= 1) return 'ak-row-100';
     if (ratio >= 0.9) return 'ak-row-90';
     if (ratio >= 0.8) return 'ak-row-80';
@@ -2980,15 +3093,181 @@
     if (next) next.onclick = () => { apiKeysQuery.offset = offset + limit; loadApiKeys(); };
   }
 
+  // Flips one row's quota cell between compact and full figures. Only that
+  // cell is redrawn, and focus stays on it.
+  function toggleApiKeyQuotaExact(btn) {
+    const id = btn.dataset.id;
+    const item = apiKeysCache.find(x => x.id === id);
+    const cell = btn.closest('td');
+    if (!item || !cell) return;
+    if (apiKeyQuotaExact.has(id)) apiKeyQuotaExact.delete(id);
+    else apiKeyQuotaExact.add(id);
+    cell.innerHTML = apiKeyQuotaCellHtml(item);
+    const again = cell.querySelector('.ak-quota-btn');
+    if (again) again.focus({ preventScroll: true });
+  }
+
+  // ---- Row action menu ----
+  // One menu element serves every row. It is fixed to the viewport and clamped
+  // inside it, so the table's sideways scroll never clips it and it never
+  // widens the page. It closes on a click outside, Escape (focus returns to the
+  // row's button), Tab, scrolling, resizing, a route change and any redraw of
+  // the list.
+  const apiKeyRowMenu = { el: null, trigger: null, id: '' };
+
+  function ensureApiKeyRowMenu() {
+    if (apiKeyRowMenu.el) return apiKeyRowMenu.el;
+    const menu = document.createElement('div');
+    menu.id = 'apiKeyRowMenu';
+    menu.className = 'ak-row-menu';
+    menu.setAttribute('role', 'menu');
+    menu.hidden = true;
+    document.body.appendChild(menu);
+    apiKeyRowMenu.el = menu;
+    menu.addEventListener('keydown', e => {
+      const items = qsa('[role="menuitem"]', menu);
+      if (!items.length) return;
+      const at = items.indexOf(document.activeElement);
+      let next = -1;
+      if (e.key === 'ArrowDown') next = (at + 1) % items.length;
+      else if (e.key === 'ArrowUp') next = (at - 1 + items.length) % items.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = items.length - 1;
+      else if (e.key === 'Escape') {
+        e.preventDefault();
+        closeApiKeyRowMenu(true);
+        return;
+      } else if (e.key === 'Tab') {
+        // Focus goes back to the row's button first, so the browser's own Tab
+        // move continues from there instead of from the end of the page.
+        closeApiKeyRowMenu(true);
+        return;
+      }
+      if (next >= 0) {
+        e.preventDefault();
+        items[next].focus({ preventScroll: true });
+      }
+    });
+    // Enter and Space reach here as clicks: the items are real buttons.
+    menu.addEventListener('click', e => {
+      const btn = e.target.closest('[data-menu-action]');
+      if (!btn) return;
+      const id = apiKeyRowMenu.id;
+      closeApiKeyRowMenu(true);
+      runApiKeyRowAction(btn.dataset.menuAction, id);
+    });
+    document.addEventListener('pointerdown', e => {
+      if (menu.hidden) return;
+      if (menu.contains(e.target) || (apiKeyRowMenu.trigger && apiKeyRowMenu.trigger.contains(e.target))) return;
+      closeApiKeyRowMenu(false);
+    }, true);
+    window.addEventListener('scroll', e => {
+      if (!menu.hidden && !(e.target instanceof Node && menu.contains(e.target))) closeApiKeyRowMenu(false);
+    }, true);
+    window.addEventListener('resize', () => closeApiKeyRowMenu(false));
+    window.addEventListener('hashchange', () => closeApiKeyRowMenu(false));
+    return menu;
+  }
+
+  function apiKeyRowMenuItems(item) {
+    const items = [
+      { action: 'edit', icon: 'fa-pen', label: t('apiKeys.actionEdit') },
+      { action: 'history', icon: 'fa-clock-rotate-left', label: t('apiKeys.actionHistory') },
+      { action: 'portal', icon: 'fa-link', label: t('apiKeys.actionPortal') },
+      { action: 'rotate', icon: 'fa-rotate', label: t('apiKeys.actionRotate') }
+    ];
+    // Only a recurring key has a period counter to clear; a fixed key's counter
+    // is its lifetime total, which Add quota tops up instead.
+    if (apiKeyMode(item) === 'recurring') items.push({ action: 'reset', icon: 'fa-arrow-rotate-left', label: t('apiKeys.actionReset') });
+    items.push({ action: 'delete', icon: 'fa-trash-can', label: t('apiKeys.actionDelete'), danger: true });
+    return items;
+  }
+
+  function openApiKeyRowMenu(trigger, focusLast) {
+    closeApiKeyRowMenu(false);
+    const id = trigger.dataset.id;
+    const item = apiKeysCache.find(x => x.id === id);
+    if (!item) return;
+    const menu = ensureApiKeyRowMenu();
+    menu.setAttribute('aria-label', t('apiKeys.moreActions', item.name || t('apiKeys.unnamed')));
+    menu.innerHTML = apiKeyRowMenuItems(item).map(it =>
+      '<button type="button" role="menuitem" tabindex="-1" class="ak-row-menu-item' + (it.danger ? ' is-danger' : '') +
+        '" data-menu-action="' + it.action + '"><i class="fa-solid ' + it.icon + '" aria-hidden="true"></i><span>' +
+        escapeHtml(it.label) + '</span></button>').join('');
+    menu.hidden = false;
+    apiKeyRowMenu.trigger = trigger;
+    apiKeyRowMenu.id = id;
+    trigger.setAttribute('aria-expanded', 'true');
+    placeApiKeyRowMenu();
+    const items = qsa('[role="menuitem"]', menu);
+    const first = focusLast ? items[items.length - 1] : items[0];
+    if (first) first.focus({ preventScroll: true });
+  }
+
+  // Right-aligned under the button, or above it when there is more room there.
+  function placeApiKeyRowMenu() {
+    const menu = apiKeyRowMenu.el;
+    const trigger = apiKeyRowMenu.trigger;
+    if (!menu || menu.hidden || !trigger) return;
+    const gap = 4;
+    const edge = 8;
+    const rect = trigger.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth || window.innerWidth;
+    const vh = window.innerHeight;
+    menu.style.maxHeight = '';
+    menu.style.left = '0px';
+    menu.style.top = '0px';
+    menu.style.bottom = 'auto';
+    const width = Math.min(menu.offsetWidth, vw - edge * 2);
+    const left = Math.max(edge, Math.min(rect.right - width, vw - width - edge));
+    const below = vh - rect.bottom - gap - edge;
+    const above = rect.top - gap - edge;
+    const openUp = menu.offsetHeight > below && above > below;
+    menu.style.left = Math.round(left) + 'px';
+    menu.style.top = openUp ? 'auto' : Math.round(rect.bottom + gap) + 'px';
+    menu.style.bottom = openUp ? Math.round(vh - rect.top + gap) + 'px' : 'auto';
+    menu.style.maxHeight = Math.round(Math.max(120, openUp ? above : below)) + 'px';
+  }
+
+  function closeApiKeyRowMenu(restoreFocus) {
+    const menu = apiKeyRowMenu.el;
+    if (!menu || menu.hidden) return;
+    // Focus inside a menu that is about to hide would fall to the page; hand it
+    // back to the row's button instead.
+    const hadFocus = menu.contains(document.activeElement);
+    menu.hidden = true;
+    menu.innerHTML = '';
+    const trigger = apiKeyRowMenu.trigger;
+    apiKeyRowMenu.trigger = null;
+    apiKeyRowMenu.id = '';
+    if (!trigger) return;
+    trigger.setAttribute('aria-expanded', 'false');
+    if ((restoreFocus || hadFocus) && trigger.isConnected) trigger.focus({ preventScroll: true });
+  }
+
+  // Runs a row action, from the row itself or from its menu.
+  function runApiKeyRowAction(action, id) {
+    const entry = apiKeysCache.find(x => x.id === id);
+    if (!entry) return;
+    const name = entry.name || '';
+    if (action === 'edit') openApiKeyModal(entry);
+    else if (action === 'grant') openApiKeyGrantModal(entry);
+    else if (action === 'history') openApiKeyHistory(entry);
+    else if (action === 'delete') deleteApiKeyEntry(id, name);
+    else if (action === 'reset') resetApiKeyUsageEntry(entry);
+    else if (action === 'rotate') rotateApiKeyEntry(id, name);
+    else if (action === 'portal') sharePortalLink(id);
+  }
+
   // The modal estimates how far a credit amount goes from the saved price
   // book's read model. It is fetched once per page load and replaced whenever
   // the Pricing page loads or saves a book, so both show the same prices.
   // `priced` holds every name (model or alias) the active book prices: a
   // credit-limited key is refused on any other model (403 model_not_priced).
   const apiKeyPricing = { state: 'idle', preview: null, priced: null, promise: null };
-  // Set once the operator picks a limit type, so a late price-book answer never
-  // overrides their choice with the credits default.
-  let apiKeyLimitByTouched = false;
+  // Set once the operator touches the quota mode or a limit row, so a late
+  // price-book answer never overrides their choice with the credits default.
+  let apiKeyQuotaTouched = false;
   function rememberApiKeyPricing(preview, book) {
     const ready = !!preview && Array.isArray(preview.models) && preview.models.length > 0;
     apiKeyPricing.state = ready ? 'ready' : 'none';
@@ -3032,15 +3311,15 @@
     })();
     return apiKeyPricing.promise;
   }
-  // New keys default to a credit limit once a price book exists; edits keep
-  // whatever the key already has.
+  // New keys default to a fixed credit limit once a price book exists; edits
+  // keep whatever the key already has.
   function applyApiKeyDefaultLimit() {
-    if (apiKeyPricing.state !== 'ready' || apiKeyLimitByTouched || apiKeyEditingId || !isDialogOpen('apiKeyModal')) return;
-    const sel = $('apiKeyForm_limitBy');
-    if (!sel || sel.value !== 'unlimited') return;
-    sel.value = 'credits';
-    syncCustomSelect(sel);
-    syncLimitByUI();
+    if (apiKeyPricing.state !== 'ready' || apiKeyQuotaTouched || apiKeyEditingId || !isDialogOpen('apiKeyModal')) return;
+    if (apiKeyFormMode() !== 'unlimited') return;
+    setApiKeyFormMode('fixed');
+    const credits = $('apiKeyForm_creditOn');
+    if (credits) credits.checked = true;
+    syncApiKeyQuotaUI();
   }
   // "≈ 520 requests of Opus · 1,040 of Sonnet": the amount divided by the
   // server-computed credits of one typical request, for the first visible models.
@@ -3054,32 +3333,65 @@
   function syncApiKeyCreditHelper() {
     const el = $('apiKeyForm_creditHelper');
     if (!el) return;
-    const by = $('apiKeyForm_limitBy') ? $('apiKeyForm_limitBy').value : '';
-    const amount = parseFloat($('apiKeyForm_amount') ? $('apiKeyForm_amount').value : '0');
-    const text = by === 'credits' ? apiKeyCreditEstimate(amount) : '';
+    const spec = apiKeyLimitSpec('credits');
+    const input = $(spec.input);
+    const on = apiKeyFormMode() !== 'unlimited' && apiKeyLimitChecked(spec);
+    const text = on && input ? apiKeyCreditEstimate(parseFloat(input.value)) : '';
     el.textContent = text;
     el.title = text ? t('apiKeys.creditsApproxHint') : '';
     el.classList.toggle('hidden', !text);
   }
 
-  function syncLimitByUI() {
-    const by = $('apiKeyForm_limitBy') ? $('apiKeyForm_limitBy').value : 'unlimited';
-    const grp = $('apiKeyForm_amountGroup');
-    if (grp) grp.classList.toggle('hidden', by === 'unlimited');
+  // ---- Quota panel of the key form ----
+  // The mode is a radio group; the period select and the three limit rows sit
+  // under it. Values in hidden rows are kept, so switching back restores them;
+  // only the save decides what a mode sends.
+  function apiKeyFormMode() {
+    const el = document.querySelector('input[name="apiKeyForm_mode"]:checked');
+    return el ? el.value : 'unlimited';
+  }
+  function setApiKeyFormMode(mode) {
+    qsa('input[name="apiKeyForm_mode"]').forEach(r => { r.checked = r.value === mode; });
+  }
+  function apiKeyLimitChecked(spec) {
+    const box = spec && $(spec.check);
+    return !!(box && box.checked);
+  }
+
+  function syncApiKeyQuotaUI() {
+    const mode = apiKeyFormMode();
+    const limited = mode !== 'unlimited';
+    const period = $('apiKeyForm_periodGroup');
+    if (period) period.classList.toggle('hidden', mode !== 'recurring');
+    const limits = $('apiKeyForm_limitsGroup');
+    if (limits) limits.classList.toggle('hidden', !limited);
+    const hint = $('apiKeyForm_modeHint');
+    if (hint) hint.textContent = t(API_KEY_MODE_HINTS[mode]);
+    API_KEY_LIMIT_KINDS.forEach(s => {
+      const row = document.querySelector('.ak-limit-row[data-limit-kind="' + s.kind + '"]');
+      if (!row) return;
+      const on = apiKeyLimitChecked(s);
+      row.classList.toggle('is-on', on);
+      // Presets are built once per check, then only their highlight follows the
+      // amount, so a clicked preset keeps its focus.
+      const box = row.querySelector('[data-limit-presets]');
+      if (!box) return;
+      if (on && !box.childElementCount) {
+        box.innerHTML = s.presets.map(n => '<button type="button" class="ak-preset" data-preset="' + n + '" data-limit-kind="' +
+          s.kind + '">' + escapeHtml(formatPreset(n)) + '</button>').join('');
+      } else if (!on && box.childElementCount) {
+        box.innerHTML = '';
+      }
+      const cur = Number($(s.input).value);
+      qsa('[data-preset]', box).forEach(b => b.classList.toggle('is-active', Number(b.dataset.preset) === cur));
+    });
     const rawHint = $('apiKeyForm_rawTokensHint');
-    if (rawHint) rawHint.classList.toggle('hidden', by !== 'tokens');
+    if (rawHint) rawHint.classList.toggle('hidden', !(limited && apiKeyLimitChecked(apiKeyLimitSpec('tokens'))));
     syncApiKeyCreditHelper();
     syncApiKeyUnpricedNote();
-    const box = $('apiKeyForm_presets');
-    if (!box) return;
-    // One credit is one standard input token, so useful amounts are millions.
-    const presets = by === 'credits' ? [1e6, 5e6, 1e7, 5e7, 1e8, 5e8]
-      : by === 'tokens' ? [5e6, 1e7, 5e7, 1e8, 2e8, 1e9, 2e9]
-      : by === 'requests' ? [100, 1000, 5000, 10000] : [];
-    box.innerHTML = presets.map(n =>
-      '<button type="button" class="ak-preset" data-preset="' + n + '">' + escapeHtml(formatPreset(n)) + '</button>'
-    ).join('');
+    syncApiKeyQuotaWarnings();
   }
+
   // formatPreset labels a quick-fill amount (5M, 1B, 5K). Presets are round
   // numbers, so the label drops the trailing zeros that table cells keep for
   // alignment.
@@ -3190,7 +3502,7 @@
     if (!note) return;
     const priced = apiKeyPricing.state === 'ready' ? apiKeyPricing.priced : null;
     const selected = $('apiKeyForm_modelScope') && $('apiKeyForm_modelScope').value === 'selected';
-    const credits = $('apiKeyForm_limitBy') && $('apiKeyForm_limitBy').value === 'credits';
+    const credits = apiKeyFormMode() !== 'unlimited' && apiKeyLimitChecked(apiKeyLimitSpec('credits'));
     let names = [];
     if (priced && selected && credits) {
       const effective = new Set(apiKeyModelPicker.covered.keys());
@@ -3309,9 +3621,35 @@
     if (isDialogOpen('modelGroupModal')) renderModelPicker(groupModelPicker);
   }
 
-  function openApiKeyModal(entry, mode) {
-    apiKeyEditingId = entry ? (entry.id || '') : '';
-    apiKeyModalMode = mode || (entry ? 'edit' : 'create');
+  // The key form as it opened: the view's own values (sent back as `expect` on
+  // a partial update) and the form's rendering of them (to tell what changed).
+  // Null while creating.
+  let apiKeyFormLoaded = null;
+  function snapshotApiKeyForm(entry) {
+    if (!entry) { apiKeyFormLoaded = null; return; }
+    apiKeyFormLoaded = {
+      entry,
+      raw: {
+        name: entry.name || '',
+        enabled: !!entry.enabled,
+        expiresAt: Number(entry.expiresAt) || 0,
+        tokenLimit: Number(entry.tokenLimit) || 0,
+        creditLimit: Number(entry.creditLimit) || 0,
+        requestLimit: Number(entry.requestLimit) || 0,
+        resetPolicy: entry.resetPolicy || '',
+        enforcementMode: entry.enforcementMode || ''
+      },
+      expiresInput: $('apiKeyForm_expires') ? $('apiKeyForm_expires').value : '',
+      mode: apiKeyMode(entry),
+      policy: apiKeyPolicy(entry),
+      enforcement: entry.enforcementMode === 'strict' ? 'strict' : 'soft'
+    };
+  }
+
+  // fillApiKeyForm loads a key (or the defaults of a new one) into the form.
+  // It also runs when a save meets a newer version of the key, so it resets
+  // everything the operator may have typed.
+  function fillApiKeyForm(entry) {
     $('apiKeyForm_name').value = entry ? (entry.name || '') : '';
     const keyEl = $('apiKeyForm_key');
     const keyGroup = $('apiKeyForm_keyGroup');
@@ -3324,29 +3662,24 @@
       keyEl.readOnly = false;
       if (keyGroup) keyGroup.classList.remove('hidden');
     }
-    if ($('apiKeyForm_count')) $('apiKeyForm_count').value = '10';
-    syncApiKeyModalMode();
     $('apiKeyForm_enabled').checked = entry ? !!entry.enabled : true;
-    $('apiKeyForm_tokenLimit').value = entry ? String(entry.tokenLimit || 0) : '0';
-    $('apiKeyForm_creditLimit').value = entry ? String(entry.creditLimit || 0) : '0';
-    if ($('apiKeyForm_requestLimit')) $('apiKeyForm_requestLimit').value = entry ? String(entry.requestLimit || 0) : '0';
-    if ($('apiKeyForm_resetPolicy')) $('apiKeyForm_resetPolicy').value = (entry && entry.resetPolicy) || 'lifetime';
-    if ($('apiKeyForm_enforcement')) $('apiKeyForm_enforcement').value = (entry && entry.enforcementMode) || 'soft';
-    let by = entry ? 'unlimited' : (apiKeyPricing.state === 'ready' ? 'credits' : 'unlimited');
-    if (entry) {
-      if (entry.creditLimit > 0) by = 'credits';
-      else if (entry.tokenLimit > 0) by = 'tokens';
-      else if (entry.requestLimit > 0) by = 'requests';
+    const mode = entry ? apiKeyMode(entry) : (apiKeyPricing.state === 'ready' ? 'fixed' : 'unlimited');
+    setApiKeyFormMode(mode);
+    API_KEY_LIMIT_KINDS.forEach(s => {
+      const v = entry ? Number(entry[s.limit]) || 0 : 0;
+      $(s.input).value = v > 0 ? String(v) : '';
+      $(s.check).checked = v > 0 || (!entry && mode === 'fixed' && s.kind === 'credits');
+    });
+    const policy = entry ? apiKeyPolicy(entry) : 'lifetime';
+    const periodSel = $('apiKeyForm_resetPolicy');
+    if (periodSel) {
+      periodSel.value = policy === 'lifetime' ? 'monthly' : policy;
+      syncCustomSelect(periodSel);
     }
-    apiKeyLimitByTouched = false;
-    if ($('apiKeyForm_limitBy')) {
-      $('apiKeyForm_limitBy').value = by;
-      syncCustomSelect($('apiKeyForm_limitBy'));
-    }
-    if ($('apiKeyForm_amount')) {
-      $('apiKeyForm_amount').value = by === 'credits' ? (entry && entry.creditLimit || 0)
-        : by === 'tokens' ? (entry && entry.tokenLimit || 0)
-        : by === 'requests' ? (entry && entry.requestLimit || 0) : 0;
+    const enforceSel = $('apiKeyForm_enforcement');
+    if (enforceSel) {
+      enforceSel.value = entry && entry.enforcementMode === 'strict' ? 'strict' : 'soft';
+      syncCustomSelect(enforceSel);
     }
     if ($('apiKeyForm_expires')) {
       if (entry && entry.expiresAt) {
@@ -3357,7 +3690,7 @@
         $('apiKeyForm_expires').value = '';
       }
     }
-    syncLimitByUI();
+    setApiKeyLimitError('', '');
     const scope = apiKeyModelScope(entry);
     apiKeyGroupChecked = new Set(scope.groups);
     apiKeyModelPicker.checked = new Set(scope.extras);
@@ -3374,8 +3707,19 @@
       groups: Array.from(apiKeyGroupChecked).sort(),
       extras: Array.from(apiKeyModelPicker.checked).sort()
     };
-    if ($('apiKeyForm_modelFilter')) $('apiKeyForm_modelFilter').value = '';
+    snapshotApiKeyForm(entry);
+    syncApiKeyQuotaUI();
     syncModelScopeUI();
+  }
+
+  function openApiKeyModal(entry, mode) {
+    apiKeyEditingId = entry ? (entry.id || '') : '';
+    apiKeyModalMode = mode || (entry ? 'edit' : 'create');
+    if ($('apiKeyForm_count')) $('apiKeyForm_count').value = '10';
+    syncApiKeyModalMode();
+    apiKeyQuotaTouched = false;
+    fillApiKeyForm(entry);
+    if ($('apiKeyForm_modelFilter')) $('apiKeyForm_modelFilter').value = '';
     loadApiKeyModelOptions();
     loadModelGroups();
     apiKeyModalSubmitting = false;
@@ -3389,6 +3733,7 @@
     apiKeyEditingId = '';
     apiKeyModalMode = 'create';
     apiKeyModalSubmitting = false;
+    apiKeyFormLoaded = null;
     $('apiKeyModalSaveBtn').disabled = false;
   }
 
@@ -3399,35 +3744,181 @@
     return (d && d.error) || t('common.saveFailed');
   }
 
+  // Shows a limit problem under its row, or under the limit list when it
+  // belongs to no single row. An empty message clears every one of them.
+  function setApiKeyLimitError(kind, msg) {
+    qsa('[data-limit-error]').forEach(el => {
+      const show = !!msg && el.dataset.limitError === kind;
+      el.textContent = show ? msg : '';
+      el.classList.toggle('hidden', !show);
+    });
+    const general = $('apiKeyForm_limitsError');
+    if (general) {
+      const show = !!msg && !apiKeyLimitSpec(kind);
+      general.textContent = show ? msg : '';
+      general.classList.toggle('hidden', !show);
+    }
+  }
+
+  // readApiKeyQuotaForm reads the mode, period and limits the form holds. A
+  // ticked row needs a positive amount (whole for tokens and requests) up to the
+  // server's maximum, and a limited mode needs at least one ticked row; the
+  // first problem is returned for the caller to show. An unticked row, and
+  // every row in unlimited mode, is 0 ("no limit of this kind"). `policy` is
+  // null in unlimited mode: that mode leaves the reset policy alone.
+  function readApiKeyQuotaForm() {
+    const mode = apiKeyFormMode();
+    const limits = { tokenLimit: 0, creditLimit: 0, requestLimit: 0 };
+    let error = null;
+    if (mode !== 'unlimited') {
+      let ticked = 0;
+      API_KEY_LIMIT_KINDS.forEach(s => {
+        if (!apiKeyLimitChecked(s)) return;
+        ticked++;
+        const raw = String($(s.input).value || '').trim();
+        const v = raw === '' ? NaN : Number(raw);
+        const bad = !isFinite(v) || v <= 0 || v > API_KEY_LIMIT_MAX || (s.integer && !Number.isInteger(v));
+        if (bad && !error) error = { kind: s.kind, message: t(s.integer ? 'apiKeys.limitInvalidWhole' : 'apiKeys.limitInvalid') };
+        limits[s.limit] = v;
+      });
+      if (!ticked && !error) error = { kind: '', message: t('apiKeys.limitsRequired') };
+    }
+    const periodSel = $('apiKeyForm_resetPolicy');
+    const period = periodSel && API_KEY_PERIODS.includes(periodSel.value) ? periodSel.value : 'monthly';
+    const policy = mode === 'fixed' ? 'lifetime' : mode === 'recurring' ? period : null;
+    return { mode, limits, policy, error };
+  }
+
+  // apiKeyQuotaWarnings lists what a quota edit will do to a key in use, so the
+  // operator sees it before saving: a limit at or under what the counter has
+  // already used blocks new requests; becoming fixed counts against the
+  // lifetime total; becoming recurring, or changing period, continues what is
+  // already recorded for the current period of the new kind (zero unless the
+  // key used that kind earlier in the same period). Edits only: a new key has
+  // used nothing.
+  function apiKeyQuotaWarnings(q) {
+    const L = apiKeyFormLoaded;
+    if (!L || !apiKeyEditingId || q.mode === 'unlimited') return [];
+    const entry = L.entry;
+    const out = [];
+    const toFixed = q.mode === 'fixed' && L.mode !== 'fixed';
+    if (toFixed) {
+      // The lifetime totals a fixed limit counts against. A lifetime key's own
+      // counters already are those; a recurring key needs lifetimeUsage.
+      const life = entry.lifetimeUsage && typeof entry.lifetimeUsage === 'object' ? entry.lifetimeUsage : null;
+      let over = false;
+      const parts = [];
+      API_KEY_LIMIT_KINDS.forEach(s => {
+        const lim = q.limits[s.limit];
+        if (!(lim > 0)) return;
+        let used = null;
+        if (life && life[s.kind] != null) used = Number(life[s.kind]) || 0;
+        else if (L.policy === 'lifetime') used = Number(entry[s.used]) || 0;
+        if (used == null) return;
+        if (used >= lim) over = true;
+        parts.push(t('apiKeys.usedOfLimit', formatExact(used), formatExact(lim), t(s.unitKey)));
+      });
+      out.push(t(over ? 'apiKeys.warnToFixedOver' : 'apiKeys.warnToFixed') +
+        (parts.length ? ' ' + t('apiKeys.warnLifetimeUsed', parts.join('; ')) : ''));
+    } else if (q.mode === 'recurring' && L.mode === 'fixed') {
+      out.push(t('apiKeys.warnToRecurring'));
+    } else if (q.mode === 'recurring' && L.mode === 'recurring' && q.policy !== L.policy) {
+      out.push(t('apiKeys.warnPeriodChange'));
+    }
+    if (!toFixed && q.policy === L.policy) {
+      API_KEY_LIMIT_KINDS.forEach(s => {
+        const lim = q.limits[s.limit];
+        if (!(lim > 0) || lim === L.raw[s.limit]) return;
+        const used = Number(entry[s.used]) || 0;
+        if (used >= lim) out.push(t('apiKeys.warnBelowUsage', formatExact(lim) + ' ' + t(s.unitKey), formatExact(used) + ' ' + t(s.unitKey)));
+      });
+    }
+    return out;
+  }
+
+  function syncApiKeyQuotaWarnings() {
+    const box = $('apiKeyForm_quotaWarnings');
+    if (!box) return;
+    const warnings = apiKeyEditingId ? apiKeyQuotaWarnings(readApiKeyQuotaForm()) : [];
+    box.innerHTML = warnings.map(w => '<p><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> ' + escapeHtml(w) + '</p>').join('');
+    box.classList.toggle('hidden', !warnings.length);
+  }
+
+  // apiKeyEditPayload builds a partial update: only the fields whose value
+  // differs from what the form opened with, plus `expect` holding the opened
+  // values of exactly those fields. The server refuses the save (409) when one
+  // of them changed in the meantime, instead of overwriting someone else's
+  // change, and leaves every field it was not sent alone.
+  function apiKeyEditPayload(form) {
+    const L = apiKeyFormLoaded;
+    const next = {};
+    if (!L) return next;
+    if (form.name !== L.raw.name.trim()) next.name = form.name;
+    if (form.enabled !== L.raw.enabled) next.enabled = form.enabled;
+    if (form.expiresInput !== L.expiresInput) next.expiresAt = form.expiresAt;
+    API_KEY_LIMIT_KINDS.forEach(s => {
+      if (form.quota.limits[s.limit] !== L.raw[s.limit]) next[s.limit] = form.quota.limits[s.limit];
+    });
+    if (form.quota.policy && form.quota.policy !== L.policy) next.resetPolicy = form.quota.policy;
+    if (form.enforcementMode !== L.enforcement) next.enforcementMode = form.enforcementMode;
+    const fields = Object.keys(next);
+    if (fields.length) {
+      next.expect = {};
+      fields.forEach(f => { next.expect[f] = L.raw[f]; });
+    }
+    return next;
+  }
+
+  // Someone saved this key after the form opened, so nothing was written. The
+  // form reloads from the key as it is now; the operator redoes the change on
+  // top of it.
+  function handleApiKeyConflict(d) {
+    const fields = Array.isArray(d.fields) ? d.fields.map(apiKeyFieldLabel).join(', ') : '';
+    toast(t('apiKeys.conflict') + (fields ? ' ' + t('apiKeys.conflictFields', fields) : ''), 'warning', { duration: 9000 });
+    const fresh = d.apiKey && d.apiKey.id ? d.apiKey : null;
+    if (!fresh) { loadApiKeys(); return; }
+    const i = apiKeysCache.findIndex(x => x.id === fresh.id);
+    if (i >= 0) {
+      apiKeysCache[i] = fresh;
+      renderApiKeys();
+    }
+    if (isDialogOpen('apiKeyModal') && apiKeyEditingId === fresh.id) fillApiKeyForm(fresh);
+  }
+
+  // A 400 invalid_limit names the field the server refused; show it under
+  // that row. Returns whether the reply was one.
+  function showApiKeyLimitRefusal(d) {
+    if (!d || d.code !== 'invalid_limit') return false;
+    const spec = API_KEY_LIMIT_KINDS.find(s => s.limit === d.field) || null;
+    setApiKeyLimitError(spec ? spec.kind : '', t('apiKeys.limitRefused'));
+    if (spec && $(spec.input)) $(spec.input).focus();
+    return true;
+  }
+
   async function submitApiKeyModal() {
     if (apiKeyModalSubmitting) return;
     apiKeyModalSubmitting = true;
     const saveBtn = $('apiKeyModalSaveBtn');
     saveBtn.disabled = true;
+    const release = () => {
+      apiKeyModalSubmitting = false;
+      saveBtn.disabled = false;
+    };
     try {
       const name = $('apiKeyForm_name').value.trim();
       const enabled = $('apiKeyForm_enabled').checked;
-      let tokenLimit = parseInt($('apiKeyForm_tokenLimit').value, 10);
-      let creditLimit = parseFloat($('apiKeyForm_creditLimit').value);
-      let requestLimit = $('apiKeyForm_requestLimit') ? parseInt($('apiKeyForm_requestLimit').value, 10) : 0;
-      const by = $('apiKeyForm_limitBy') ? $('apiKeyForm_limitBy').value : 'unlimited';
-      const amount = parseFloat($('apiKeyForm_amount') ? $('apiKeyForm_amount').value : '0');
-      if (by === 'unlimited') { tokenLimit = 0; creditLimit = 0; requestLimit = 0; }
-      else if (by === 'credits') { creditLimit = isNaN(amount) ? 0 : amount; tokenLimit = 0; requestLimit = 0; }
-      else if (by === 'tokens') { tokenLimit = isNaN(amount) ? 0 : amount; creditLimit = 0; requestLimit = 0; }
-      else if (by === 'requests') { requestLimit = isNaN(amount) ? 0 : amount; tokenLimit = 0; creditLimit = 0; }
-      const payload = {
-        name: name,
-        enabled: enabled,
-        tokenLimit: isNaN(tokenLimit) || tokenLimit < 0 ? 0 : tokenLimit,
-        creditLimit: isNaN(creditLimit) || creditLimit < 0 ? 0 : creditLimit,
-        requestLimit: isNaN(requestLimit) || requestLimit < 0 ? 0 : requestLimit,
-        resetPolicy: $('apiKeyForm_resetPolicy') ? $('apiKeyForm_resetPolicy').value : 'lifetime',
-        enforcementMode: $('apiKeyForm_enforcement') ? $('apiKeyForm_enforcement').value : 'soft'
-      };
-      const exp = $('apiKeyForm_expires') && $('apiKeyForm_expires').value;
-      if (exp) payload.expiresAt = Math.floor(new Date(exp).getTime() / 1000);
-      else payload.expiresAt = 0;
+      const quota = readApiKeyQuotaForm();
+      setApiKeyLimitError('', '');
+      if (quota.error) {
+        setApiKeyLimitError(quota.error.kind, quota.error.message);
+        const spec = apiKeyLimitSpec(quota.error.kind);
+        if (spec && $(spec.input)) $(spec.input).focus();
+        release();
+        return;
+      }
+      const enforcementMode = $('apiKeyForm_enforcement') && $('apiKeyForm_enforcement').value === 'strict' ? 'strict' : 'soft';
+      const expiresInput = $('apiKeyForm_expires') ? $('apiKeyForm_expires').value : '';
+      const expiresAt = expiresInput ? Math.floor(new Date(expiresInput).getTime() / 1000) : 0;
       // Both lists empty lift the restriction; an empty "limited" choice would do
       // the same, which is the opposite of what the operator meant, so refuse
       // it. A model a ticked group already grants is dropped from the
@@ -3449,32 +3940,71 @@
       const sameNames = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
       const touched = !apiKeyEditingId || (scopeSelected ? 'selected' : 'all') !== opened.scope ||
         (scopeSelected && (!sameNames(modelGroups, opened.groups) || !sameNames(ticks, opened.extras)));
-      if (touched) {
-        payload.modelGroups = modelGroups;
-        payload.extraModels = extraModels;
+      const models = !touched ? null : {
+        modelGroups,
+        extraModels,
         // The effective list as well. This server ignores it whenever the two
         // fields above are sent; a server from before model groups (after a
         // rollback, with this page still open) ignores those instead and reads
         // this one, so a key saved as limited cannot be stored as open.
-        payload.allowedModels = scopeSelected
-          ? Array.from(new Set(Array.from(pick.covered.keys()).concat(extraModels))).sort() : [];
-      }
+        allowedModels: scopeSelected ? Array.from(new Set(Array.from(pick.covered.keys()).concat(extraModels))).sort() : []
+      };
       let res, d;
       if (apiKeyEditingId) {
-        res = await api('/api-keys/' + encodeURIComponent(apiKeyEditingId), { method: 'PUT', body: JSON.stringify(payload) });
+        const id = apiKeyEditingId;
+        const payload = apiKeyEditPayload({ name, enabled, quota, enforcementMode, expiresInput, expiresAt });
+        if (models) Object.assign(payload, models);
+        if (!Object.keys(payload).length) {
+          toast(t('apiKeys.noChanges'), 'info');
+          closeApiKeyModal();
+          return;
+        }
+        const warnings = apiKeyQuotaWarnings(quota);
+        if (warnings.length) {
+          const ok = await confirmAction(warnings.join(' '), {
+            title: t('apiKeys.quotaWarnTitle'), confirmText: t('apiKeys.saveAnyway'), variant: 'danger'
+          });
+          if (!ok) { release(); return; }
+        }
+        res = await api('/api-keys/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(payload) });
         d = await res.json().catch(() => ({}));
-        if (!res.ok || d.success === false) throw new Error(apiKeySaveError(d));
+        if (res.status === 409 && d.code === 'conflict') {
+          handleApiKeyConflict(d);
+          release();
+          return;
+        }
+        if (!res.ok || d.success === false) {
+          if (showApiKeyLimitRefusal(d)) { release(); return; }
+          throw new Error(apiKeySaveError(d));
+        }
         toast(t('apiKeys.updated'), 'success');
         closeApiKeyModal();
         loadModelGroups();
         await loadApiKeys();
-      } else if (apiKeyModalMode === 'batch') {
+        return;
+      }
+      // Create and batch create send the whole configuration.
+      const payload = {
+        name,
+        enabled,
+        tokenLimit: quota.limits.tokenLimit,
+        creditLimit: quota.limits.creditLimit,
+        requestLimit: quota.limits.requestLimit,
+        resetPolicy: quota.policy || 'lifetime',
+        enforcementMode,
+        expiresAt
+      };
+      if (models) Object.assign(payload, models);
+      if (apiKeyModalMode === 'batch') {
         const count = parseInt($('apiKeyForm_count') ? $('apiKeyForm_count').value : '0', 10);
         if (!count || count < 1 || count > 100) throw new Error(t('apiKeys.batchInvalidCount'));
         payload.count = count;
         res = await api('/api-keys/batch', { method: 'POST', body: JSON.stringify(payload) });
         d = await res.json().catch(() => ({}));
-        if (!res.ok || d.success === false) throw new Error(apiKeySaveError(d));
+        if (!res.ok || d.success === false) {
+          if (showApiKeyLimitRefusal(d)) { release(); return; }
+          throw new Error(apiKeySaveError(d));
+        }
         toast(t('apiKeys.batchCreated', d.count || count), 'success');
         closeApiKeyModal();
         loadModelGroups();
@@ -3485,7 +4015,10 @@
         if (keyVal) payload.key = keyVal;
         res = await api('/api-keys', { method: 'POST', body: JSON.stringify(payload) });
         d = await res.json().catch(() => ({}));
-        if (!res.ok || d.success === false) throw new Error(apiKeySaveError(d));
+        if (!res.ok || d.success === false) {
+          if (showApiKeyLimitRefusal(d)) { release(); return; }
+          throw new Error(apiKeySaveError(d));
+        }
         toast(t('apiKeys.created'), 'success');
         closeApiKeyModal();
         loadModelGroups();
@@ -3494,8 +4027,7 @@
       }
     } catch (e) {
       toast((e && e.message) || t('common.saveFailed'), 'error');
-      apiKeyModalSubmitting = false;
-      saveBtn.disabled = false;
+      release();
     }
   }
 
@@ -3533,21 +4065,479 @@
     }
   }
 
-  async function resetApiKeyUsageEntry(id, name) {
-    const ok = await confirmAction(t('apiKeys.confirmReset', name || t('apiKeys.unnamed')), {
+  // Clears the current period's counter of a recurring key. The lifetime
+  // totals, past periods and request history stay, and the server records the
+  // counters it cleared in the key's history. A fixed key is refused
+  // (reset_lifetime): its counter is the lifetime total.
+  async function resetApiKeyUsageEntry(entry) {
+    if (!entry || apiKeyMode(entry) !== 'recurring') return;
+    const name = entry.name || t('apiKeys.unnamed');
+    const ok = await confirmAction(t('apiKeys.confirmReset', name, t(API_KEY_PERIOD_LABELS[apiKeyPolicy(entry)])), {
       title: t('apiKeys.actionReset'),
-      confirmText: t('apiKeys.actionReset')
+      confirmText: t('apiKeys.resetConfirmBtn'),
+      variant: 'danger'
     });
     if (!ok) return;
     try {
-      const res = await api('/api-keys/' + encodeURIComponent(id) + '/reset-usage', { method: 'POST' });
+      const res = await api('/api-keys/' + encodeURIComponent(entry.id) + '/reset-usage', { method: 'POST' });
       const d = await res.json().catch(() => ({}));
+      if (res.status === 409 && d.code === 'reset_lifetime') {
+        toast(t('apiKeys.resetLifetimeRefused'), 'error');
+        await loadApiKeys();
+        return;
+      }
       if (!res.ok || d.success === false) throw new Error(d.error || t('common.failed'));
       toast(t('apiKeys.usageReset'), 'success');
       await loadApiKeys();
     } catch (e) {
       toast((e && e.message) || t('common.failed'), 'error');
     }
+  }
+
+  // ---- Add quota ----
+  // Raises one limit of a fixed key by an amount. Usage, the secret, expiry and
+  // the other limits stay as they are. The operation id is made once per
+  // opening and reused on every retry, so a double click or a retry after a
+  // lost reply never grants twice.
+  const apiKeyGrant = { entry: null, kind: '', opId: '', submitting: false };
+
+  function newOpId() {
+    try {
+      if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+    } catch (e) { /* not a secure context: fall through */ }
+    const bytes = new Uint8Array(16);
+    try {
+      window.crypto.getRandomValues(bytes);
+    } catch (e) {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function apiKeyGrantRows() {
+    return apiKeyLimitRows(apiKeyGrant.entry);
+  }
+
+  function openApiKeyGrantModal(entry) {
+    const rows = apiKeyLimitRows(entry);
+    if (apiKeyMode(entry) !== 'fixed' || !rows.length) return;
+    apiKeyGrant.entry = entry;
+    apiKeyGrant.kind = rows[0].spec.kind;
+    apiKeyGrant.opId = newOpId();
+    apiKeyGrant.submitting = false;
+    $('apiKeyGrant_amount').value = '';
+    $('apiKeyGrant_reason').value = '';
+    setApiKeyGrantError('');
+    $('apiKeyGrantSaveBtn').disabled = false;
+    renderApiKeyGrant();
+    openDialog('apiKeyGrantModal');
+    $('apiKeyGrant_amount').focus({ preventScroll: true });
+  }
+
+  function closeApiKeyGrantModal() {
+    closeDialog('apiKeyGrantModal');
+    apiKeyGrant.entry = null;
+    apiKeyGrant.submitting = false;
+  }
+
+  function setApiKeyGrantError(msg, onAmount) {
+    const field = $('apiKeyGrant_amountError');
+    const box = $('apiKeyGrant_error');
+    if (field) {
+      field.textContent = msg && onAmount ? msg : '';
+      field.classList.toggle('hidden', !(msg && onAmount));
+    }
+    if (box) {
+      box.textContent = msg && !onAmount ? msg : '';
+      box.classList.toggle('hidden', !(msg && !onAmount));
+    }
+  }
+
+  // The kind picker lists only the limits the key has; a single one is shown as
+  // a label instead.
+  function renderApiKeyGrant() {
+    const entry = apiKeyGrant.entry;
+    if (!entry) return;
+    const rows = apiKeyGrantRows();
+    if (!rows.some(r => r.spec.kind === apiKeyGrant.kind) && rows.length) apiKeyGrant.kind = rows[0].spec.kind;
+    $('apiKeyGrant_name').textContent = entry.name || t('apiKeys.unnamed');
+    $('apiKeyGrant_masked').textContent = entry.keyMasked || '';
+    const kinds = $('apiKeyGrant_kinds');
+    const single = $('apiKeyGrant_kindSingle');
+    if (rows.length > 1) {
+      kinds.innerHTML = rows.map(r => '<label class="seg-item"><input type="radio" name="apiKeyGrant_kind" value="' + r.spec.kind + '"' +
+        (r.spec.kind === apiKeyGrant.kind ? ' checked' : '') + ' /><span>' + escapeHtml(t(r.spec.labelKey)) + '</span></label>').join('');
+      kinds.classList.remove('hidden');
+      single.classList.add('hidden');
+      single.textContent = '';
+    } else {
+      kinds.innerHTML = '';
+      kinds.classList.add('hidden');
+      single.textContent = rows.length ? t(rows[0].spec.labelKey) : '';
+      single.classList.remove('hidden');
+    }
+    syncApiKeyGrantKind();
+  }
+
+  // The parts that follow the chosen kind: unit, input step and top-up presets.
+  // The radios themselves are left alone so arrow keys keep their focus.
+  function syncApiKeyGrantKind() {
+    const spec = apiKeyLimitSpec(apiKeyGrant.kind);
+    const unit = spec ? t(spec.unitKey) : '';
+    $('apiKeyGrant_unit').textContent = unit;
+    const amountEl = $('apiKeyGrant_amount');
+    amountEl.step = spec && spec.integer ? '1' : 'any';
+    amountEl.inputMode = spec && spec.integer ? 'numeric' : 'decimal';
+    const presets = $('apiKeyGrant_presets');
+    const cur = Number(amountEl.value);
+    presets.innerHTML = (spec ? spec.grantPresets : []).map(n => '<button type="button" class="ak-preset' + (cur === n ? ' is-active' : '') +
+      '" data-grant-preset="' + n + '">+' + escapeHtml(formatPreset(n)) + '</button>').join('');
+    syncApiKeyGrantPreview();
+  }
+
+  function apiKeyGrantFigures(pairs) {
+    return pairs.map(p => '<div class="ak-figure"><dt>' + escapeHtml(p[0]) + '</dt><dd>' + escapeHtml(p[1]) + '</dd></div>').join('');
+  }
+
+  // apiKeyGrantAmountError checks an amount before it is sent: positive, whole
+  // for tokens and requests, and leaving the limit within the server's maximum.
+  function apiKeyGrantAmountError(spec, row, raw) {
+    const v = raw === '' ? NaN : Number(raw);
+    if (!isFinite(v) || v <= 0) return t('apiKeys.grantAmountPositive');
+    if (spec.integer && !Number.isInteger(v)) return t('apiKeys.grantAmountWhole');
+    if (row && row.limit + v > API_KEY_LIMIT_MAX) return t('apiKeys.grantAmountTooLarge');
+    return '';
+  }
+
+  // Current limit, used and left, then what the limit and the remainder become
+  // with the typed amount, all in full figures.
+  function syncApiKeyGrantPreview() {
+    const spec = apiKeyLimitSpec(apiKeyGrant.kind);
+    const row = apiKeyGrantRows().find(r => r.spec.kind === apiKeyGrant.kind) || null;
+    const cur = $('apiKeyGrant_current');
+    const prev = $('apiKeyGrant_preview');
+    if (!spec || !row) {
+      if (cur) cur.innerHTML = '';
+      if (prev) prev.innerHTML = '';
+      return;
+    }
+    const unit = ' ' + t(spec.unitKey);
+    if (cur) {
+      cur.innerHTML = apiKeyGrantFigures([
+        [t('apiKeys.grantCurrentLimit'), formatExact(row.limit) + unit],
+        [t('apiKeys.grantUsed'), formatExact(row.used) + unit],
+        [t('apiKeys.grantRemaining'), formatExact(row.remaining) + unit]
+      ]);
+    }
+    const raw = String($('apiKeyGrant_amount').value || '').trim();
+    const valid = raw !== '' && !apiKeyGrantAmountError(spec, row, raw);
+    const amount = valid ? Number(raw) : 0;
+    const newLimit = row.limit + amount;
+    if (prev) {
+      prev.innerHTML = apiKeyGrantFigures([
+        [t('apiKeys.grantNewLimit'), valid ? formatExact(newLimit) + unit : '—'],
+        [t('apiKeys.grantRemainingAfter'), valid ? formatExact(Math.max(0, newLimit - row.used)) + unit : '—']
+      ]);
+    }
+    qsa('[data-grant-preset]', $('apiKeyGrant_presets')).forEach(b => b.classList.toggle('is-active', valid && Number(b.dataset.grantPreset) === amount));
+    if (raw !== '' && !valid) setApiKeyGrantError(apiKeyGrantAmountError(spec, row, raw), true);
+    else if ($('apiKeyGrant_amountError') && !$('apiKeyGrant_amountError').classList.contains('hidden')) setApiKeyGrantError('', true);
+  }
+
+  // After the key changed under the dialog: show its new figures, or close the
+  // dialog when Add quota no longer applies to it.
+  function refreshApiKeyGrantEntry() {
+    if (!isDialogOpen('apiKeyGrantModal') || !apiKeyGrant.entry) return;
+    const fresh = apiKeysCache.find(x => x.id === apiKeyGrant.entry.id);
+    if (!fresh || apiKeyMode(fresh) !== 'fixed') {
+      closeApiKeyGrantModal();
+      return;
+    }
+    apiKeyGrant.entry = fresh;
+    renderApiKeyGrant();
+  }
+
+  async function submitApiKeyGrant() {
+    if (apiKeyGrant.submitting || !apiKeyGrant.entry) return;
+    const entry = apiKeyGrant.entry;
+    const spec = apiKeyLimitSpec(apiKeyGrant.kind);
+    const row = apiKeyGrantRows().find(r => spec && r.spec.kind === spec.kind) || null;
+    if (!spec || !row) return;
+    const raw = String($('apiKeyGrant_amount').value || '').trim();
+    const invalid = apiKeyGrantAmountError(spec, row, raw);
+    if (invalid) {
+      setApiKeyGrantError(invalid, true);
+      $('apiKeyGrant_amount').focus();
+      return;
+    }
+    const amount = Number(raw);
+    const reason = String($('apiKeyGrant_reason').value || '').trim().slice(0, 500);
+    setApiKeyGrantError('');
+    apiKeyGrant.submitting = true;
+    const btn = $('apiKeyGrantSaveBtn');
+    btn.disabled = true;
+    let res = null;
+    let d = {};
+    try {
+      res = await api('/api-keys/' + encodeURIComponent(entry.id) + '/quota-grant', {
+        method: 'POST',
+        body: JSON.stringify({ kind: spec.kind, amount, reason, opId: apiKeyGrant.opId })
+      });
+      d = await res.json().catch(() => ({}));
+    } catch (e) {
+      // The request may or may not have landed. The same operation id makes a
+      // retry safe: the server replays a grant it already made.
+      res = null;
+    }
+    apiKeyGrant.submitting = false;
+    btn.disabled = false;
+    if (!isDialogOpen('apiKeyGrantModal') || apiKeyGrant.entry !== entry) {
+      if (res && res.ok) loadApiKeys();
+      return;
+    }
+    if (!res) {
+      setApiKeyGrantError(t('apiKeys.grantNetwork'));
+      return;
+    }
+    if (res.ok && d.success !== false) {
+      const label = entry.name || t('apiKeys.unnamed');
+      if (d.replayed) toast(t('apiKeys.grantReplayed', label), 'info');
+      else toast(t('apiKeys.grantDone', formatExact(amount), t(spec.unitKey), label), 'success');
+      closeApiKeyGrantModal();
+      await loadApiKeys();
+      return;
+    }
+    const code = d && d.code;
+    if (res.status === 404) {
+      toast(t('apiKeys.grantNotFound'), 'error');
+      closeApiKeyGrantModal();
+      await loadApiKeys();
+    } else if (code === 'periodic_key' || code === 'limit_not_set') {
+      toast(t(code === 'periodic_key' ? 'apiKeys.grantPeriodic' : 'apiKeys.grantLimitNotSet'), 'error', { duration: 8000 });
+      closeApiKeyGrantModal();
+      await loadApiKeys();
+    } else if (code === 'op_conflict') {
+      // That id already granted something else, so that grant stands. A fresh
+      // id lets the operator make a new, deliberate grant after checking.
+      apiKeyGrant.opId = newOpId();
+      setApiKeyGrantError(t('apiKeys.grantOpConflict'));
+      await loadApiKeys();
+      refreshApiKeyGrantEntry();
+    } else if (code === 'invalid_amount') {
+      setApiKeyGrantError(t('apiKeys.grantInvalidAmount'), true);
+    } else if (code === 'invalid_kind') {
+      setApiKeyGrantError(t('apiKeys.grantInvalidKind'));
+    } else if (code === 'invalid_op_id') {
+      apiKeyGrant.opId = newOpId();
+      setApiKeyGrantError(t('apiKeys.grantInvalidOpId'));
+    } else {
+      setApiKeyGrantError((d && d.error) || t('common.failed'));
+    }
+  }
+
+  // ---- History of admin changes ----
+  // Newest first, 50 at a time; "Load more" asks for the events before the last
+  // one shown. The server keeps a deleted key's history, so this works for any
+  // id it was given.
+  const apiKeyHistory = { id: '', events: [], hasMore: false, state: 'idle', error: '', seq: 0 };
+  const API_KEY_HISTORY_ACTIONS = {
+    create: 'apiKeys.histCreate', update: 'apiKeys.histUpdate', grant: 'apiKeys.histGrant',
+    reset: 'apiKeys.histReset', rotate: 'apiKeys.histRotate', delete: 'apiKeys.histDelete'
+  };
+  // Field names of a change, and of the counters a reset recorded.
+  const API_KEY_FIELD_LABELS = {
+    name: 'apiKeys.formName', enabled: 'apiKeys.fieldEnabled', expiresAt: 'apiKeys.expiration',
+    tokenLimit: 'apiKeys.fieldTokenLimit', creditLimit: 'apiKeys.fieldCreditLimit', requestLimit: 'apiKeys.fieldRequestLimit',
+    resetPolicy: 'apiKeys.resetPolicy', enforcementMode: 'apiKeys.enforcement',
+    modelGroups: 'apiKeys.groupsLabel', extraModels: 'apiKeys.extraModelsLabel', allowedModels: 'apiKeys.fieldAllowedModels',
+    tokens: 'apiKeys.fieldTokensUsed', tokensUsed: 'apiKeys.fieldTokensUsed', totalTokens: 'apiKeys.fieldTokensUsed',
+    credits: 'apiKeys.fieldCreditsUsed', creditsUsed: 'apiKeys.fieldCreditsUsed',
+    requests: 'apiKeys.fieldRequestsUsed', requestsCount: 'apiKeys.fieldRequestsUsed', requestsTotal: 'apiKeys.fieldRequestsUsed',
+    requestsSuccess: 'apiKeys.fieldRequestsSuccess', requestsFailed: 'apiKeys.fieldRequestsFailed',
+    requestsCancelled: 'apiKeys.fieldRequestsCancelled', requestsRejected: 'apiKeys.fieldRequestsRejected',
+    inputTokens: 'apiKeys.fieldInputTokens', outputTokens: 'apiKeys.fieldOutputTokens'
+  };
+  const API_KEY_POLICY_LABELS = { lifetime: 'apiKeys.resetLifetime', daily: 'apiKeys.resetDaily', weekly: 'apiKeys.resetWeekly', monthly: 'apiKeys.resetMonthly' };
+  const API_KEY_ENFORCE_LABELS = { soft: 'apiKeys.enforceSoftShort', strict: 'apiKeys.enforceStrictShort' };
+
+  // The fields of a change in the order the labels list them (the edit form's
+  // order, then usage totals before their breakdown); unknown fields last.
+  const API_KEY_FIELD_ORDER = Object.keys(API_KEY_FIELD_LABELS);
+  function apiKeyHistoryFields(changes) {
+    const rank = f => { const i = API_KEY_FIELD_ORDER.indexOf(f); return i < 0 ? API_KEY_FIELD_ORDER.length : i; };
+    return Object.keys(changes).sort((a, b) => rank(a) - rank(b));
+  }
+
+  function apiKeyFieldLabel(field) {
+    return API_KEY_FIELD_LABELS[field] ? t(API_KEY_FIELD_LABELS[field]) : String(field);
+  }
+
+  function openApiKeyHistory(entry) {
+    apiKeyHistory.id = entry.id;
+    apiKeyHistory.events = [];
+    apiKeyHistory.hasMore = false;
+    apiKeyHistory.error = '';
+    $('apiKeyHistory_name').textContent = entry.name || t('apiKeys.unnamed');
+    $('apiKeyHistory_masked').textContent = entry.keyMasked || '';
+    openDialog('apiKeyHistoryModal');
+    loadApiKeyHistory(false);
+  }
+
+  function closeApiKeyHistory() {
+    closeDialog('apiKeyHistoryModal');
+    apiKeyHistory.seq++;
+    apiKeyHistory.id = '';
+    apiKeyHistory.events = [];
+    apiKeyHistory.state = 'idle';
+  }
+
+  async function loadApiKeyHistory(more) {
+    const seq = ++apiKeyHistory.seq;
+    const id = apiKeyHistory.id;
+    if (!id) return;
+    apiKeyHistory.state = 'loading';
+    apiKeyHistory.error = '';
+    renderApiKeyHistory();
+    try {
+      const params = new URLSearchParams({ limit: '50' });
+      const last = apiKeyHistory.events[apiKeyHistory.events.length - 1];
+      if (more && last && last.id != null) params.set('before', String(last.id));
+      const res = await api('/api-keys/' + encodeURIComponent(id) + '/events?' + params.toString());
+      const d = await res.json().catch(() => ({}));
+      if (seq !== apiKeyHistory.seq) return;
+      if (!res.ok) {
+        apiKeyHistory.state = 'error';
+        apiKeyHistory.error = res.status === 404 ? t('apiKeys.historyUnsupported') : ((d && d.error) || t('apiKeys.historyLoadFailed'));
+      } else {
+        const events = Array.isArray(d.events) ? d.events.filter(ev => ev && typeof ev === 'object') : [];
+        apiKeyHistory.events = more ? apiKeyHistory.events.concat(events) : events;
+        apiKeyHistory.hasMore = !!d.hasMore && events.length > 0;
+        apiKeyHistory.state = 'ready';
+      }
+    } catch (e) {
+      if (seq !== apiKeyHistory.seq) return;
+      apiKeyHistory.state = 'error';
+      apiKeyHistory.error = t('apiKeys.historyLoadFailed');
+    }
+    renderApiKeyHistory();
+  }
+
+  // An event's changes arrive as an object, or as the JSON text the server
+  // stored; anything else reads as no changes.
+  function apiKeyEventChanges(ev) {
+    let c = ev.changes;
+    if (typeof c === 'string') {
+      try { c = JSON.parse(c); } catch (e) { c = null; }
+    }
+    return c && typeof c === 'object' && !Array.isArray(c) ? c : {};
+  }
+
+  function apiKeyHistoryActionLabel(ev, changes) {
+    const fields = Object.keys(changes);
+    // A save that only flipped the switch reads as what it did.
+    if (ev.action === 'update' && fields.length === 1 && fields[0] === 'enabled') {
+      const c = changes.enabled;
+      const to = c && typeof c === 'object' && 'to' in c ? c.to : c;
+      return t(to ? 'apiKeys.histEnable' : 'apiKeys.histDisable');
+    }
+    const key = API_KEY_HISTORY_ACTIONS[ev.action];
+    return key ? t(key) : String(ev.action || '—');
+  }
+
+  function apiKeyHistoryValue(field, v) {
+    if (v == null || v === '') return '—';
+    if (field === 'enabled') return t(v ? 'apiKeys.histOn' : 'apiKeys.histOff');
+    if (field === 'expiresAt') return Number(v) > 0 ? fmtUnixLocal(v) : t('apiKeys.histNoExpiry');
+    if (field === 'resetPolicy') return API_KEY_POLICY_LABELS[v] ? t(API_KEY_POLICY_LABELS[v]) : String(v);
+    if (field === 'enforcementMode') return API_KEY_ENFORCE_LABELS[v] ? t(API_KEY_ENFORCE_LABELS[v]) : String(v);
+    const spec = API_KEY_LIMIT_KINDS.find(s => s.limit === field);
+    if (spec) return Number(v) > 0 ? formatExact(v) + ' ' + t(spec.unitKey) : t('apiKeys.histNoLimit');
+    if (Array.isArray(v)) {
+      if (!v.length) return t('apiKeys.histEmptyList');
+      return v.map(x => {
+        if (field !== 'modelGroups') return String(x);
+        const g = modelGroupById(x);
+        return g ? (g.name || String(x)) : String(x);
+      }).join(', ');
+    }
+    if (typeof v === 'number') return formatExact(v);
+    if (typeof v === 'boolean') return t(v ? 'apiKeys.histOn' : 'apiKeys.histOff');
+    if (typeof v === 'object') return JSON.stringify(v);
+    return String(v);
+  }
+
+  // A value a new key leaves unset: nothing, zero (no limit or expiry), off,
+  // or an empty list.
+  function apiKeyHistoryEmptyValue(v) {
+    return v == null || v === '' || v === 0 || v === false || (Array.isArray(v) && !v.length);
+  }
+
+  function apiKeyHistoryItemHtml(ev) {
+    const changes = apiKeyEventChanges(ev);
+    const action = String(ev.action || '');
+    const tone = action === 'grant' ? ' is-grant' : action === 'delete' || action === 'reset' ? ' is-danger' : '';
+    const ts = Number(ev.ts) || 0;
+    let html = '<li class="ak-hist-item"><div class="ak-hist-head">' +
+      '<span class="ak-hist-action' + tone + '">' + escapeHtml(apiKeyHistoryActionLabel(ev, changes)) + '</span>' +
+      '<time class="ak-hist-time"' + (ts ? ' title="' + escapeAttr(fmtUnixLocal(ts)) + '"' : '') + '>' + escapeHtml(fmtUnixShort(ts)) + '</time></div>';
+    const spec = action === 'grant' ? apiKeyLimitSpec(ev.kind) : null;
+    if (spec && Number(ev.amount) > 0) {
+      html += '<div class="ak-hist-amount">' + escapeHtml(t('apiKeys.histGrantAmount', formatExact(ev.amount), t(spec.unitKey))) + '</div>';
+    }
+    const rows = [];
+    apiKeyHistoryFields(changes).forEach(field => {
+      const c = changes[field];
+      const label = '<span class="ak-hist-field">' + escapeHtml(apiKeyFieldLabel(field)) + ':</span> ';
+      const isChange = c && typeof c === 'object' && !Array.isArray(c) && ('from' in c || 'to' in c);
+      // A create records every field from nothing; list only the values the
+      // key started with, and skip the empty ones (no limit, no expiry, no list).
+      if (action === 'create') {
+        const v = isChange ? c.to : c;
+        if (apiKeyHistoryEmptyValue(v)) return;
+        rows.push('<li>' + label + escapeHtml(apiKeyHistoryValue(field, v)) + '</li>');
+        return;
+      }
+      if (isChange) {
+        rows.push('<li>' + label + escapeHtml(apiKeyHistoryValue(field, c.from)) + ' <span aria-hidden="true">→</span><span class="sr-only">' +
+          escapeHtml(t('apiKeys.histTo')) + '</span> ' + escapeHtml(apiKeyHistoryValue(field, c.to)) + '</li>');
+        return;
+      }
+      rows.push('<li>' + label + escapeHtml(apiKeyHistoryValue(field, c)) + '</li>');
+    });
+    if (rows.length) html += '<ul class="ak-hist-changes">' + rows.join('') + '</ul>';
+    if (ev.reason) html += '<div class="ak-hist-reason">' + escapeHtml(t('apiKeys.histReason', String(ev.reason))) + '</div>';
+    const by = [ev.actor || 'admin'];
+    if (ev.ip) by.push(String(ev.ip));
+    html += '<div class="ak-hist-meta">' + escapeHtml(by.join(' · ')) + '</div></li>';
+    return html;
+  }
+
+  function renderApiKeyHistory() {
+    const list = $('apiKeyHistory_list');
+    const status = $('apiKeyHistory_status');
+    const more = $('apiKeyHistory_more');
+    const retry = $('apiKeyHistory_retry');
+    if (!list || !status) return;
+    const h = apiKeyHistory;
+    list.innerHTML = h.events.map(apiKeyHistoryItemHtml).join('');
+    list.classList.toggle('hidden', !h.events.length);
+    let text = '';
+    if (h.state === 'loading') text = t('apiKeys.historyLoading');
+    else if (h.state === 'error') text = h.error || t('apiKeys.historyLoadFailed');
+    else if (h.state === 'ready' && !h.events.length) text = t('apiKeys.historyEmpty');
+    status.textContent = text;
+    status.classList.toggle('hidden', !text);
+    status.classList.toggle('is-error', h.state === 'error');
+    if (more) more.classList.toggle('hidden', !(h.hasMore && h.state === 'ready'));
+    if (retry) retry.classList.toggle('hidden', h.state !== 'error');
+  }
+
+  // Redraws the API key dialogs that are open, after a language switch.
+  function refreshApiKeyDialogs() {
+    syncApiKeyCreditHelper();
+    if (isDialogOpen('apiKeyModal')) syncApiKeyQuotaUI();
+    if (isDialogOpen('apiKeyGrantModal')) renderApiKeyGrant();
+    if (isDialogOpen('apiKeyHistoryModal')) renderApiKeyHistory();
   }
 
   async function showNewApiKey(plaintext, id) {
@@ -3783,12 +4773,13 @@
   function showModelGroupKeys(gid) {
     apiKeysQuery.q = '';
     apiKeysQuery.status = '';
+    apiKeysQuery.mode = '';
     apiKeysQuery.quota = '';
     apiKeysQuery.usage = '';
     apiKeysQuery.modelGroup = gid;
     apiKeysQuery.offset = 0;
     if ($('apiKeysSearch')) $('apiKeysSearch').value = '';
-    ['apiKeysFilterStatus', 'apiKeysFilterQuota', 'apiKeysFilterUsage'].forEach(id => {
+    ['apiKeysFilterStatus', 'apiKeysFilterMode', 'apiKeysFilterQuota', 'apiKeysFilterUsage'].forEach(id => {
       const el = $(id);
       if (!el) return;
       el.value = '';
@@ -4126,14 +5117,26 @@
         if (!btn) return;
         const action = btn.dataset.apikeyAction;
         const id = btn.dataset.id;
-        if (!id) return;
-        const entry = apiKeysCache.find(x => x.id === id);
-        const name = entry ? entry.name : '';
-        if (action === 'edit') openApiKeyModal(entry);
-        else if (action === 'delete') deleteApiKeyEntry(id, name);
-        else if (action === 'reset') resetApiKeyUsageEntry(id, name);
-        else if (action === 'rotate') rotateApiKeyEntry(id, name);
-        else if (action === 'portal') sharePortalLink(id);
+        // The switch acts on change, below.
+        if (!id || action === 'toggle') return;
+        if (action === 'menu') {
+          if (apiKeyRowMenu.trigger === btn) closeApiKeyRowMenu(true);
+          else openApiKeyRowMenu(btn, false);
+          return;
+        }
+        if (action === 'quota') {
+          toggleApiKeyQuotaExact(btn);
+          return;
+        }
+        runApiKeyRowAction(action, id);
+      });
+      // Arrow keys on a row's menu button open its menu at the first or last item.
+      list.addEventListener('keydown', e => {
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        const btn = e.target.closest('[data-apikey-action="menu"]');
+        if (!btn) return;
+        e.preventDefault();
+        openApiKeyRowMenu(btn, e.key === 'ArrowUp');
       });
       list.addEventListener('change', e => {
         const cb = e.target.closest('input[data-apikey-action="toggle"]');
@@ -4166,30 +5169,61 @@
       if (!apiKeyLastPortalUrl) return;
       try { await copyText(apiKeyLastPortalUrl); toast(t('apiKeys.copySuccess'), 'success'); } catch (e) { toast(t('common.failed'), 'error'); }
     });
-    const limitBy = $('apiKeyForm_limitBy');
-    if (limitBy) limitBy.addEventListener('change', () => { apiKeyLimitByTouched = true; syncLimitByUI(); });
-    const amountEl = $('apiKeyForm_amount');
-    if (amountEl) amountEl.addEventListener('input', syncApiKeyCreditHelper);
+    // Quota panel: switching to a limited mode with no row ticked ticks the
+    // usual one (credits once a price book exists, raw tokens otherwise).
+    qsa('input[name="apiKeyForm_mode"]').forEach(radio => radio.addEventListener('change', () => {
+      apiKeyQuotaTouched = true;
+      if (apiKeyFormMode() !== 'unlimited' && !API_KEY_LIMIT_KINDS.some(apiKeyLimitChecked)) {
+        const spec = apiKeyLimitSpec(apiKeyPricing.state === 'ready' ? 'credits' : 'tokens');
+        if (spec && $(spec.check)) $(spec.check).checked = true;
+      }
+      setApiKeyLimitError('', '');
+      syncApiKeyQuotaUI();
+    }));
+    const periodSel = $('apiKeyForm_resetPolicy');
+    if (periodSel) periodSel.addEventListener('change', syncApiKeyQuotaUI);
+    const limitRows = $('apiKeyForm_limitsGroup');
+    if (limitRows) {
+      limitRows.addEventListener('change', e => {
+        const box = e.target.closest('input[data-limit-check]');
+        if (!box) return;
+        apiKeyQuotaTouched = true;
+        setApiKeyLimitError('', '');
+        const spec = apiKeyLimitSpec(box.dataset.limitCheck);
+        if (box.checked && spec && $(spec.input) && !$(spec.input).value) $(spec.input).focus();
+        syncApiKeyQuotaUI();
+      });
+      // Typing an amount into a row ticks it.
+      limitRows.addEventListener('input', e => {
+        const input = e.target.closest('input[data-limit-input]');
+        if (!input) return;
+        apiKeyQuotaTouched = true;
+        const spec = apiKeyLimitSpec(input.dataset.limitInput);
+        if (spec && Number(input.value) > 0 && $(spec.check)) $(spec.check).checked = true;
+        setApiKeyLimitError('', '');
+        syncApiKeyQuotaUI();
+      });
+      limitRows.addEventListener('click', e => {
+        const btn = e.target.closest('[data-preset][data-limit-kind]');
+        const spec = btn && apiKeyLimitSpec(btn.dataset.limitKind);
+        if (!spec || !$(spec.input)) return;
+        apiKeyQuotaTouched = true;
+        $(spec.input).value = btn.dataset.preset;
+        setApiKeyLimitError('', '');
+        syncApiKeyQuotaUI();
+      });
+    }
     const modelScope = $('apiKeyForm_modelScope');
     if (modelScope) modelScope.addEventListener('change', syncModelScopeUI);
     bindModelPicker(apiKeyModelPicker);
-    const presets = $('apiKeyForm_presets');
-    if (presets) presets.addEventListener('click', e => {
-      const btn = e.target.closest('[data-preset]');
-      if (!btn || !$('apiKeyForm_amount')) return;
-      $('apiKeyForm_amount').value = btn.dataset.preset;
-      presets.querySelectorAll('.ak-preset').forEach((el) => {
-        el.classList.toggle('is-active', el === btn);
-      });
-      syncApiKeyCreditHelper();
-    });
-    ['apiKeysSearch', 'apiKeysFilterGroup', 'apiKeysFilterStatus', 'apiKeysFilterQuota', 'apiKeysFilterUsage', 'apiKeysSort'].forEach(id => {
+    ['apiKeysSearch', 'apiKeysFilterGroup', 'apiKeysFilterStatus', 'apiKeysFilterMode', 'apiKeysFilterQuota', 'apiKeysFilterUsage', 'apiKeysSort'].forEach(id => {
       const el = $(id);
       if (!el) return;
       const apply = () => {
         apiKeysQuery.q = $('apiKeysSearch') ? $('apiKeysSearch').value.trim() : '';
         apiKeysQuery.modelGroup = $('apiKeysFilterGroup') ? $('apiKeysFilterGroup').value : '';
         apiKeysQuery.status = $('apiKeysFilterStatus') ? $('apiKeysFilterStatus').value : '';
+        apiKeysQuery.mode = $('apiKeysFilterMode') ? $('apiKeysFilterMode').value : '';
         apiKeysQuery.quota = $('apiKeysFilterQuota') ? $('apiKeysFilterQuota').value : '';
         apiKeysQuery.usage = $('apiKeysFilterUsage') ? $('apiKeysFilterUsage').value : '';
         apiKeysQuery.sort = $('apiKeysSort') ? $('apiKeysSort').value : 'created_desc';
@@ -4215,7 +5249,57 @@
     if (batchClose) batchClose.addEventListener('click', closeBatchResultModal);
     const batchCloseX = $('apiKeyBatchResultClose');
     if (batchCloseX) batchCloseX.addEventListener('click', closeBatchResultModal);
+    ensureApiKeyRowMenu();
+    bindApiKeyGrantEvents();
+    bindApiKeyHistoryEvents();
     bindModelGroupEvents();
+  }
+
+  function bindApiKeyGrantEvents() {
+    const kinds = $('apiKeyGrant_kinds');
+    if (kinds) kinds.addEventListener('change', e => {
+      const radio = e.target.closest('input[name="apiKeyGrant_kind"]');
+      if (!radio || !apiKeyLimitSpec(radio.value)) return;
+      // An amount means something else in another unit, so it is cleared.
+      apiKeyGrant.kind = radio.value;
+      $('apiKeyGrant_amount').value = '';
+      setApiKeyGrantError('');
+      syncApiKeyGrantKind();
+    });
+    const amount = $('apiKeyGrant_amount');
+    if (amount) {
+      amount.addEventListener('input', syncApiKeyGrantPreview);
+      amount.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); submitApiKeyGrant(); }
+      });
+    }
+    const presets = $('apiKeyGrant_presets');
+    if (presets) presets.addEventListener('click', e => {
+      const btn = e.target.closest('[data-grant-preset]');
+      if (!btn || !amount) return;
+      amount.value = btn.dataset.grantPreset;
+      syncApiKeyGrantPreview();
+    });
+    const save = $('apiKeyGrantSaveBtn');
+    if (save) save.addEventListener('click', submitApiKeyGrant);
+    const cancel = $('apiKeyGrantCancelBtn');
+    if (cancel) cancel.addEventListener('click', closeApiKeyGrantModal);
+    const close = $('apiKeyGrantClose');
+    if (close) close.addEventListener('click', closeApiKeyGrantModal);
+    bindDialogBackdropClose('apiKeyGrantModal', closeApiKeyGrantModal);
+  }
+
+  function bindApiKeyHistoryEvents() {
+    const more = $('apiKeyHistory_more');
+    if (more) more.addEventListener('click', () => loadApiKeyHistory(true));
+    // A failed first page retries from the top; a failed "Load more" retries that.
+    const retry = $('apiKeyHistory_retry');
+    if (retry) retry.addEventListener('click', () => loadApiKeyHistory(apiKeyHistory.events.length > 0));
+    const closeBtn = $('apiKeyHistoryCloseBtn');
+    if (closeBtn) closeBtn.addEventListener('click', closeApiKeyHistory);
+    const closeX = $('apiKeyHistoryClose');
+    if (closeX) closeX.addEventListener('click', closeApiKeyHistory);
+    bindDialogBackdropClose('apiKeyHistoryModal', closeApiKeyHistory);
   }
 
   async function rotateApiKeyEntry(id, name) {

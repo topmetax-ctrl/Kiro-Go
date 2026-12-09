@@ -387,7 +387,7 @@ func TestAssignModelGroups(t *testing.T) {
 	vipOnly, _, _ := s.Create(CreateInput{Name: "vip-only", Enabled: true, ModelGroups: []string{vip.ID}})
 
 	openBefore := rawMetadata(t, s, open.Key.ID)
-	res, err := s.AssignModelGroups([]string{legacy.Key.ID, open.Key.ID, grouped.Key.ID, grouped.Key.ID}, []string{vip.ID}, nil)
+	res, err := s.AssignModelGroups([]string{legacy.Key.ID, open.Key.ID, grouped.Key.ID, grouped.Key.ID}, []string{vip.ID}, nil, AdminMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,14 +409,14 @@ func TestAssignModelGroups(t *testing.T) {
 	}
 
 	// Adding again changes nothing.
-	if res, err = s.AssignModelGroups([]string{legacy.Key.ID}, []string{vip.ID}, nil); err != nil || res.Updated != 0 || res.SkippedOpen != nil {
+	if res, err = s.AssignModelGroups([]string{legacy.Key.ID}, []string{vip.ID}, nil, AdminMeta{}); err != nil || res.Updated != 0 || res.SkippedOpen != nil {
 		t.Fatalf("idempotent add: %+v err=%v", res, err)
 	}
 
 	// Removing VIP would leave "vip-only" with nothing: the whole call is
 	// refused and "grouped" (which would keep Public) is not touched either.
 	groupedBefore := rawMetadata(t, s, grouped.Key.ID)
-	_, err = s.AssignModelGroups([]string{grouped.Key.ID, vipOnly.Key.ID, open.Key.ID, legacy.Key.ID}, nil, []string{vip.ID})
+	_, err = s.AssignModelGroups([]string{grouped.Key.ID, vipOnly.Key.ID, open.Key.ID, legacy.Key.ID}, nil, []string{vip.ID}, AdminMeta{})
 	var unr *WouldUnrestrictError
 	if !errors.As(err, &unr) || join(unr.KeyIDs) != vipOnly.Key.ID || !errors.Is(err, ErrWouldUnrestrict) {
 		t.Fatalf("would unrestrict: %v", err)
@@ -429,7 +429,7 @@ func TestAssignModelGroups(t *testing.T) {
 	}
 
 	// Swap in one call: add Public, remove VIP.
-	if res, err = s.AssignModelGroups([]string{vipOnly.Key.ID}, []string{pub.ID}, []string{vip.ID}); err != nil || res.Updated != 1 {
+	if res, err = s.AssignModelGroups([]string{vipOnly.Key.ID}, []string{pub.ID}, []string{vip.ID}, AdminMeta{}); err != nil || res.Updated != 1 {
 		t.Fatalf("swap: %+v err=%v", res, err)
 	}
 	if rec, _ = s.Get(vipOnly.Key.ID); join(rec.Key.AllowedModels) != "haiku" || join(rec.Key.ModelGroups) != pub.ID {
@@ -437,7 +437,7 @@ func TestAssignModelGroups(t *testing.T) {
 	}
 
 	// A key with extras may lose its last group.
-	if _, err = s.AssignModelGroups([]string{legacy.Key.ID}, nil, []string{vip.ID}); err != nil {
+	if _, err = s.AssignModelGroups([]string{legacy.Key.ID}, nil, []string{vip.ID}, AdminMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	if rec, _ = s.Get(legacy.Key.ID); join(rec.Key.AllowedModels) != "old" || rec.Key.ModelGroups != nil {
@@ -449,13 +449,13 @@ func TestAssignModelGroups(t *testing.T) {
 
 	// An open key holds no group to remove: a remove alone leaves it alone
 	// and does not report it as skipped.
-	if res, err = s.AssignModelGroups([]string{open.Key.ID}, nil, []string{vip.ID}); err != nil || res.Updated != 0 || res.SkippedOpen != nil {
+	if res, err = s.AssignModelGroups([]string{open.Key.ID}, nil, []string{vip.ID}, AdminMeta{}); err != nil || res.Updated != 0 || res.SkippedOpen != nil {
 		t.Fatalf("remove from open key: %+v err=%v", res, err)
 	}
 	// Only open keys selected: nothing is written and the call still succeeds,
 	// with or without a remove next to the add.
 	for name, remove := range map[string][]string{"add": nil, "swap": {vip.ID}} {
-		res, err = s.AssignModelGroups([]string{open.Key.ID}, []string{pub.ID}, remove)
+		res, err = s.AssignModelGroups([]string{open.Key.ID}, []string{pub.ID}, remove, AdminMeta{})
 		if err != nil || res.Updated != 0 || join(res.SkippedOpen) != open.Key.ID {
 			t.Fatalf("%s on open key only: %+v err=%v", name, res, err)
 		}
@@ -465,15 +465,18 @@ func TestAssignModelGroups(t *testing.T) {
 	}
 
 	for name, call := range map[string]func() error{
-		"no keys":     func() error { _, err := s.AssignModelGroups(nil, []string{vip.ID}, nil); return err },
-		"no groups":   func() error { _, err := s.AssignModelGroups([]string{open.Key.ID}, nil, nil); return err },
-		"unknown key": func() error { _, err := s.AssignModelGroups([]string{"nope"}, []string{vip.ID}, nil); return err },
+		"no keys":   func() error { _, err := s.AssignModelGroups(nil, []string{vip.ID}, nil, AdminMeta{}); return err },
+		"no groups": func() error { _, err := s.AssignModelGroups([]string{open.Key.ID}, nil, nil, AdminMeta{}); return err },
+		"unknown key": func() error {
+			_, err := s.AssignModelGroups([]string{"nope"}, []string{vip.ID}, nil, AdminMeta{})
+			return err
+		},
 		"unknown group": func() error {
-			_, err := s.AssignModelGroups([]string{open.Key.ID}, []string{"mg_nope"}, nil)
+			_, err := s.AssignModelGroups([]string{open.Key.ID}, []string{"mg_nope"}, nil, AdminMeta{})
 			return err
 		},
 		"add+remove": func() error {
-			_, err := s.AssignModelGroups([]string{open.Key.ID}, []string{vip.ID}, []string{vip.ID})
+			_, err := s.AssignModelGroups([]string{open.Key.ID}, []string{vip.ID}, []string{vip.ID}, AdminMeta{})
 			return err
 		},
 	} {
@@ -500,7 +503,7 @@ func TestAssignModelGroupsMixedOpenAndRestricted(t *testing.T) {
 	legacy, _, _ := s.Create(CreateInput{Name: "legacy", Enabled: true, AllowedModels: []string{"old"}})
 	openABefore := rawMetadata(t, s, openA.Key.ID)
 
-	res, err := s.AssignModelGroups([]string{openA.Key.ID, vipOnly.Key.ID, openB.Key.ID, legacy.Key.ID}, []string{pub.ID}, []string{vip.ID})
+	res, err := s.AssignModelGroups([]string{openA.Key.ID, vipOnly.Key.ID, openB.Key.ID, legacy.Key.ID}, []string{pub.ID}, []string{vip.ID}, AdminMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +542,7 @@ func TestModelGroupPerKeyLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AssignModelGroups([]string{rec.Key.ID}, ids[maxModelGroupsPerKey:], nil); !errors.Is(err, ErrInvalidInput) {
+	if _, err := s.AssignModelGroups([]string{rec.Key.ID}, ids[maxModelGroupsPerKey:], nil, AdminMeta{}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("too many groups on assign: %v", err)
 	}
 }
@@ -593,7 +596,7 @@ func TestModelGroupKeepsOtherMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	keep("group update")
-	if _, err := s.AssignModelGroups([]string{id}, []string{pub.ID}, []string{vip.ID}); err != nil {
+	if _, err := s.AssignModelGroups([]string{id}, []string{pub.ID}, []string{vip.ID}, AdminMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	keep("assign")
@@ -795,14 +798,14 @@ func TestModelGroupEditByOlderBinaryKept(t *testing.T) {
 
 	// Assign: the stale key is taken as its single list before the change.
 	viaAssign := narrowed("assign")
-	if _, err := s.AssignModelGroups([]string{viaAssign.Key.ID}, []string{pub.ID}, nil); err != nil {
+	if _, err := s.AssignModelGroups([]string{viaAssign.Key.ID}, []string{pub.ID}, nil, AdminMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.Get(viaAssign.Key.ID); join(got.Key.AllowedModels) != "p1,v1" || join(got.Key.ModelGroups) != pub.ID || join(got.Key.ExtraModels) != "v1" {
 		t.Fatalf("assign on narrowed key: %+v", got.Key)
 	}
 	viaRemove := narrowed("remove")
-	if res, err := s.AssignModelGroups([]string{viaRemove.Key.ID}, nil, []string{vip.ID}); err != nil || res.Updated != 1 {
+	if res, err := s.AssignModelGroups([]string{viaRemove.Key.ID}, nil, []string{vip.ID}, AdminMeta{}); err != nil || res.Updated != 1 {
 		t.Fatalf("remove stale group: %+v err=%v", res, err)
 	}
 	if got, _ := s.Get(viaRemove.Key.ID); join(got.Key.AllowedModels) != "v1" || got.Key.ModelGroups != nil {
@@ -865,10 +868,10 @@ func TestAssignModelGroupsUnknownKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Delete(gone.Key.ID); err != nil {
+	if err := s.Delete(gone.Key.ID, AdminMeta{}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.AssignModelGroups([]string{keep.Key.ID, gone.Key.ID}, []string{pub.ID}, nil)
+	_, err = s.AssignModelGroups([]string{keep.Key.ID, gone.Key.ID}, []string{pub.ID}, nil, AdminMeta{})
 	var unknown *UnknownKeysError
 	if !errors.As(err, &unknown) || !errors.Is(err, ErrInvalidInput) || join(unknown.KeyIDs) != gone.Key.ID {
 		t.Fatalf("assign with a deleted key: %v", err)
