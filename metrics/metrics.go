@@ -724,6 +724,11 @@ type store struct {
 	// started collecting: process start, or the last Reset. Everything memory-only
 	// is empty before it, which is not the same as "no traffic".
 	sinceMs int64
+	// rollupsResetMs is when provider hourly rollups were last cleared, by
+	// Reset or ResetProvider (0: never). The hour it fell in, and every hour
+	// before it, may have lost attempts, so attempt coverage restarts at the
+	// first whole hour after it (see ForwardAttemptHours). Persisted.
+	rollupsResetMs int64
 }
 
 var s = newStore()
@@ -2413,6 +2418,8 @@ func Reset() {
 	s.byModel = newModelTable()
 	s.buckets = make(map[int64]*Bucket)
 	s.sinceMs = time.Now().UnixMilli()
+	s.rollupsResetMs = s.sinceMs
+	routeOutcomes.reset()
 
 	// Re-seed provider entries so names survive the reset (the filter dropdown
 	// would otherwise empty until traffic resumes) and in-flight stays balanced.
@@ -2450,6 +2457,7 @@ func ResetProvider(id string) bool {
 	fresh.inFlight = p.inFlight
 	fresh.peakFlight = p.inFlight
 	s.byProvider[id] = fresh
+	s.rollupsResetMs = time.Now().UnixMilli()
 
 	for rid, r := range s.byRoute {
 		if r.providerID == id {

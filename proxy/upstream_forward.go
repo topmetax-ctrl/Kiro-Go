@@ -76,13 +76,35 @@ func (h *Handler) tryForwardUpstream(r *http.Request, w http.ResponseWriter, bod
 	// whose compat rule rewrote thinking records its own (see below).
 	clientReasoning := eventReasoningFromContext(r.Context())
 	var last forwardOutcome
+	// sentEarlier is set once a target made an upstream call, so a later
+	// target's success is a fallback recovery only when something was really
+	// tried before it (a target with no enabled connection sends nothing).
+	sentEarlier := false
+	// settled makes the logical outcome exactly-once: every exit below either
+	// records it or declines the request (the pool records none). A panic out
+	// of the loop (a relay fault) records one on its way up; the panic itself
+	// continues unchanged.
+	settled := false
+	defer func() {
+		if settled {
+			return
+		}
+		if r.Context().Err() != nil {
+			metrics.RecordRouteOutcome(metrics.RouteCancelled)
+		} else {
+			metrics.RecordRouteOutcome(metrics.RouteFinalFailed)
+		}
+	}()
 	for i, rt := range targets {
 		// The Kiro Pool sentinel is a special target that signals "fall through to
 		// the built-in account pool". When it appears, stop trying upstream targets
 		// and return false so the caller continues with the normal Kiro dispatch.
 		// This lets the pool participate in failover: an operator can configure
 		// "9aws P0 -> Kiro Pool P1" and the pool becomes the backup, not the default.
+		// Upstream attempts already made are counted as attempts; the logical
+		// request belongs to the pool and records no forwarded outcome.
 		if rt.Provider.ID == metrics.KiroPoolID {
+			settled = true
 			return false
 		}
 		// Per-target web_search strategy: an "unsupported" target cannot handle a
@@ -122,8 +144,11 @@ func (h *Handler) tryForwardUpstream(r *http.Request, w http.ResponseWriter, bod
 		last = outcome
 		if outcome.committed {
 			// The client has its answer (success, or an error we chose to surface).
+			settled = true
+			metrics.RecordRouteOutcome(forwardRouteOutcome(outcome, sentEarlier))
 			return true
 		}
+		sentEarlier = sentEarlier || outcome.calls > 0
 		if !outcome.retryable {
 			break
 		}
@@ -136,10 +161,13 @@ func (h *Handler) tryForwardUpstream(r *http.Request, w http.ResponseWriter, bod
 	// Every eligible target failed without producing a client response. Report the
 	// last failure — the client asked for one model and gets one error, rather
 	// than an error per attempted provider.
+	settled = true
 	if last.canceled {
 		// Client gave up mid-attempt; nothing to send and nothing to blame.
+		metrics.RecordRouteOutcome(metrics.RouteCancelled)
 		return true
 	}
+	metrics.RecordRouteOutcome(metrics.RouteFinalFailed)
 	h.recordFailure()
 	if isClaudeRoute {
 		h.sendClaudeError(w, last.status, "api_error", last.clientMsg)
@@ -147,6 +175,28 @@ func (h *Handler) tryForwardUpstream(r *http.Request, w http.ResponseWriter, bod
 		h.sendOpenAIError(w, last.status, "server_error", last.clientMsg)
 	}
 	return true
+}
+
+// forwardRouteOutcome classifies how a logical forwarded request ended, from
+// the committed outcome of the target that answered and whether an earlier
+// target made an upstream call. A request served by the first call it made is
+// a first-attempt success; a second call to the same target (another
+// connection, or the resend without the stream usage option) is a retry; a
+// later target after an earlier one sent something is a fallback, whatever
+// happened within it.
+func forwardRouteOutcome(o forwardOutcome, sentEarlier bool) metrics.RouteOutcome {
+	switch {
+	case o.canceled:
+		return metrics.RouteCancelled
+	case !o.ok:
+		return metrics.RouteFinalFailed
+	case sentEarlier:
+		return metrics.RouteRecoveredFallback
+	case o.calls > 1:
+		return metrics.RouteRecoveredRetry
+	default:
+		return metrics.RouteFirstAttempt
+	}
 }
 
 // forwardOutcome describes one attempt against a single upstream target.
@@ -182,6 +232,14 @@ type forwardOutcome struct {
 	// stream_options the proxy added. Nothing was recorded or written for it;
 	// the caller retries the connection with the client's own body.
 	streamUsageRefused bool
+	// ok marks a committed attempt that served the client a complete success.
+	// committed alone cannot say it: an error the proxy chose to surface, a
+	// truncated stream and an upstream-reported failure are committed too.
+	ok bool
+	// calls is how many upstream calls forwardToTarget made for this target:
+	// one per connection tried, plus the resend without the stream usage
+	// option. Zero when it failed before choosing a connection.
+	calls int
 }
 
 // providerLevelFailure reports whether this outcome implicates the PROVIDER — its
@@ -309,8 +367,10 @@ func (h *Handler) forwardToTarget(r *http.Request, w http.ResponseWriter, body [
 	var last forwardOutcome
 	var sawNonAuth bool
 	var sawProviderRetryable bool
+	calls := 0
 	for i, conn := range conns {
 		moreConns := i+1 < len(conns)
+		calls++
 		outcome := h.forwardOneConnection(r, w, payload, model, stream, usageInjected, subPath, isClaudeRoute, captureUserText, route, rt, attempt, moreTargets, moreConns, conn, apiKeyID, compat, reasoning)
 		if outcome.streamUsageRefused {
 			// The upstream refused the attempt that carried the field the
@@ -320,6 +380,7 @@ func (h *Handler) forwardToTarget(r *http.Request, w http.ResponseWriter, body [
 			// normal path.
 			refusal := outcome.upstreamStatus
 			payload, usageInjected = clientPayload, false
+			calls++
 			outcome = h.forwardOneConnection(r, w, payload, model, stream, false, subPath, isClaudeRoute, captureUserText, route, rt, attempt, moreTargets, moreConns, conn, apiKeyID, compat, reasoning)
 			// Only an upstream that accepted the body without the field
 			// proves the field was the cause.
@@ -328,6 +389,7 @@ func (h *Handler) forwardToTarget(r *http.Request, w http.ResponseWriter, body [
 					up.Name, usageTarget.model, refusal, streamUsageRejectTTL)
 			}
 		}
+		outcome.calls = calls
 		last = outcome
 		if outcome.committed || outcome.canceled {
 			return outcome
@@ -876,7 +938,7 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 	if ok && relayErr == nil && usage.ServerTool.WebSearchRequests > 0 {
 		recordToolUsageForward(requestIDFromContext(r.Context()), &usage.ServerTool, up.ID)
 	}
-	return forwardOutcome{committed: true, status: resp.StatusCode, upstreamStatus: resp.StatusCode}
+	return forwardOutcome{committed: true, ok: ok && relayErr == nil, status: resp.StatusCode, upstreamStatus: resp.StatusCode}
 }
 
 // sendForwardStreamError appends an error frame to an already-committed relayed

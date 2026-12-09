@@ -911,6 +911,14 @@ func (h *Handler) finishForwardLocalFailure(ctx context.Context, consumed forwar
 		SessionMapped: sessionMappedUpstream(consumed.sess, provider),
 	}
 	metrics.Record(ev)
+	// Only the client's context proves cancellation: a round in flight when
+	// the client left fails here as a 502 (the Event keeps it), but the
+	// logical request was cancelled, not failed.
+	if canceled || ctx.Err() != nil {
+		metrics.RecordRouteOutcome(metrics.RouteCancelled)
+	} else {
+		metrics.RecordRouteOutcome(metrics.RouteFinalFailed)
+	}
 	if !canceled {
 		// A client disconnect is not a failed request (same rule as the forward
 		// path): it advances neither the success nor the failure counter.
@@ -1191,6 +1199,10 @@ func (h *Handler) recordForwardLocalRequest(ctx context.Context, consumed forwar
 		SessionScope:  consumed.sess.Scope.String(),
 		SessionMapped: sessionMappedUpstream(consumed.sess, provider),
 	})
+	// One logical request, pinned to one target with one connection per round:
+	// its rounds are the tool loop, not retries, so a success is a first
+	// attempt.
+	metrics.RecordRouteOutcome(metrics.RouteFirstAttempt)
 	// The key's event carries the same summed cache figures, so the price book
 	// can weight cached input rather than bill it as fresh.
 	read, write, write1h := consumed.keyCache()

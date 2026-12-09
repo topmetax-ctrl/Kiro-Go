@@ -102,6 +102,57 @@ Create/update accept optional `requestLimit`, `expiresAt` (unix seconds),
 writes only the fields it is sent and accepts optional `expect` (values the
 client loaded; a stale one is `409 conflict`, nothing written) and `reason`.
 
+### Overview route
+
+| Method | Path | Query | Response |
+|---|---|---|---|
+| GET | `/admin/api/overview` | `hours=N` (1 to 8784), or `from`/`to` (ms), or nothing for all time | One read-only answer for the admin Overview page: `generatedAt`, `range`, `status`, `coverage`, `kpis`, `series`, `tokens`, `performance`, `top`, `providers`, `resources`, `attention`. 400 `{error}` for a malformed range. Response types: `overviewResponse` in `proxy/admin_overview.go` |
+
+- Sources: totals, series and Top Keys from `usage_hourly`; latency
+  percentiles, Top Models (by the model the client asked for), the 5m/1h
+  cache-write split and pricing coverage from `request_events` (raw
+  retention); upstream attempts, provider health and route outcome counters
+  from the metrics store. The Kiro pool is excluded where the source can tell
+  it apart. The metrics cost estimate is never read; no key secret is
+  returned.
+- Times are epoch ms. `null` means no data or not measurable, `0` a real zero.
+  `prev` is the previous window of equal length, null unless that window is
+  fully covered (recording before it, no gap, checkable by the metrics).
+- Credits are price-book credits from the first request charged under a book
+  (`coverage.credits.from`). Before it the stored credits are the upstream's
+  own metering, another unit, so every credit and amount figure before it is
+  `null`, never 0: the KPI, each series point and the Top Keys and Top Models
+  credits and amounts. `kpis.credits.prev` also needs the previous window to
+  start at or after that request.
+- Amount is credits times the unit price of each request's own price version
+  (raw retention); older hours use the book active at the end of the hour.
+  Top Keys values whole hours with the book active in that hour too (raw rows
+  value only the hours a book was created in and the partial edge hours), so
+  a request admitted under one version that settles in a later hour after a
+  new book can make `top.keys.total.amount` differ slightly from
+  `kpis.credits.amount`.
+- Route outcome counters count one outcome per logical forwarded request. A
+  request that falls through to the Kiro pool after a failed forward attempt
+  records that attempt but no outcome: the pool is out of scope.
+- `performance.attemptsPerRequest` divides upstream attempts by the outcome
+  counters' total for the hours they cover, and by the key store's requests
+  (rejected excluded, Kiro-pool-served keyed requests included) for earlier
+  hours. The key store stands in only from the first whole hour of complete
+  logical data (`coverage.logical.from`): an hour before it can hold a
+  fraction of the traffic without being empty, so the gap test cannot flag
+  it.
+- Gap detection and attempts start at the first whole hour after the latest
+  metrics reset (global or per provider), which the metrics state file keeps.
+- The overview reads the key store through its read-only pool only. Without
+  that pool it reads nothing: the key-store blocks are `null`, the status is
+  `unknown` with reason `store_unhealthy`, and a `store_unhealthy` attention
+  item is listed. The overview caches are warmed once in the background a few
+  seconds after the key store opens.
+- A range edge inside raw retention is cut exactly; an older edge hour is
+  taken whole and `range.from`/`range.to` say so. Day buckets are UTC+7.
+- Named thresholds (gap, low success, key quota and expiry, provider health)
+  live as commented constants at the top of `proxy/admin_overview.go`.
+
 ## Portal
 
 Identity comes from cookie `portal_session` (HttpOnly, SameSite=Lax, Path=/portal,

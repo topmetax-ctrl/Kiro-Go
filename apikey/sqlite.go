@@ -220,6 +220,8 @@ type Service struct {
 	hourlyRetain time.Duration
 	hub          *portalHub
 	handoffHook  func(phase string)
+	// rawCache holds the admin overview's aggregates of closed raw-event hours.
+	rawCache rawHourCache
 }
 
 // Open creates (or opens) the SQLite store and applies schema migrations.

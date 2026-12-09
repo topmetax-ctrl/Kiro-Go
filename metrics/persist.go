@@ -35,6 +35,12 @@ type persistedState struct {
 	ByKey             map[string]persistedKey      `json:"byKey,omitempty"`
 	ByModel           map[string]persistedModel    `json:"byModel,omitempty"`
 	ToolStats         map[string]persistedToolAgg  `json:"toolStats,omitempty"`
+	// RouteOutcomes is additive: a file written before it existed loads with
+	// no outcomes, and an older build ignores the field.
+	RouteOutcomes *persistedRouteOutcomes `json:"routeOutcomes,omitempty"`
+	// RollupsResetMs is when provider rollups were last cleared (see
+	// store.rollupsResetMs). Additive like RouteOutcomes.
+	RollupsResetMs int64 `json:"rollupsResetMs,omitempty"`
 }
 
 // persistedIP is one source IP's saved state: the lifetime counters plus the
@@ -318,6 +324,8 @@ func Save(path string) error {
 	}
 	st.ByKey = toPersistedKeys(s.byKey.save(cutoffHour))
 	st.ByModel = toPersistedModels(s.byModel.save(cutoffHour))
+	st.RouteOutcomes = routeOutcomes.save(cutoffHour)
+	st.RollupsResetMs = s.rollupsResetMs
 	// Tool stats (bounded, additive)
 	ts.mu.Lock()
 	if len(ts.overall) > 0 {
@@ -560,6 +568,8 @@ func Load(path string) error {
 	}
 	s.byKey.load(fromPersistedKeys(st.ByKey), cutoffHour)
 	s.byModel.load(fromPersistedModels(st.ByModel), cutoffHour)
+	routeOutcomes.load(st.RouteOutcomes, cutoffHour)
+	s.rollupsResetMs = max(st.RollupsResetMs, 0)
 	// Restore tool stats (additive: old files lack toolStats, loads as zero)
 	ts.mu.Lock()
 	ts.overall = make(map[ToolKind]*toolAgg, len(st.ToolStats))

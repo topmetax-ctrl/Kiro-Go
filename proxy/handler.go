@@ -420,6 +420,7 @@ func (h *Handler) attachKeyStore() {
 	logger.Infof("[ApiKey] store ready; imported %d, already present %d, skipped %d", res.Imported, res.AlreadyPresent, res.Skipped)
 	h.keys = svc
 	go h.backgroundKeyRetention()
+	go warmOverview(svc)
 }
 
 func (h *Handler) backgroundKeyRetention() {
@@ -3609,6 +3610,8 @@ func (h *Handler) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 		h.apiUpstreamModels(w, r)
 	case path == "/upstream-test" && r.Method == "POST":
 		h.apiUpstreamTest(w, r)
+	case path == "/overview" && r.Method == "GET":
+		h.apiGetOverview(w, r)
 	case path == "/forward-stats" && r.Method == "GET":
 		h.apiGetForwardStats(w, r)
 	case path == "/top-ips" && r.Method == "GET":
