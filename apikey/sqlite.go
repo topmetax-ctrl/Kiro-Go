@@ -2,16 +2,20 @@ package apikey
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"kiro-go/logger"
+
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 6
+const schemaVersion = 7
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -64,6 +68,8 @@ CREATE TABLE IF NOT EXISTS api_key_usage (
   total_tokens INTEGER NOT NULL DEFAULT 0,
   credits REAL NOT NULL DEFAULT 0,
   last_used_at INTEGER,
+  credits_reserved REAL NOT NULL DEFAULT 0,
+  tokens_reserved INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (key_id, period)
 );
 
@@ -91,7 +97,9 @@ CREATE TABLE IF NOT EXISTS request_events (
   usage_source TEXT NOT NULL DEFAULT '',
   usage_estimated INTEGER NOT NULL DEFAULT 0,
   cache_read_tokens INTEGER,
-  cache_write_tokens INTEGER
+  cache_write_tokens INTEGER,
+  price_version INTEGER,
+  cache_write_1h_tokens INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_key_ts ON request_events(key_id, ts DESC);
@@ -162,11 +170,23 @@ CREATE TABLE IF NOT EXISTS provider_error_details (
   PRIMARY KEY (request_id, attempt, connection_id)
 );
 CREATE INDEX IF NOT EXISTS idx_provider_errors_created ON provider_error_details(created_at);
+
+CREATE TABLE IF NOT EXISTS price_books (
+  version INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at INTEGER NOT NULL,
+  author TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL
+);
 `
 
 // Service is the API-key domain store. It is safe for concurrent use.
 type Service struct {
-	db           *sql.DB
+	db *sql.DB
+	// ro is a read-only pool on the same file for long portal analytics
+	// reads (see openReadHandle). Nil when it could not be opened; reader()
+	// then falls back to db.
+	ro           *sql.DB
 	pepper       []byte
 	now          func() time.Time
 	retain       time.Duration
@@ -191,8 +211,12 @@ func Open(dbPath string, pepper []byte, opts Options) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	// One connection: SQLite's writer lock plus our reservation transactions
-	// stay simple. WAL still lets the same connection serve reads between writes.
+	// One connection carries every write and every read on the request path
+	// (auth, admission, settle): SQLite's writer lock plus our reservation
+	// transactions stay simple. Long portal analytics reads over raw events
+	// run on a separate read-only pool instead (openReadHandle), so a usage
+	// page scanning weeks of events never makes this connection, and so
+	// every inference request, wait for it.
 	db.SetMaxOpenConns(1)
 	db.SetConnMaxLifetime(0)
 
@@ -222,7 +246,7 @@ func Open(dbPath string, pepper []byte, opts Options) (*Service, error) {
 		return nil, err
 	}
 	// In-flight reservations die with the process.
-	if _, err := db.Exec(`UPDATE api_key_usage SET requests_reserved = 0`); err != nil {
+	if _, err := db.Exec(`UPDATE api_key_usage SET requests_reserved = 0, credits_reserved = 0, tokens_reserved = 0`); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("clear reservations: %w", err)
 	}
@@ -243,7 +267,57 @@ func Open(dbPath string, pepper []byte, opts Options) (*Service, error) {
 		hourlyRetain: 365 * 24 * time.Hour,
 		hub:          newPortalHub(),
 	}
+	// WAL is on by now, so readers on the second pool never block the main
+	// connection's writer, nor wait for it.
+	if ro, err := openReadHandle(dbPath); err != nil {
+		logger.Warnf("[ApiKey] read-only analytics connection unavailable, portal reads share the main connection: %v", err)
+	} else {
+		s.ro = ro
+	}
 	return s, nil
+}
+
+// readPoolSize is how many portal analytics reads can run at once.
+const readPoolSize = 2
+
+// openReadHandle opens a small read-only pool on the store's file. It is
+// opened as a URI with mode=ro and query_only, so it cannot write even by
+// mistake, and with its own busy timeout.
+func openReadHandle(dbPath string) (*sql.DB, error) {
+	abs, err := filepath.Abs(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.ToSlash(abs)
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	q := url.Values{}
+	q.Set("mode", "ro")
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "query_only(1)")
+	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: q.Encode()}).String()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(readPoolSize)
+	db.SetMaxIdleConns(readPoolSize)
+	db.SetConnMaxLifetime(0)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// reader is the handle for long analytics reads over raw events: the
+// read-only pool when it opened, else the main connection.
+func (s *Service) reader() *sql.DB {
+	if s.ro != nil {
+		return s.ro
+	}
+	return s.db
 }
 
 func ensureSchemaVersion(db *sql.DB) error {
@@ -299,6 +373,43 @@ func ensureSchemaVersion(db *sql.DB) error {
 		}
 		if _, err := db.Exec(`INSERT INTO schema_migrations(version) VALUES (6)`); err != nil {
 			return fmt.Errorf("record schema version 6: %w", err)
+		}
+		v = 6
+	}
+	if v < 7 {
+		if err := migrateV7(db); err != nil {
+			return fmt.Errorf("migrate v7: %w", err)
+		}
+		if _, err := db.Exec(`INSERT INTO schema_migrations(version) VALUES (7)`); err != nil {
+			return fmt.Errorf("record schema version 7: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV7 adds credit pricing: the versioned price book table (created by
+// the base schema), strict-mode reservations on the usage rows, and per-event
+// price version and one-hour cache-write figures. Every change is additive and
+// nullable or defaulted, so an older binary keeps running on a V7 file.
+// price_version NULL means "not priced"; cache_write_1h_tokens NULL means the
+// upstream did not report the tier.
+func migrateV7(db *sql.DB) error {
+	cols := []struct{ table, column, ddl string }{
+		{"api_key_usage", "credits_reserved", `ALTER TABLE api_key_usage ADD COLUMN credits_reserved REAL NOT NULL DEFAULT 0`},
+		{"api_key_usage", "tokens_reserved", `ALTER TABLE api_key_usage ADD COLUMN tokens_reserved INTEGER NOT NULL DEFAULT 0`},
+		{"request_events", "price_version", `ALTER TABLE request_events ADD COLUMN price_version INTEGER`},
+		{"request_events", "cache_write_1h_tokens", `ALTER TABLE request_events ADD COLUMN cache_write_1h_tokens INTEGER`},
+	}
+	for _, c := range cols {
+		has, err := columnExists(db, c.table, c.column)
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		if _, err := db.Exec(c.ddl); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -469,18 +580,25 @@ func (s *Service) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	return s.db.Close()
+	var roErr error
+	if s.ro != nil {
+		roErr = s.ro.Close()
+	}
+	return errors.Join(s.db.Close(), roErr)
 }
 
-func (s *Service) HasKeys() bool {
+// HasKeys reports whether the store holds any key. A read error is returned,
+// never folded into "no keys": callers fall back to other auth paths on false.
+func (s *Service) HasKeys() (bool, error) {
 	if s == nil {
-		return false
+		return false, ErrUnavailable
 	}
 	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM api_keys`).Scan(&n); err != nil {
-		return false
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM api_keys)`).Scan(&n); err != nil {
+		ObserveSQL(err, false)
+		return false, err
 	}
-	return n > 0
+	return n > 0, nil
 }
 
 func unixPtr(sec int64) *time.Time {

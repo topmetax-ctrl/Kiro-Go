@@ -98,7 +98,7 @@ func TestMigrateV6AddsCacheColumns(t *testing.T) {
 		`ALTER TABLE usage_hourly DROP COLUMN cache_read_tokens`,
 		`ALTER TABLE usage_hourly DROP COLUMN cache_write_tokens`,
 		`ALTER TABLE usage_hourly DROP COLUMN cache_input_tokens`,
-		`DELETE FROM schema_migrations WHERE version=6`,
+		`DELETE FROM schema_migrations WHERE version>=6`,
 	} {
 		if _, err := s.db.Exec(q); err != nil {
 			t.Fatalf("downgrade %q: %v", q, err)
@@ -112,7 +112,7 @@ func TestMigrateV6AddsCacheColumns(t *testing.T) {
 	}
 	defer s.Close()
 	var v int
-	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 6 {
+	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != schemaVersion {
 		t.Fatalf("schema version %d err=%v", v, err)
 	}
 	if err := s.Commit(rec.Key.ID, CommitInput{RequestID: "after", InputTokens: 9, CacheReadTokens: i64(4)}); err != nil {

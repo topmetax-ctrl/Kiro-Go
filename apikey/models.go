@@ -58,9 +58,11 @@ type Quota struct {
 	ResetPolicy  string
 	PeriodStart  time.Time
 	PeriodEnd    *time.Time
-	// EnforcementMode is stored for V2. V1 always reserves request limits
-	// exactly and always applies token/credit limits as a post-commit soft
-	// check. A stored value of "strict" does not hard-limit tokens or credits.
+	// EnforcementMode decides how token and credit limits are applied.
+	// "soft" (the default) checks them at the next request, so requests already
+	// in flight may overrun the limit a little. "strict" also reserves each
+	// request's worst-case cost at admission and refuses a request the
+	// remaining balance cannot cover. Request limits are always reserved exactly.
 	EnforcementMode string
 }
 
@@ -77,7 +79,11 @@ type Usage struct {
 	OutputTokens      int64
 	TotalTokens       int64
 	Credits           float64
-	LastUsedAt        *time.Time
+	// CreditsReserved and TokensReserved are held by in-flight strict-mode
+	// requests and released when they settle. Reset to zero on open.
+	CreditsReserved float64
+	TokensReserved  int64
+	LastUsedAt      *time.Time
 }
 
 // RequestsAttempted is every terminal classification, including admissions
@@ -90,6 +96,23 @@ func (u Usage) RequestsAttempted() int64 {
 // cancelled. Rejected admissions are not consumed. Equal to RequestsTotal.
 func (u Usage) RequestsQuotaConsumed() int64 {
 	return u.RequestsTotal
+}
+
+// Reservation is what one admitted request holds on its key until Commit
+// releases it: a request slot, credits and tokens, all on the usage row of
+// Period and mirrored on the lifetime row. Period is the period the request was
+// admitted in, so a request that crosses a reset boundary is charged and
+// released where it was admitted, never on the next period's row.
+type Reservation struct {
+	Period  string
+	Request bool
+	Credits int64
+	Tokens  int64
+}
+
+// Holds reports whether anything is reserved.
+func (r Reservation) Holds() bool {
+	return r.Request || r.Credits > 0 || r.Tokens > 0
 }
 
 // Record is a key plus its quota and the usage row that enforcement reads.
@@ -121,6 +144,28 @@ func (r Record) OverLimit() (overToken, overCredit, overRequest bool) {
 	}
 	if r.Quota.RequestLimit > 0 && r.Usage.RequestsTotal+r.Usage.RequestsReserved >= r.Quota.RequestLimit {
 		overRequest = true
+	}
+	return
+}
+
+// Strict reports whether the key reserves token and credit costs at admission.
+func (r Record) Strict() bool {
+	return r.Quota.EnforcementMode == EnforceStrict
+}
+
+// overLimitForAdmission is OverLimit as the authentication gate applies it. A
+// strict key also counts what in-flight requests hold: a balance that is fully
+// reserved cannot admit another request.
+func (r Record) overLimitForAdmission() (overToken, overCredit, overRequest bool) {
+	overToken, overCredit, overRequest = r.OverLimit()
+	if !r.Strict() {
+		return
+	}
+	if r.Quota.TokenLimit > 0 && r.Usage.TotalTokens+r.Usage.TokensReserved >= r.Quota.TokenLimit {
+		overToken = true
+	}
+	if r.Quota.CreditLimit > 0 && r.Usage.Credits+r.Usage.CreditsReserved >= r.Quota.CreditLimit {
+		overCredit = true
 	}
 	return
 }
@@ -257,6 +302,17 @@ type CommitInput struct {
 	// the upstream did not say; zero means it said zero.
 	CacheReadTokens  *int64
 	CacheWriteTokens *int64
+	// CacheWrite1hTokens is the part of CacheWriteTokens written with a
+	// one-hour TTL. Nil means the upstream did not report the tier.
+	CacheWrite1hTokens *int64
+	// Reservation is what admission holds for this request (from Admit and
+	// Reserve). Commit releases exactly that, on the row it was taken on,
+	// whatever the outcome, and charges the request to that row's period. The
+	// zero value holds nothing and charges the current period.
+	Reservation Reservation
+	// PriceVersion is the price book version that priced Credits; 0 means the
+	// request was not priced (stored as NULL).
+	PriceVersion int64
 }
 
 type EventQuery struct {

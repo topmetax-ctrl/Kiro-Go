@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Bảng giá · VibeCC</title>
+  <meta name="description" content="Bảng giá VibeCC: dùng các model Claude cho Claude Code, trả bằng credit theo số token thật sự dùng. Xem giá từng model, gói credit và ước tính chi phí." />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="VibeCC" />
+  <meta property="og:title" content="Bảng giá · VibeCC" />
+  <meta property="og:description" content="Dùng các model Claude cho Claude Code, trả bằng credit theo số token thật sự dùng." />
+  <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#050505" media="(prefers-color-scheme: dark)" />
+  <link rel="icon" href="/favicon.ico" sizes="32x32" />
+  <link rel="icon" href="/brand/favicon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <link rel="manifest" href="/brand/site.webmanifest" />
+  <link rel="stylesheet" href="/pricing/pricing.css?v=20261209b" />
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="skip">Bỏ qua đến nội dung</a>
+
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="/pricing">
+        <svg class="brand-logo" viewBox="0 0 128 32" aria-hidden="true" focusable="false"><rect width="32" height="32" rx="8" fill="#DB1E3C"/><path d="M6.75 8.75l6.75 6.75-6.75 6.75M15.5 21c1.7-3.2 3.4-3.2 5.1 0s3.4 3.2 5.1 0" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M41.3 8.4 47.9 23.6 54.5 8.4M58.3 14v9.6M63.9 8.4v15.2M63.9 18.8a4.8 4.8 0 1 0 9.6 0 4.8 4.8 0 1 0-9.6 0M78.9 18.8h9.6a4.8 4.8 0 1 0-1.12 3.09M107.45 10.91a7.6 7.6 0 1 0 0 10.18M125.45 10.91a7.6 7.6 0 1 0 0 10.18" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="58.3" cy="8.7" r="1.7" fill="currentColor"/></svg>
+        <span class="sr-only" data-i18n="brand.name">VibeCC</span>
+      </a>
+      <nav class="topbar-tools">
+        <a class="tool-link" href="/usage">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          <span class="tool-text" data-i18n="nav.usage">Xem mức dùng</span>
+        </a>
+        <select id="langSelect" class="lang-select" aria-label="Ngôn ngữ" data-i18n-aria-label="nav.lang"></select>
+        <button type="button" id="themeBtn" class="icon-btn" aria-label="Chuyển sang giao diện tối">
+          <svg class="ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+          <svg class="ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap" aria-busy="true">
+    <section class="hero" aria-labelledby="heroTitle">
+      <p class="eyebrow" data-i18n="hero.eyebrow">Bảng giá</p>
+      <h1 id="heroTitle" data-i18n="hero.title">Dùng bao nhiêu, trả bấy nhiêu</h1>
+      <p class="hero-sub" data-i18n="hero.subtitle"></p>
+      <ul id="heroChips" class="chips">
+        <li class="chip sk"></li><li class="chip sk"></li><li class="chip sk"></li>
+      </ul>
+    </section>
+
+    <p id="loadingText" class="sr-only" role="status" data-i18n="state.loading">Đang tải bảng giá…</p>
+    <div id="stateBox" class="state-card" hidden></div>
+
+    <div id="skeleton" class="skeleton" aria-hidden="true">
+      <div class="sk sk-title"></div>
+      <div class="grid models-grid">
+        <div class="sk sk-card"></div><div class="sk sk-card"></div><div class="sk sk-card"></div><div class="sk sk-card"></div>
+      </div>
+    </div>
+
+    <div id="content" hidden>
+      <section id="how" class="section" aria-labelledby="howTitle">
+        <div class="section-head">
+          <h2 id="howTitle" data-i18n="how.title">Cách tính</h2>
+          <p class="lede" data-i18n="how.lede"></p>
+        </div>
+        <ol class="steps">
+          <li class="step">
+            <span class="step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h11M4 18h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>
+            <h3 data-i18n="how.step1.title"></h3>
+            <p data-i18n="how.step1.body"></p>
+            <div id="howTurn" class="step-example"></div>
+          </li>
+          <li class="step">
+            <span class="step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7 7 17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>
+            <h3 data-i18n="how.step2.title"></h3>
+            <p data-i18n="how.step2.body"></p>
+            <div id="howMult" class="step-example"></div>
+          </li>
+          <li class="step">
+            <span class="step-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6" fill="none" stroke="currentColor" stroke-width="2"/></svg></span>
+            <h3 data-i18n="how.step3.title"></h3>
+            <p data-i18n="how.step3.body"></p>
+            <div id="howCache" class="step-example"></div>
+          </li>
+        </ol>
+      </section>
+
+      <section id="models" class="section" aria-labelledby="modelsTitle">
+        <div class="section-head">
+          <h2 id="modelsTitle" data-i18n="models.title">Model và giá</h2>
+          <p class="lede" data-i18n="models.lede"></p>
+        </div>
+        <ul id="modelGrid" class="grid models-grid"></ul>
+        <p id="modelsEmpty" class="empty" data-i18n="models.empty" hidden></p>
+      </section>
+
+      <section id="packages" class="section" aria-labelledby="packagesTitle">
+        <div class="section-head">
+          <h2 id="packagesTitle" data-i18n="packages.title">Gói credit</h2>
+          <p class="lede" data-i18n="packages.lede"></p>
+        </div>
+        <ul id="packageGrid" class="grid packages-grid"></ul>
+        <p class="aside" data-i18n="packages.buy"></p>
+      </section>
+
+      <section id="calc" class="section" aria-labelledby="calcTitle">
+        <div class="section-head">
+          <h2 id="calcTitle"><span data-i18n="calc.title">Ước tính chi phí</span> <span class="tag" data-i18n="calc.badge">Ước tính</span></h2>
+          <p class="lede" data-i18n="calc.lede"></p>
+        </div>
+        <div class="calc-card">
+          <div class="calc-inputs">
+            <div class="field">
+              <label for="calcModel" data-i18n="calc.model">Model</label>
+              <select id="calcModel"></select>
+            </div>
+            <div class="field">
+              <label for="calcRequests" data-i18n="calc.requests">Số lượt mỗi ngày</label>
+              <input id="calcRequests" type="number" inputmode="numeric" min="0" max="1000000" step="1" value="100" />
+            </div>
+          </div>
+          <div id="calcOut" class="calc-out" aria-live="polite" aria-atomic="true"></div>
+          <p id="calcNote" class="note"></p>
+        </div>
+      </section>
+
+      <section id="faq" class="section" aria-labelledby="faqTitle">
+        <div class="section-head">
+          <h2 id="faqTitle" data-i18n="faq.title">Câu hỏi thường gặp</h2>
+        </div>
+        <div class="faq">
+          <details><summary><span data-i18n="faq.q1"></span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></summary><p data-i18n="faq.a1"></p></details>
+          <details><summary><span data-i18n="faq.q2"></span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></summary><p data-i18n="faq.a2"></p></details>
+          <details><summary><span data-i18n="faq.q3"></span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></summary><p data-i18n="faq.a3"></p></details>
+          <details><summary><span data-i18n="faq.q4"></span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></summary><p data-i18n="faq.a4"></p></details>
+          <details><summary><span data-i18n="faq.q5"></span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></summary><p><span data-i18n="faq.a5"></span> <a href="/usage" data-i18n="faq.usageLink">Mở trang Xem mức dùng</a></p></details>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap">
+      <p id="footVersion" class="foot-version"></p>
+      <p id="footNote" class="foot-note" data-i18n="footer.note"></p>
+    </div>
+  </footer>
+
+  <script src="/pricing/pricing.js?v=20261209b" defer></script>
+</body>
+</html>

@@ -237,7 +237,11 @@ type ssePublicFilter struct {
 	// (OpenAI [DONE], Claude message_stop, a Responses terminal event, or an
 	// error event) has been written.
 	onStreamEnd func()
-	buf         []byte
+	// dropFrame, when set, withholds a whole buffered frame it matches (the
+	// usage chunk the proxy asked for on the client's behalf). Error frames
+	// and oversized frames are never offered to it.
+	dropFrame func(frame []byte) bool
+	buf       []byte
 	// mode says what happens to the bytes of an oversized frame still in flight.
 	mode sseFrameMode
 	// held is the withheld tail ("\n" or "\n\r") of a pass/drop run that may be
@@ -296,6 +300,9 @@ func (f *ssePublicFilter) Write(p []byte) (int, error) {
 		out, rewritten := providererr.RewriteSSEFrame(frame, f.pub, f.dialect)
 		if rewritten && f.onRewrite != nil {
 			f.onRewrite(string(frame), "")
+		}
+		if !rewritten && f.dropFrame != nil && f.dropFrame(frame) {
+			continue
 		}
 		ends := rewritten || frameEndsStream(frame)
 		if err := f.emit(out); err != nil {
@@ -434,7 +441,11 @@ func (f *ssePublicFilter) Close() error {
 	if rewritten && f.onRewrite != nil {
 		f.onRewrite(string(f.buf), "")
 	}
+	drop := !rewritten && f.dropFrame != nil && f.dropFrame(f.buf)
 	f.buf = f.buf[:0]
+	if drop {
+		return nil
+	}
 	return f.emit(out)
 }
 

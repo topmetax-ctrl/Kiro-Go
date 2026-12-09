@@ -1,6 +1,9 @@
 package apikey
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // Public error codes persisted on request_events.error_code and exposed on
 // portal/admin events. Internal provider/account identifiers never appear here.
@@ -10,6 +13,8 @@ const (
 	ErrorAPIKeyDisabled       = "api_key_disabled"
 	ErrorAPIKeyExpired        = "api_key_expired"
 	ErrorModelNotAllowed      = "model_not_allowed"
+	ErrorModelNotPriced       = "model_not_priced"
+	ErrorInsufficientQuota    = "insufficient_quota"
 	ErrorRequestQuota         = "request_quota_exceeded"
 	ErrorTokenQuota           = "token_quota_exceeded"
 	ErrorCreditQuota          = "credit_quota_exceeded"
@@ -31,6 +36,8 @@ var knownErrorCodes = map[string]struct{}{
 	ErrorAPIKeyDisabled:       {},
 	ErrorAPIKeyExpired:        {},
 	ErrorModelNotAllowed:      {},
+	ErrorModelNotPriced:       {},
+	ErrorInsufficientQuota:    {},
 	ErrorRequestQuota:         {},
 	ErrorTokenQuota:           {},
 	ErrorCreditQuota:          {},
@@ -58,6 +65,36 @@ func ModelNotAllowedMessage(model string) string {
 		"Ask the administrator to grant this key access to it."
 }
 
+// ModelNotPricedPhrase is the fixed, lower-cased part of the client message for
+// a credit-limited key calling a model the price book does not list.
+// ClassifyPublicError keys on it, so the proxy must build its message with
+// ModelNotPricedMessage.
+const ModelNotPricedPhrase = "has no price yet, so this credit-limited key cannot use it"
+
+// ModelNotPricedMessage is the client-facing text for a model without a price.
+// A credit-limited key cannot be charged for it, so the call is refused.
+func ModelNotPricedMessage(model string) string {
+	return "Model \"" + strings.TrimSpace(model) + "\" has no price yet, so this credit-limited key cannot use it. " +
+		"Ask the administrator to add it to the price list."
+}
+
+// InsufficientQuotaPhrase is the fixed, lower-cased part of the client message
+// for a strict key whose remaining balance cannot cover a request.
+const InsufficientQuotaPhrase = "but the key has"
+
+// InsufficientQuotaMessage is the client-facing text for a strict key that
+// cannot cover a request's worst-case cost. kind is "credits" or "tokens".
+func InsufficientQuotaMessage(kind string, needed, remaining int64) string {
+	if kind != "tokens" {
+		kind = "credits"
+	}
+	if remaining < 0 {
+		remaining = 0
+	}
+	return "This request may cost up to " + strconv.FormatInt(needed, 10) + " " + kind +
+		" but the key has " + strconv.FormatInt(remaining, 10) + " left."
+}
+
 func KnownErrorCode(code string) bool {
 	_, ok := knownErrorCodes[code]
 	return ok
@@ -74,6 +111,10 @@ func ClassifyPublicError(status int, errType, message string) string {
 	// the cases below look for ("disabled", "expired").
 	case strings.Contains(msg, ModelNotAllowedPhrase):
 		return ErrorModelNotAllowed
+	case strings.Contains(msg, ModelNotPricedPhrase):
+		return ErrorModelNotPriced
+	case strings.Contains(msg, InsufficientQuotaPhrase):
+		return ErrorInsufficientQuota
 	case strings.Contains(msg, "no available account"):
 		return ErrorNoAvailableAccounts
 	case strings.Contains(msg, "token limit"):
@@ -121,9 +162,14 @@ func ClassifyPublicError(status int, errType, message string) string {
 	return ErrorInternal
 }
 
-// V1TokenCreditEnforcement is always soft: token/credit limits are checked at
-// the next Authenticate, so the in-flight request may slightly overrun.
-const V1TokenCreditEnforcement = EnforceSoft
+// TokenCreditEnforcementFor reports how a key's token and credit limits are
+// applied: "strict" (reserved at admission) or "soft".
+func TokenCreditEnforcementFor(mode string) string {
+	if mode == EnforceStrict {
+		return EnforceStrict
+	}
+	return EnforceSoft
+}
 
 // V1RequestEnforcement is exact reservation when a request limit is set.
 const V1RequestEnforcementReserved = "reserved"

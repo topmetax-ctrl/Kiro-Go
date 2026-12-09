@@ -140,7 +140,7 @@ func TestAllowedModelsCorruptMetadataFailsClosed(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE api_keys SET metadata='{"allowedModels":"m1"}' WHERE id=?`, rec.Key.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Authenticate(secret, false); err == nil {
+	if _, err := s.Authenticate(secret); err == nil {
 		t.Fatal("authenticate must fail when the model list is unreadable")
 	}
 }

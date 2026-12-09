@@ -73,7 +73,6 @@ func (b *Book) Public(includeHidden bool) PublicBook {
 		credits := b.WeightsFor(m).scale(m.Multiplier * 1e6)
 		pm := PublicModel{
 			Model:             m.Model,
-			Aliases:           append([]string(nil), m.Aliases...),
 			DisplayName:       m.Name(),
 			Family:            m.Family,
 			Badge:             m.Badge,
@@ -82,6 +81,10 @@ func (b *Book) Public(includeHidden bool) PublicBook {
 			Visible:           m.Visible,
 			CreditsPerMillion: credits,
 			PricePerMillion:   credits.scale(b.UnitPrice / 1e6),
+		}
+		if includeHidden {
+			// Aliases are routing names; only the admin preview shows them.
+			pm.Aliases = append([]string(nil), m.Aliases...)
 		}
 		if c, err := b.Quote(m.Model, turn); err == nil {
 			pm.TurnCredits = c.Credits

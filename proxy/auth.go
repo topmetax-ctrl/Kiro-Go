@@ -4,6 +4,7 @@ import (
 	"context"
 	"kiro-go/apikey"
 	"kiro-go/config"
+	"kiro-go/logger"
 	"net/http"
 	"strings"
 	"unicode"
@@ -34,6 +35,65 @@ type requestIDContextKey struct{}
 // apiKeyAllowedModelsContextKey carries the matched key's model list. Absent or
 // empty means the key may call every model.
 type apiKeyAllowedModelsContextKey struct{}
+
+// apiKeyAdmissionContextKey carries what authentication learned about the
+// matched key for the rest of admission: its quota and what it reserved.
+type apiKeyAdmissionContextKey struct{}
+
+// keyQuota is the part of a key's quota that billing admission reads. It is a
+// snapshot taken at authentication, so admission costs no extra store read.
+type keyQuota struct {
+	CreditLimit float64
+	TokenLimit  int64
+	Strict      bool
+}
+
+// keyAdmission is the result of authenticating a key from the durable store.
+// held is what Admit reserved; the request's lease takes it over and passes it
+// to Commit, which releases exactly that.
+type keyAdmission struct {
+	quota keyQuota
+	held  apikey.Reservation
+}
+
+func admissionFromRecord(rec apikey.Record, held apikey.Reservation) *keyAdmission {
+	return &keyAdmission{
+		quota: keyQuota{
+			CreditLimit: rec.Quota.CreditLimit,
+			TokenLimit:  rec.Quota.TokenLimit,
+			Strict:      rec.Strict(),
+		},
+		held: held,
+	}
+}
+
+func withAPIKeyAdmission(r *http.Request, a *keyAdmission) *http.Request {
+	if a == nil {
+		return r
+	}
+	return r.WithContext(context.WithValue(r.Context(), apiKeyAdmissionContextKey{}, a))
+}
+
+func apiKeyAdmissionFromContext(ctx context.Context) *keyAdmission {
+	if ctx == nil {
+		return nil
+	}
+	a, _ := ctx.Value(apiKeyAdmissionContextKey{}).(*keyAdmission)
+	return a
+}
+
+func apiKeyQuotaFromContext(ctx context.Context) *keyQuota {
+	if a := apiKeyAdmissionFromContext(ctx); a != nil {
+		return &a.quota
+	}
+	return nil
+}
+
+// errKeyStoreUnavailable is the answer when the key store cannot be read.
+// Authentication fails closed: it never falls back to another key source.
+func errKeyStoreUnavailable() *authError {
+	return newAuthError(http.StatusServiceUnavailable, "api_error", "API key store unavailable, try again shortly")
+}
 
 // authError describes why authentication failed. status is the HTTP status code to send.
 type authError struct {
@@ -91,6 +151,8 @@ func apiKeyRecordToEntry(rec apikey.Record) *config.ApiKeyEntry {
 	return e
 }
 
+// mapAPIKeyAuthErr turns a key-store error into the client answer. Anything
+// that is not an authentication verdict is a store failure, answered 503.
 func mapAPIKeyAuthErr(err error) error {
 	if err == nil {
 		return nil
@@ -98,7 +160,27 @@ func mapAPIKeyAuthErr(err error) error {
 	if ae, ok := err.(*apikey.AuthError); ok {
 		return newAuthError(ae.Status, ae.Code, ae.Message)
 	}
-	return newAuthError(http.StatusUnauthorized, "authentication_error", "Invalid or missing API key")
+	logger.Warnf("[ApiKey] key store error during authentication: %v", err)
+	return errKeyStoreUnavailable()
+}
+
+// checkStoreKey checks a presented key against the durable store. An
+// inference request is admitted (it takes its request slot); anything else is
+// only authenticated. The store's error is returned as is, for the caller to
+// map with mapAPIKeyAuthErr.
+func (h *Handler) checkStoreKey(provided string, reserve bool) (*config.ApiKeyEntry, *keyAdmission, error) {
+	if reserve {
+		rec, held, err := h.keys.Admit(provided)
+		if err != nil {
+			return nil, nil, err
+		}
+		return apiKeyRecordToEntry(rec), admissionFromRecord(rec, held), nil
+	}
+	rec, err := h.keys.Authenticate(provided)
+	if err != nil {
+		return nil, nil, err
+	}
+	return apiKeyRecordToEntry(rec), admissionFromRecord(rec, apikey.Reservation{}), nil
 }
 
 // authenticate validates an incoming request against the configured API keys.
@@ -113,6 +195,18 @@ func mapAPIKeyAuthErr(err error) error {
 //  2. Else if the legacy single ApiKey field is set, the provided key MUST match it.
 //  3. Else → fail-closed.
 func (h *Handler) authenticate(r *http.Request) (*config.ApiKeyEntry, error) {
+	entry, _, err := h.authenticateKey(r)
+	return entry, err
+}
+
+// authenticateKey is authenticate plus the key's admission (quota snapshot and
+// reservation). Admission is only known for keys in the durable store.
+//
+// Once the store is attached it is the only source of keys: the config.json key
+// list is a stale pre-migration mirror and is never consulted, and a store that
+// cannot be read fails closed with 503. The single legacy apiKey still serves
+// an install whose store holds no keys.
+func (h *Handler) authenticateKey(r *http.Request) (*config.ApiKeyEntry, *keyAdmission, error) {
 	if !config.IsApiKeyRequired() {
 		return h.bindOptionalAPIKey(r)
 	}
@@ -120,81 +214,84 @@ func (h *Handler) authenticate(r *http.Request) (*config.ApiKeyEntry, error) {
 	provided := extractProvidedKey(r)
 	reserve := shouldReserveRequest(r)
 
-	if h.keys != nil && h.keys.HasKeys() {
-		rec, err := h.keys.Authenticate(provided, reserve)
-		if err != nil {
-			return nil, mapAPIKeyAuthErr(err)
+	if h.keys != nil {
+		// The store checks whether it holds any key in the same call, so an
+		// empty store costs no extra round trip on the request path.
+		entry, admission, err := h.checkStoreKey(provided, reserve)
+		if !apikey.IsNoKeysConfigured(err) {
+			return entry, admission, mapAPIKeyAuthErr(err)
 		}
-		return apiKeyRecordToEntry(rec), nil
-	}
-
-	if config.HasApiKeys() {
+		// The store holds no keys: the single legacy apiKey below applies.
+	} else if config.HasApiKeys() {
 		if provided == "" {
-			return nil, newAuthError(http.StatusUnauthorized, "authentication_error", "Invalid or missing API key")
+			return nil, nil, newAuthError(http.StatusUnauthorized, "authentication_error", "Invalid or missing API key")
 		}
 		entry := config.FindApiKeyByValue(provided)
 		if entry == nil {
-			return nil, newAuthError(http.StatusUnauthorized, "authentication_error", "Invalid or missing API key")
+			return nil, nil, newAuthError(http.StatusUnauthorized, "authentication_error", "Invalid or missing API key")
 		}
 		if !entry.Enabled {
-			return nil, newAuthError(http.StatusUnauthorized, "authentication_error", "API key disabled")
+			return nil, nil, newAuthError(http.StatusUnauthorized, "authentication_error", "API key disabled")
 		}
 		if overToken, overCredit := config.ApiKeyOverLimit(*entry); overToken || overCredit {
 			if overToken {
-				return nil, newAuthError(http.StatusTooManyRequests, "rate_limit_error", "token limit exceeded")
+				return nil, nil, newAuthError(http.StatusTooManyRequests, "rate_limit_error", "token limit exceeded")
 			}
-			return nil, newAuthError(http.StatusTooManyRequests, "rate_limit_error", "credit limit exceeded")
+			return nil, nil, newAuthError(http.StatusTooManyRequests, "rate_limit_error", "credit limit exceeded")
 		}
-		return entry, nil
+		return entry, nil, nil
 	}
 
 	// Legacy single-key path.
 	expected := config.GetApiKey()
 	if expected == "" {
-		return nil, newAuthError(http.StatusUnauthorized, "authentication_error", "API key authentication is required but no keys are configured")
+		return nil, nil, newAuthError(http.StatusUnauthorized, "authentication_error", "API key authentication is required but no keys are configured")
 	}
 	if provided == "" || provided != expected {
-		return nil, newAuthError(http.StatusUnauthorized, "authentication_error", "Invalid or missing API key")
+		return nil, nil, newAuthError(http.StatusUnauthorized, "authentication_error", "Invalid or missing API key")
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 // bindOptionalAPIKey attributes a presented key while the master gate is off.
 // Unknown or missing keys stay anonymous. A known disabled / expired / exhausted
 // key still fails so the caller sees the same identity they sent.
-func (h *Handler) bindOptionalAPIKey(r *http.Request) (*config.ApiKeyEntry, error) {
+func (h *Handler) bindOptionalAPIKey(r *http.Request) (*config.ApiKeyEntry, *keyAdmission, error) {
 	provided := extractProvidedKey(r)
 	if provided == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	reserve := shouldReserveRequest(r)
-	if h.keys != nil && h.keys.HasKeys() {
+	if h.keys != nil {
+		// The store is the only key source once attached (see authenticateKey).
+		// An unknown key, which includes every key while the store is empty,
+		// stays anonymous; a store that cannot be read fails closed.
 		if _, err := h.keys.Lookup(provided); err != nil {
-			return nil, nil
+			if _, unknown := err.(*apikey.AuthError); unknown {
+				return nil, nil, nil
+			}
+			return nil, nil, mapAPIKeyAuthErr(err)
 		}
-		rec, err := h.keys.Authenticate(provided, reserve)
-		if err != nil {
-			return nil, mapAPIKeyAuthErr(err)
-		}
-		return apiKeyRecordToEntry(rec), nil
+		entry, admission, err := h.checkStoreKey(provided, reserve)
+		return entry, admission, mapAPIKeyAuthErr(err)
 	}
 	if !config.HasApiKeys() {
-		return nil, nil
+		return nil, nil, nil
 	}
 	entry := config.FindApiKeyByValue(provided)
 	if entry == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if !entry.Enabled {
-		return nil, newAuthError(http.StatusUnauthorized, "authentication_error", "API key disabled")
+		return nil, nil, newAuthError(http.StatusUnauthorized, "authentication_error", "API key disabled")
 	}
 	if overToken, overCredit := config.ApiKeyOverLimit(*entry); overToken || overCredit {
 		if overToken {
-			return nil, newAuthError(http.StatusTooManyRequests, "rate_limit_error", "token limit exceeded")
+			return nil, nil, newAuthError(http.StatusTooManyRequests, "rate_limit_error", "token limit exceeded")
 		}
-		return nil, newAuthError(http.StatusTooManyRequests, "rate_limit_error", "credit limit exceeded")
+		return nil, nil, newAuthError(http.StatusTooManyRequests, "rate_limit_error", "credit limit exceeded")
 	}
-	return entry, nil
+	return entry, nil, nil
 }
 
 func withApiKeyContext(r *http.Request, entry *config.ApiKeyEntry) *http.Request {

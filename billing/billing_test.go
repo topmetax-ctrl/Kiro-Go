@@ -138,6 +138,20 @@ func TestValidateReportsEveryField(t *testing.T) {
 			t.Errorf("missing field error %q in %v", w, ve.Fields)
 		}
 	}
+	// Every error carries a code so the admin UI can translate it.
+	byField := map[string]FieldError{}
+	for _, f := range ve.Fields {
+		if f.Code == "" {
+			t.Errorf("field error %q has no code", f.Field)
+		}
+		byField[f.Field] = f
+	}
+	if m := byField["models[0].multiplier"]; m.Code != CodeMultiplier || len(m.Args) != 1 || m.Args[0] != MaxMultiplier {
+		t.Errorf("multiplier error = %+v, want code %q with max arg", m, CodeMultiplier)
+	}
+	if a := byField["models[1].aliases[0]"]; a.Code != CodeDuplicate || len(a.Args) != 2 || a.Args[0] != "a" {
+		t.Errorf("duplicate alias error = %+v, want code %q naming \"a\"", a, CodeDuplicate)
+	}
 	d := Default()
 	if err := d.Validate(); err != nil {
 		t.Fatalf("default book must be valid: %v", err)
@@ -218,5 +232,139 @@ func TestBookJSONRoundTripKeepsWeightsOptional(t *testing.T) {
 	}
 	if m, _ := back.Lookup("claude-opus-5"); m.Weights != nil {
 		t.Fatal("nil weights must stay nil (use defaults)")
+	}
+}
+
+// A client-controlled output budget large enough to overflow int64 must make
+// the estimate the largest charge, never a negative one that reserves nothing.
+func TestEstimateSaturatesInsteadOfOverflowing(t *testing.T) {
+	b := testBook()
+	for _, maxOut := range []int64{9_000_000_000_000_000_000, math.MaxInt64} {
+		for _, model := range []string{"sonnet", "opus"} {
+			c, err := b.Estimate(model, 10, maxOut)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Credits != math.MaxInt64 {
+				t.Fatalf("%s max output %d: credits %d, want saturation", model, maxOut, c.Credits)
+			}
+		}
+	}
+	if got := ceilCredits(math.Inf(1)); got != math.MaxInt64 {
+		t.Fatalf("+Inf: %d", got)
+	}
+	if got := ceilCredits(math.NaN()); got != 0 {
+		t.Fatalf("NaN: %d", got)
+	}
+	if got := ceilCredits(9.2e18); got != 9_200_000_000_000_000_000 {
+		t.Fatalf("largest exact value: %d", got)
+	}
+}
+
+// Every figure an administrator types is bounded, so the read model built from
+// a saved book is always finite and encodable.
+func TestValidateBoundsMagnitudesAndAliasLength(t *testing.T) {
+	b := testBook()
+	b.UnitPrice = 1.7e308
+	b.Models[1].Aliases = []string{strings.Repeat("a", MaxAliasLen+1)}
+	b.Packages = []Package{
+		{Name: "Huge", Credits: MaxPackageCredits + 1, Price: 1},
+		{Name: "Dear", Credits: 1, Price: math.Inf(1)},
+		{Name: "Odd", Credits: 1, Price: math.NaN()},
+	}
+	var ve *ValidationError
+	if err := b.Validate(); !errors.As(err, &ve) {
+		t.Fatalf("want a validation error, got %v", err)
+	}
+	want := map[string]string{
+		"unitPrice":            CodeMaxValue,
+		"models[1].aliases[0]": CodeTooLong,
+		"packages[0].credits":  CodeMaxValue,
+		"packages[1].price":    CodeMaxValue,
+		"packages[2].price":    CodeNonNegative,
+	}
+	got := map[string]FieldError{}
+	for _, f := range ve.Fields {
+		got[f.Field] = f
+	}
+	for field, code := range want {
+		if got[field].Code != code {
+			t.Fatalf("%s: code %q, want %q (fields %+v)", field, got[field].Code, code, ve.Fields)
+		}
+	}
+	if args := got["unitPrice"].Args; len(args) != 1 || args[0] != int64(MaxPrice) {
+		t.Fatalf("max_value must carry the maximum: %v", args)
+	}
+	if args := got["models[1].aliases[0]"].Args; len(args) != 1 || args[0] != MaxAliasLen {
+		t.Fatalf("too_long must carry the maximum: %v", args)
+	}
+
+	ok := testBook()
+	ok.UnitPrice = MaxPrice
+	ok.Models[1].Aliases = []string{strings.Repeat("a", MaxAliasLen)}
+	ok.Packages = []Package{{Name: "Max", Credits: MaxPackageCredits, Price: MaxPrice}}
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("values at the limits must pass: %v", err)
+	}
+	if _, err := json.Marshal(ok.Public(true)); err != nil {
+		t.Fatalf("a book at the limits must encode: %v", err)
+	}
+}
+
+// Two saves that finish out of order leave the newer version active.
+func TestCatalogNeverReplacesANewerVersion(t *testing.T) {
+	newer, older := testBook(), testBook()
+	newer.Version, older.Version = 9, 8
+	c := NewCatalog(newer)
+	if c.Set(older) {
+		t.Fatal("an older version replaced the active one")
+	}
+	if c.Book().Version != 9 {
+		t.Fatalf("active version %d, want 9", c.Book().Version)
+	}
+	same := testBook()
+	same.Version = 9
+	same.Models[0].Multiplier = 3
+	if !c.Set(same) || c.Book().Models[0].Multiplier != 3 {
+		t.Fatal("the same version must still be replaceable")
+	}
+
+	c = NewCatalog(Book{})
+	var wg sync.WaitGroup
+	for v := int64(1); v <= 50; v++ {
+		wg.Add(1)
+		go func(v int64) {
+			defer wg.Done()
+			b := testBook()
+			b.Version = v
+			c.Set(b)
+		}(v)
+	}
+	wg.Wait()
+	if c.Book().Version != 50 {
+		t.Fatalf("after concurrent saves the active version is %d, want 50", c.Book().Version)
+	}
+}
+
+// The buyer view leaves out routing aliases; the admin preview keeps them.
+func TestPublicDropsAliasesFromBuyerView(t *testing.T) {
+	b := testBook()
+	for _, m := range b.Public(false).Models {
+		if len(m.Aliases) != 0 {
+			t.Fatalf("buyer view shows aliases of %s: %v", m.Model, m.Aliases)
+		}
+	}
+	raw, _ := json.Marshal(b.Public(false))
+	if strings.Contains(string(raw), "aliases") || strings.Contains(string(raw), "opus-thinking") {
+		t.Fatalf("aliases in the public JSON: %s", raw)
+	}
+	var found bool
+	for _, m := range b.Public(true).Models {
+		if m.Model == "opus" && len(m.Aliases) == 1 && m.Aliases[0] == "opus-thinking" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("admin preview lost the aliases")
 	}
 }

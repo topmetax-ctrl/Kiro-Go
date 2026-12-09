@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"kiro-go/apikey"
 	"kiro-go/config"
 	"net/http"
 	"net/http/httptest"
@@ -353,5 +354,48 @@ func TestAuthenticateRequiredWithoutKeysFailsClosed(t *testing.T) {
 	}
 	if _, err := h.authenticate(newAuthTestRequest(t, "Authorization", "Bearer anything")); err == nil {
 		t.Fatalf("expected provided-key path to also fail closed when nothing is configured")
+	}
+}
+
+// With the gate off, a presented key the store cannot check is refused with
+// 503 instead of being served anonymously; a request without a key is still
+// served.
+func TestOptionalKeyStoreErrorFailsClosed(t *testing.T) {
+	h, svc := testKeyHandler(t)
+	off := false
+	if err := config.UpdateSettingsPatch(nil, &off, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, secret, err := svc.Create(apikey.CreateInput{Name: "opt", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.authenticate(newAuthTestRequest(t, "Authorization", "Bearer "+secret))
+	if ae, ok := err.(*authError); !ok || ae.status != http.StatusServiceUnavailable {
+		t.Fatalf("store error with the gate off: got %T %v, want a 503 authError", err, err)
+	}
+	if entry, err := h.authenticate(newAuthTestRequest(t, "", "")); err != nil || entry != nil {
+		t.Fatalf("a request without a key must stay anonymous, got %+v err=%v", entry, err)
+	}
+}
+
+// With the gate on and no key in the store, the single legacy apiKey applies:
+// it is accepted, and any other key is refused with 401.
+func TestRequiredEmptyStoreUsesLegacyKey(t *testing.T) {
+	h, _ := testKeyHandler(t)
+	requireAuth(t)
+	legacy := "sk-legacy-single"
+	if err := config.UpdateSettingsPatch(&legacy, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if entry, err := h.authenticate(newAuthTestRequest(t, "Authorization", "Bearer "+legacy)); err != nil || entry != nil {
+		t.Fatalf("legacy key: entry=%+v err=%v", entry, err)
+	}
+	_, err := h.authenticate(newAuthTestRequest(t, "Authorization", "Bearer sk-other"))
+	if ae, ok := err.(*authError); !ok || ae.status != http.StatusUnauthorized {
+		t.Fatalf("other key: got %T %v, want a 401 authError", err, err)
 	}
 }

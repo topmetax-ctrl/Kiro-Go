@@ -843,7 +843,7 @@
               <option value="" data-i18n="apiKeys.quotaAny"></option>
               <option value="unlimited" data-i18n="apiKeys.unlimited"></option>
               <option value="credits" data-i18n="apiKeys.credits"></option>
-              <option value="tokens" data-i18n="apiKeys.tokens"></option>
+              <option value="tokens" data-i18n="apiKeys.rawTokens"></option>
               <option value="requests" data-i18n="apiKeys.requests"></option>
             </select>
             <select id="apiKeysFilterUsage" class="w-36!">
@@ -882,6 +882,162 @@
             </table>
           </div>
           <div id="apiKeysPager" class="toolbar" style="margin-top:0.75rem;"></div>
+        </div>
+      </div>
+
+      <!-- Pricing tab: the credit price book editor. Static labels live here;
+           the model, package and version rows are rendered by app.js. -->
+      <div id="tabPricing" class="tab-content hidden">
+        <div id="pricingLoading" class="card muted-text" data-i18n="pricing.loading"></div>
+        <div id="pricingLoadError" class="card hidden" role="alert">
+          <p class="api-hint api-addr-warning pr-load-error"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><span id="pricingLoadErrorText"></span></p>
+          <button class="btn btn-outline btn-sm" id="pricingRetryBtn" type="button" data-i18n="pricing.retry"></button>
+        </div>
+        <div id="pricingEditor" class="pr-editor hidden">
+          <div class="card pr-head">
+            <div class="pr-head-row">
+              <div class="pr-head-main">
+                <div class="pr-head-title">
+                  <span class="card-title" data-i18n="pricing.title"></span>
+                  <span id="pricingStatusPill" class="ak-status"></span>
+                  <span id="pricingDirtyPill" class="ak-status ak-status-expired hidden" data-i18n="pricing.unsaved"></span>
+                </div>
+                <div class="text-xs muted-text" id="pricingMeta"></div>
+              </div>
+              <div class="card-actions pr-head-actions">
+                <label class="flex items-center gap-2 cursor-pointer select-none pr-publish">
+                  <span class="switch"><input type="checkbox" id="pricingPublished" /><span class="slider"></span></span>
+                  <span class="text-sm" data-i18n="pricing.publish"></span>
+                </label>
+                <a class="btn btn-outline btn-sm" id="pricingOpenPublic" href="/pricing" target="_blank" rel="noopener">
+                  <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i><span data-i18n="pricing.openPublic"></span>
+                </a>
+                <button class="btn btn-outline btn-sm" id="pricingDiscardBtn" type="button" disabled>
+                  <i class="fa-solid fa-rotate-left" aria-hidden="true"></i><span data-i18n="pricing.discard"></span>
+                </button>
+                <button class="btn btn-primary btn-sm" id="pricingSaveBtn" type="button" disabled>
+                  <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i><span data-i18n="pricing.save"></span>
+                </button>
+              </div>
+            </div>
+            <div class="pr-head-status text-xs muted-text" id="pricingPreviewState" aria-live="polite"></div>
+            <div class="pr-errors hidden" id="pricingErrors" role="alert"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><span class="card-title" data-i18n="pricing.general"></span></div>
+            <div class="pr-grid">
+              <div class="form-group">
+                <label for="pricingCurrency" data-i18n="pricing.currency"></label>
+                <input type="text" id="pricingCurrency" data-pg="currency" data-field="currency" maxlength="3" autocomplete="off" spellcheck="false" class="pr-upper" />
+                <small data-i18n="pricing.currencyHint"></small>
+              </div>
+              <div class="form-group">
+                <label for="pricingUnitName" data-i18n="pricing.unitName"></label>
+                <input type="text" id="pricingUnitName" data-pg="unitName" data-field="unitName" maxlength="24" autocomplete="off" />
+                <small data-i18n="pricing.unitNameHint"></small>
+              </div>
+              <div class="form-group">
+                <label for="pricingUnitPrice" data-i18n="pricing.unitPrice"></label>
+                <input type="number" id="pricingUnitPrice" data-pg="unitPrice" data-field="unitPrice" min="0" step="any" inputmode="decimal" />
+                <small data-i18n="pricing.unitPriceHint"></small>
+              </div>
+            </div>
+            <div class="pr-group" data-field="defaults">
+              <div class="pr-sub" data-i18n="pricing.defaults"></div>
+              <p class="pr-group-hint" data-i18n="pricing.defaultsHint"></p>
+              <div class="pr-grid pr-grid-5">
+                <div class="form-group">
+                  <label for="pricingDefInput" data-i18n="pricing.kind.input"></label>
+                  <input type="number" id="pricingDefInput" data-pg="defaults.input" data-field="defaults.input" min="0" step="any" inputmode="decimal" />
+                  <small data-i18n="pricing.weightInputHint"></small>
+                </div>
+                <div class="form-group">
+                  <label for="pricingDefOutput" data-i18n="pricing.kind.output"></label>
+                  <input type="number" id="pricingDefOutput" data-pg="defaults.output" data-field="defaults.output" min="0" step="any" inputmode="decimal" />
+                  <small data-i18n="pricing.weightUnit"></small>
+                </div>
+                <div class="form-group">
+                  <label for="pricingDefCacheRead" data-i18n="pricing.kind.cacheRead"></label>
+                  <input type="number" id="pricingDefCacheRead" data-pg="defaults.cacheRead" data-field="defaults.cacheRead" min="0" step="any" inputmode="decimal" />
+                  <small data-i18n="pricing.weightUnit"></small>
+                </div>
+                <div class="form-group">
+                  <label for="pricingDefCacheWrite5m" data-i18n="pricing.kind.cacheWrite5m"></label>
+                  <input type="number" id="pricingDefCacheWrite5m" data-pg="defaults.cacheWrite5m" data-field="defaults.cacheWrite5m" min="0" step="any" inputmode="decimal" />
+                  <small data-i18n="pricing.weightUnit"></small>
+                </div>
+                <div class="form-group">
+                  <label for="pricingDefCacheWrite1h" data-i18n="pricing.kind.cacheWrite1h"></label>
+                  <input type="number" id="pricingDefCacheWrite1h" data-pg="defaults.cacheWrite1h" data-field="defaults.cacheWrite1h" min="0" step="any" inputmode="decimal" />
+                  <small data-i18n="pricing.weightUnit"></small>
+                </div>
+              </div>
+            </div>
+            <div class="pr-group" data-field="typicalTurn">
+              <div class="pr-sub" data-i18n="pricing.typical"></div>
+              <p class="pr-group-hint" data-i18n="pricing.typicalHint"></p>
+              <div class="pr-grid pr-grid-5">
+                <div class="form-group">
+                  <label for="pricingTurnInput" data-i18n="pricing.kind.input"></label>
+                  <input type="number" id="pricingTurnInput" data-pg="typicalTurn.input" data-field="typicalTurn.input" min="0" step="1" inputmode="numeric" />
+                </div>
+                <div class="form-group">
+                  <label for="pricingTurnOutput" data-i18n="pricing.kind.output"></label>
+                  <input type="number" id="pricingTurnOutput" data-pg="typicalTurn.output" data-field="typicalTurn.output" min="0" step="1" inputmode="numeric" />
+                </div>
+                <div class="form-group">
+                  <label for="pricingTurnCacheRead" data-i18n="pricing.kind.cacheRead"></label>
+                  <input type="number" id="pricingTurnCacheRead" data-pg="typicalTurn.cacheRead" data-field="typicalTurn.cacheRead" min="0" step="1" inputmode="numeric" />
+                </div>
+                <div class="form-group">
+                  <label for="pricingTurnCacheWrite5m" data-i18n="pricing.kind.cacheWrite5m"></label>
+                  <input type="number" id="pricingTurnCacheWrite5m" data-pg="typicalTurn.cacheWrite5m" data-field="typicalTurn.cacheWrite5m" min="0" step="1" inputmode="numeric" />
+                </div>
+                <div class="form-group">
+                  <label for="pricingTurnCacheWrite1h" data-i18n="pricing.kind.cacheWrite1h"></label>
+                  <input type="number" id="pricingTurnCacheWrite1h" data-pg="typicalTurn.cacheWrite1h" data-field="typicalTurn.cacheWrite1h" min="0" step="1" inputmode="numeric" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card pr-group" data-field="models">
+            <div class="card-header">
+              <span class="card-title" data-i18n="pricing.models"></span>
+              <div class="card-actions">
+                <button class="btn btn-outline btn-sm" id="pricingAddUnpricedBtn" type="button">
+                  <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span id="pricingAddUnpricedLabel"></span>
+                </button>
+                <button class="btn btn-primary btn-sm" id="pricingAddModelBtn" type="button">
+                  <i class="fa-solid fa-plus" aria-hidden="true"></i><span data-i18n="pricing.addModel"></span>
+                </button>
+              </div>
+            </div>
+            <p class="pr-group-hint" data-i18n="pricing.modelsHint"></p>
+            <p class="api-hint api-addr-warning hidden" id="pricingUnpricedWarn" role="status"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><span></span></p>
+            <datalist id="pricingRouteModels"></datalist>
+            <div class="pr-table pr-models" id="pricingModels"></div>
+          </div>
+
+          <div class="card pr-group" data-field="packages">
+            <div class="card-header">
+              <span class="card-title" data-i18n="pricing.packages"></span>
+              <div class="card-actions">
+                <button class="btn btn-primary btn-sm" id="pricingAddPackageBtn" type="button">
+                  <i class="fa-solid fa-plus" aria-hidden="true"></i><span data-i18n="pricing.addPackage"></span>
+                </button>
+              </div>
+            </div>
+            <p class="pr-group-hint" data-i18n="pricing.packagesHint"></p>
+            <div class="pr-table pr-packages" id="pricingPackages"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><span class="card-title" data-i18n="pricing.versions"></span></div>
+            <p class="pr-group-hint" data-i18n="pricing.versionsHint"></p>
+            <div class="pr-versions" id="pricingVersions"></div>
+          </div>
         </div>
       </div>
 
@@ -1721,6 +1877,24 @@
     </div>
   </div>
 
+  <div id="pricingSaveModal" class="modal">
+    <div class="modal-content confirm-modal-content">
+      <div class="modal-header"><span class="modal-title" data-i18n="pricing.noteTitle"></span><button class="modal-close"
+          id="pricingSaveClose" type="button" aria-label="" data-i18n-aria-label="common.close">&times;</button></div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="pricingSaveNote" data-i18n="pricing.noteLabel"></label>
+          <input type="text" id="pricingSaveNote" maxlength="200" autocomplete="off" data-i18n-placeholder="pricing.notePlaceholder" />
+          <small data-i18n="pricing.noteHint"></small>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" id="pricingSaveCancel" type="button" data-i18n="common.cancel"></button>
+          <button class="btn btn-primary" id="pricingSaveConfirm" type="button" data-i18n="pricing.saveVersion"></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="apiKeyModal" class="modal">
     <div class="modal-content api-key-modal">
       <div class="modal-header">
@@ -1756,7 +1930,7 @@
             <select id="apiKeyForm_limitBy">
               <option value="unlimited" data-i18n="apiKeys.unlimited"></option>
               <option value="credits" data-i18n="apiKeys.credits"></option>
-              <option value="tokens" data-i18n="apiKeys.tokens"></option>
+              <option value="tokens" data-i18n="apiKeys.rawTokens"></option>
               <option value="requests" data-i18n="apiKeys.requests"></option>
             </select>
           </div>
@@ -1764,6 +1938,8 @@
             <label for="apiKeyForm_amount" data-i18n="apiKeys.amount"></label>
             <div class="ak-preset-row" id="apiKeyForm_presets"></div>
             <input type="number" id="apiKeyForm_amount" min="0" step="1" value="0" />
+            <small class="ak-credit-helper hidden" id="apiKeyForm_creditHelper" aria-live="polite"></small>
+            <small class="hidden" id="apiKeyForm_rawTokensHint" data-i18n="apiKeys.rawTokensHint"></small>
             <small data-i18n="apiKeys.limitHint"></small>
           </div>
         </div>
@@ -1796,7 +1972,7 @@
           <summary data-i18n="apiKeys.advanced"></summary>
           <div class="ak-advanced-body">
             <div class="form-group">
-              <label for="apiKeyForm_tokenLimit" data-i18n="apiKeys.limitTokens"></label>
+              <label for="apiKeyForm_tokenLimit" data-i18n="apiKeys.limitRawTokens"></label>
               <input type="number" id="apiKeyForm_tokenLimit" min="0" step="1" value="0" />
             </div>
             <div class="form-group">

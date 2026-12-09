@@ -76,6 +76,12 @@ func ceilCredits(raw float64) int64 {
 	if !(raw > 0) {
 		return 0
 	}
+	// float64(math.MaxInt64) is 2^63. Converting anything at or above it to
+	// int64 is undefined (it wraps negative on amd64), which would make a huge
+	// estimate reserve nothing, so it saturates instead.
+	if raw >= float64(math.MaxInt64) {
+		return math.MaxInt64
+	}
 	// Absorb float noise so an exact integer product is not rounded up by one.
 	return int64(math.Ceil(raw - 1e-9))
 }

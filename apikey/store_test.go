@@ -72,10 +72,11 @@ func TestRestartPreservesKeysEventsAndReservedZero(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s1.Authenticate(secret, true); err != nil {
+	_, held, err := s1.Admit(secret)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s1.Commit(rec.Key.ID, CommitInput{Outcome: OutcomeSuccess, Endpoint: "openai", RequestID: "keep", StatusCode: 200, InputTokens: 7}); err != nil {
+	if err := s1.Commit(rec.Key.ID, CommitInput{Reservation: held, Outcome: OutcomeSuccess, Endpoint: "openai", RequestID: "keep", StatusCode: 200, InputTokens: 7}); err != nil {
 		t.Fatal(err)
 	}
 	_ = s1.Close()
@@ -127,8 +128,8 @@ func TestImportLegacyIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("import2: %v", err)
 	}
-	if r2.AlreadyPresent != 1 || r2.Imported != 0 {
-		t.Fatalf("second import %+v", r2)
+	if r2 != (ImportResult{}) {
+		t.Fatalf("second import must do nothing: %+v", r2)
 	}
 	got, err := s.Lookup("sk-legacy-plain")
 	if err != nil {
@@ -145,13 +146,13 @@ func TestQuotaRequestReservation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := s.Authenticate(secret, true); err != nil {
+	if _, _, err := s.Admit(secret); err != nil {
 		t.Fatalf("auth1: %v", err)
 	}
-	if _, err := s.Authenticate(secret, true); err != nil {
+	if _, _, err := s.Admit(secret); err != nil {
 		t.Fatalf("auth2: %v", err)
 	}
-	if _, err := s.Authenticate(secret, true); err == nil {
+	if _, _, err := s.Admit(secret); err == nil {
 		t.Fatalf("expected request quota on third")
 	} else if ae, ok := err.(*AuthError); !ok || ae.Message != "request limit exceeded" {
 		t.Fatalf("want request limit error, got %v", err)
@@ -164,7 +165,7 @@ func TestQuotaTokenSoftAndCommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := s.Authenticate(secret, true); err != nil {
+	if _, _, err := s.Admit(secret); err != nil {
 		t.Fatalf("auth: %v", err)
 	}
 	if err := s.Commit(rec.Key.ID, CommitInput{Outcome: OutcomeSuccess, InputTokens: 60, OutputTokens: 50, Endpoint: "openai"}); err != nil {
@@ -177,7 +178,7 @@ func TestQuotaTokenSoftAndCommit(t *testing.T) {
 	if got.Usage.TotalTokens != 110 || got.Usage.RequestsSuccess != 1 {
 		t.Fatalf("usage %+v", got.Usage)
 	}
-	if _, err := s.Authenticate(secret, true); err == nil {
+	if _, _, err := s.Admit(secret); err == nil {
 		t.Fatalf("expected token limit after commit")
 	}
 }
@@ -189,7 +190,7 @@ func TestDisabledAndExpired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := s.Authenticate(secret, false); err == nil {
+	if _, err := s.Authenticate(secret); err == nil {
 		t.Fatalf("disabled must fail")
 	}
 	on := true
@@ -197,7 +198,7 @@ func TestDisabledAndExpired(t *testing.T) {
 	if _, err := s.Update(rec.Key.ID, UpdateInput{Enabled: &on, ExpiresAt: &exp}); err != nil {
 		t.Fatalf("update: %v", err)
 	}
-	if _, err := s.Authenticate(secret, false); err == nil {
+	if _, err := s.Authenticate(secret); err == nil {
 		t.Fatalf("expired must fail")
 	}
 }
@@ -208,7 +209,7 @@ func TestCancelChargesKnownUsage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := s.Authenticate(secret, true); err != nil {
+	if _, _, err := s.Admit(secret); err != nil {
 		t.Fatalf("auth: %v", err)
 	}
 	if err := s.Commit(rec.Key.ID, CommitInput{Outcome: OutcomeCancelled, InputTokens: 9, OutputTokens: 9, Credits: 1, UsageSource: UsageSourceStreamObserved, UsageEstimated: true}); err != nil {
@@ -229,10 +230,11 @@ func TestRejectedIgnoresTokens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := s.Authenticate(secret, true); err != nil {
+	_, held, err := s.Admit(secret)
+	if err != nil {
 		t.Fatalf("auth: %v", err)
 	}
-	if err := s.Commit(rec.Key.ID, CommitInput{
+	if err := s.Commit(rec.Key.ID, CommitInput{Reservation: held,
 		Outcome: OutcomeRejected, InputTokens: 99, OutputTokens: 99, Credits: 5,
 		StatusCode: 503, ErrorCode: ErrorNoAvailableAccounts,
 	}); err != nil {
@@ -250,7 +252,7 @@ func TestFailedChargesKnownUsage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := s.Authenticate(secret, true); err != nil {
+	if _, _, err := s.Admit(secret); err != nil {
 		t.Fatalf("auth: %v", err)
 	}
 	if err := s.Commit(rec.Key.ID, CommitInput{
@@ -282,14 +284,15 @@ func TestCommitRejectedReleasesReservation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := s.Authenticate(secret, true); err != nil {
+	_, held, err := s.Admit(secret)
+	if err != nil {
 		t.Fatalf("auth: %v", err)
 	}
 	got, _ := s.Get(rec.Key.ID)
 	if got.Usage.RequestsReserved != 1 {
 		t.Fatalf("expected reserved=1, got %+v", got.Usage)
 	}
-	if err := s.Commit(rec.Key.ID, CommitInput{
+	if err := s.Commit(rec.Key.ID, CommitInput{Reservation: held,
 		Outcome: OutcomeRejected, StatusCode: 503, ErrorCode: "api_error",
 		SanitizedError: "No available accounts", Endpoint: "claude",
 	}); err != nil {
@@ -302,7 +305,7 @@ func TestCommitRejectedReleasesReservation(t *testing.T) {
 	if got.Usage.RequestsTotal != 0 || got.Usage.RequestsRejected != 1 || got.Usage.TotalTokens != 0 {
 		t.Fatalf("rejected must not consume quota %+v", got.Usage)
 	}
-	if _, err := s.Authenticate(secret, true); err != nil {
+	if _, _, err := s.Admit(secret); err != nil {
 		t.Fatalf("slot should be free after rejected settle: %v", err)
 	}
 	page, err := s.ListEvents(rec.Key.ID, EventQuery{Limit: 10})
@@ -317,17 +320,18 @@ func TestCommitFailedConsumesRequestSlot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := s.Authenticate(secret, true); err != nil {
+	_, held, err := s.Admit(secret)
+	if err != nil {
 		t.Fatalf("auth: %v", err)
 	}
-	if err := s.Commit(rec.Key.ID, CommitInput{Outcome: OutcomeFailed, StatusCode: 500, ErrorCode: "api_error"}); err != nil {
+	if err := s.Commit(rec.Key.ID, CommitInput{Reservation: held, Outcome: OutcomeFailed, StatusCode: 500, ErrorCode: "api_error"}); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
 	got, _ := s.Get(rec.Key.ID)
 	if got.Usage.RequestsReserved != 0 || got.Usage.RequestsFailed != 1 || got.Usage.RequestsTotal != 1 {
 		t.Fatalf("failed usage %+v", got.Usage)
 	}
-	if _, err := s.Authenticate(secret, true); err == nil {
+	if _, _, err := s.Admit(secret); err == nil {
 		t.Fatalf("failed should consume the request slot")
 	}
 }
@@ -386,7 +390,7 @@ func TestConcurrentRequestLimit(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := s.Authenticate(secret, true); err != nil {
+			if _, _, err := s.Admit(secret); err != nil {
 				atomic.AddInt64(&denied, 1)
 				return
 			}

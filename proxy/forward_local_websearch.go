@@ -86,6 +86,10 @@ type forwardLocalConsumption struct {
 	reasoningTokens     int64
 	cacheReported       bool
 	reasoningReported   bool
+	// cacheWrite1hTokens sums the one-hour part of cacheCreationTokens over the
+	// rounds that reported the tier; the price book weights it separately.
+	cacheWrite1hTokens int64
+	cache1hReported    bool
 }
 
 // addFailedRoundIfKnown folds a round that ENDED IN FAILURE into the totals
@@ -120,10 +124,55 @@ func (c *forwardLocalConsumption) addRound(usage usageCounts, provider config.Up
 			c.cacheCreationTokens += *usage.CacheCreationInputTokens
 		}
 	}
+	if usage.CacheCreation1hTokens != nil {
+		c.cache1hReported = true
+		c.cacheWrite1hTokens += *usage.CacheCreation1hTokens
+	}
 	if usage.ReasoningOutputTokens != nil {
 		c.reasoningReported = true
 		c.reasoningTokens += *usage.ReasoningOutputTokens
 	}
+}
+
+// keyCache returns the loop's summed cache figures for the API key's event;
+// nil means no round reported that figure.
+func (c *forwardLocalConsumption) keyCache() (read, write, write1h *int64) {
+	if c.cacheReported {
+		r, w := c.cacheReadTokens, c.cacheCreationTokens
+		read, write = &r, &w
+	}
+	if c.cache1hReported {
+		w1 := c.cacheWrite1hTokens
+		write1h = &w1
+	}
+	return read, write, write1h
+}
+
+// noteForwardLocalFailure charges the API key for the rounds a failed loop
+// already consumed. A loop that ran at least one round executed, so it settles
+// as failed (cancelled when the client left), never as a rejected admission,
+// even when its final error is a 4xx or 503 the error renderer would class as
+// rejected. The renderer's error code is kept.
+func noteForwardLocalFailure(ctx context.Context, consumed forwardLocalConsumption, status int) {
+	if consumed.rounds == 0 {
+		return
+	}
+	in := apikey.CommitInput{
+		Outcome:      apikey.OutcomeFailed,
+		InputTokens:  consumed.inputTokens,
+		OutputTokens: consumed.outputTokens,
+	}
+	if consumed.inputKnown || consumed.outputKnown {
+		in.UsageSource = apikey.UsageSourceUpstream
+	}
+	in.CacheReadTokens, in.CacheWriteTokens, in.CacheWrite1hTokens = consumed.keyCache()
+	if status == 499 || ctx.Err() != nil {
+		in.Outcome = apikey.OutcomeCancelled
+		in.StatusCode = 499
+		in.ErrorCode = apikey.ErrorClientCancelled
+		in.SanitizedError = "client canceled"
+	}
+	noteAPIKeyOutcome(ctx, in)
 }
 
 // usage builds the Event's nested usage object for the whole loop, or nil when
@@ -224,6 +273,8 @@ func (h *Handler) forwardLocalWebSearch(r *http.Request, w http.ResponseWriter, 
 	// synthetic rewrite hides the server tool (see request_compat.go). Round 0
 	// sends origBody; later rounds re-serialize working, so both carry it.
 	targetModel := effectiveTargetModel(*pinned, clientModel)
+	// Every round goes to this one target, so it is the request's served model.
+	noteAPIKeyMeta(ctx, "claude", clientModel, targetModel, origReq.Stream)
 	origBody, compat := adaptClaudeRequestForTarget(origBody, pinned.Provider, targetModel)
 	if len(compat) > 0 {
 		logger.Infof("[ForwardLocal] %s -> %s via %s: adjusted request for the target model (%s) request=%s",
@@ -257,6 +308,7 @@ func (h *Handler) forwardLocalWebSearch(r *http.Request, w http.ResponseWriter, 
 	// request with zero Events (invisible on the dashboard) or two.
 	fail := func(status int, errMsg string) bool {
 		h.finishForwardLocalFailure(ctx, consumed, agg, pinned.Provider, *pinned, route, clientModel, apiKeyID, requestID, status, errMsg)
+		noteForwardLocalFailure(ctx, consumed, status)
 		return true
 	}
 
@@ -787,7 +839,7 @@ func (h *Handler) renderForwardLocalFinal(ctx context.Context, w http.ResponseWr
 	if inTok == 0 && outTok == 0 {
 		// No upstream usage signal across any round: charge one request unit so
 		// per-key quota still advances, and mark it estimated rather than claiming
-		// upstream-accurate zeros (same contract as forwardedUsageTokens).
+		// upstream-accurate zeros (same contract as forwardedUsageCharge).
 		outTok = 1
 		usageSource = apikey.UsageSourceEstimator
 	}
@@ -1139,4 +1191,8 @@ func (h *Handler) recordForwardLocalRequest(ctx context.Context, consumed forwar
 		SessionScope:  consumed.sess.Scope.String(),
 		SessionMapped: sessionMappedUpstream(consumed.sess, provider),
 	})
+	// The key's event carries the same summed cache figures, so the price book
+	// can weight cached input rather than bill it as fresh.
+	read, write, write1h := consumed.keyCache()
+	noteAPIKeyCache(ctx, read, write, write1h)
 }

@@ -24,12 +24,23 @@ func (c *Catalog) Book() *Book {
 	return c.cur.Load()
 }
 
-// Set publishes a deep copy of b as the active book.
-func (c *Catalog) Set(b Book) {
+// Set publishes a deep copy of b as the active book, unless the active book
+// has a higher Version: two saves that finish out of order must leave the
+// newer one active, the same book a restart would load. It reports whether b
+// became active.
+func (c *Catalog) Set(b Book) bool {
 	if c == nil {
-		return
+		return false
 	}
 	nb := b.Clone()
 	nb.Prepare()
-	c.cur.Store(&nb)
+	for {
+		cur := c.cur.Load()
+		if cur != nil && cur.Version > nb.Version {
+			return false
+		}
+		if c.cur.CompareAndSwap(cur, &nb) {
+			return true
+		}
+	}
 }

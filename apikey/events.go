@@ -100,7 +100,7 @@ func (s *Service) ListEvents(keyID string, q EventQuery) (EventPage, error) {
 		args = append(args, ts, ts, id)
 	}
 
-	rows, err := s.db.Query(`SELECT `+eventSelectCols+` FROM request_events WHERE `+where+
+	rows, err := s.reader().Query(`SELECT `+eventSelectCols+` FROM request_events WHERE `+where+
 		` ORDER BY ts DESC, id DESC LIMIT ?`, append(args, q.Limit+1)...)
 	if err != nil {
 		return EventPage{}, err
@@ -237,6 +237,91 @@ func (s *Service) UsageSeries(keyID string, q EventQuery) (SeriesResult, error) 
 	}, nil
 }
 
+// MaxModelUsageRows bounds the per-model breakdown a key's usage page shows.
+const MaxModelUsageRows = 20
+
+// ModelUsage is one requested model's share of a key's usage over a range.
+// Requests counts the requests that consumed quota (success, failed and
+// cancelled), like the series' requestsQuotaConsumed; rejected requests are
+// never charged and are left out.
+type ModelUsage struct {
+	Model        string  `json:"model"`
+	Requests     int64   `json:"requests"`
+	Credits      float64 `json:"credits"`
+	InputTokens  int64   `json:"inputTokens"`
+	OutputTokens int64   `json:"outputTokens"`
+	TotalTokens  int64   `json:"totalTokens"`
+}
+
+// ModelUsageResult is a key's usage per requested model. From is the unix
+// second the breakdown starts at: the range start, or the oldest raw event
+// still kept when the range reaches back further than that.
+type ModelUsageResult struct {
+	From   int64        `json:"from"`
+	Models []ModelUsage `json:"models"`
+}
+
+// UsageByModel totals a key's raw request events per requested model, over
+// the same range and with the same filters as UsageSeries. Rows are sorted by
+// credits, then requests, both descending, and capped at MaxModelUsageRows.
+// It never reads the hourly rollup, which has no model dimension, so a range
+// older than raw retention starts at the retention boundary instead.
+//
+// now is the request's clock, the one its range was parsed with. Taking it
+// from the caller keeps a range that starts exactly at the retention boundary
+// (30D on the default retention) from being clipped by the time between two
+// clock reads.
+func (s *Service) UsageByModel(keyID string, q EventQuery, now time.Time) (ModelUsageResult, error) {
+	if keyID == "" {
+		return ModelUsageResult{}, ErrNotFound
+	}
+	now = now.UTC()
+	from, to := now.Add(-24*time.Hour), now
+	if q.From != nil {
+		from = q.From.UTC()
+	}
+	if q.To != nil {
+		to = q.To.UTC()
+	}
+	if !from.Before(to) {
+		return ModelUsageResult{}, errInvalidRange("from must be before to")
+	}
+	if rawFrom := s.rawAvailableFrom(now); from.Before(rawFrom) {
+		from = rawFrom
+	}
+	out := ModelUsageResult{From: from.Unix(), Models: []ModelUsage{}}
+	if !from.Before(to) {
+		return out, nil
+	}
+	q.From, q.To = &from, &to
+	where, args := q.where(keyID)
+	// The requested model is client_model; a row that never recorded one
+	// falls back to the model that served it.
+	rows, err := s.reader().Query(`SELECT CASE WHEN client_model<>'' THEN client_model ELSE effective_model END AS model_name,
+		SUM(CASE WHEN status IN ('success','failed','cancelled') THEN 1 ELSE 0 END) AS request_count,
+		SUM(credits) AS credit_sum,
+		SUM(input_tokens), SUM(output_tokens), SUM(total_tokens)
+		FROM request_events WHERE `+where+`
+		GROUP BY model_name HAVING request_count > 0
+		ORDER BY credit_sum DESC, request_count DESC, model_name ASC LIMIT ?`,
+		append(args, MaxModelUsageRows)...)
+	if err != nil {
+		return ModelUsageResult{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var m ModelUsage
+		if err := rows.Scan(&m.Model, &m.Requests, &m.Credits, &m.InputTokens, &m.OutputTokens, &m.TotalTokens); err != nil {
+			return ModelUsageResult{}, err
+		}
+		out.Models = append(out.Models, m)
+	}
+	if err := rows.Err(); err != nil {
+		return ModelUsageResult{}, err
+	}
+	return out, nil
+}
+
 func (s *Service) seriesFromHourly(keyID string, from, to time.Time) ([]SeriesPoint, error) {
 	rows, err := s.db.Query(`SELECT hour_utc,requests,requests_success,requests_failed,requests_cancelled,requests_rejected,
 		input_tokens,output_tokens,total_tokens,credits,latency_ms_sum,ttfb_ms_sum,ttfb_count,
@@ -268,7 +353,7 @@ func (s *Service) seriesFromEvents(keyID string, q EventQuery, from, to time.Tim
 	}
 	q.From, q.To = &from, &to
 	where, args := q.where(keyID)
-	rows, err := s.db.Query(`SELECT (ts / ?) * ? AS bucket,
+	rows, err := s.reader().Query(`SELECT (ts / ?) * ? AS bucket,
 		COUNT(*),
 		SUM(CASE WHEN status IN ('success','failed','cancelled') THEN 1 ELSE 0 END),
 		SUM(CASE WHEN status='success' THEN 1 ELSE 0 END),
@@ -375,12 +460,12 @@ func (s *Service) Summary(keyID string) (Summary, error) {
 		sum.SuccessRate = float64(rec.Usage.RequestsSuccess) / float64(rec.Usage.RequestsTotal)
 	}
 	var latSum, n int64
-	_ = s.db.QueryRow(`SELECT COALESCE(SUM(latency_ms),0), COUNT(*) FROM request_events WHERE key_id=? AND latency_ms>0`, keyID).Scan(&latSum, &n)
+	_ = s.reader().QueryRow(`SELECT COALESCE(SUM(latency_ms),0), COUNT(*) FROM request_events WHERE key_id=? AND latency_ms>0`, keyID).Scan(&latSum, &n)
 	if n > 0 {
 		sum.AvgLatencyMs = float64(latSum) / float64(n)
 	}
 	var ttfbSum, ttfbN int64
-	_ = s.db.QueryRow(`SELECT COALESCE(SUM(ttfb_ms),0), COUNT(*) FROM request_events WHERE key_id=? AND ttfb_known=1`, keyID).Scan(&ttfbSum, &ttfbN)
+	_ = s.reader().QueryRow(`SELECT COALESCE(SUM(ttfb_ms),0), COUNT(*) FROM request_events WHERE key_id=? AND ttfb_known=1`, keyID).Scan(&ttfbSum, &ttfbN)
 	if ttfbN > 0 {
 		avg := float64(ttfbSum) / float64(ttfbN)
 		sum.AvgTTFBMs = &avg

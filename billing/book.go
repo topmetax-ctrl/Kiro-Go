@@ -14,6 +14,7 @@ package billing
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -24,13 +25,19 @@ var ErrNoPrice = errors.New("billing: model has no price")
 // Limits that keep a book small enough to load on every request path and to
 // render on one page.
 const (
-	MaxModels       = 200
-	MaxPackages     = 12
-	MaxAliases      = 16
-	MaxMultiplier   = 10000
-	MaxWeight       = 10000
-	maxTextLen      = 240
-	maxShortTextLen = 80
+	MaxModels     = 200
+	MaxPackages   = 12
+	MaxAliases    = 16
+	MaxMultiplier = 10000
+	MaxWeight     = 10000
+	// MaxAliasLen bounds one alias, like the model name it stands for.
+	MaxAliasLen = 160
+	// MaxPrice and MaxPackageCredits keep every derived figure (price per
+	// million, turn price, package unit price) finite and printable.
+	MaxPrice          = 1e12
+	MaxPackageCredits = 1_000_000_000_000
+	maxTextLen        = 240
+	maxShortTextLen   = 80
 )
 
 // PerKind holds one number per billable token kind. It is used for weights
@@ -198,11 +205,36 @@ func (b *Book) WeightsFor(m ModelPrice) PerKind {
 }
 
 // FieldError names the offending field with a JSON-path-like location so an
-// editor can highlight it, e.g. "models[3].multiplier".
+// editor can highlight it, e.g. "models[3].multiplier". Code and Args let a
+// client show the message in its own language (Args fill {0}, {1}, ... in
+// order); Message is the English fallback.
 type FieldError struct {
-	Field   string `json:"field"`
-	Message string `json:"message"`
+	Field   string        `json:"field"`
+	Code    string        `json:"code,omitempty"`
+	Args    []interface{} `json:"args,omitempty"`
+	Message string        `json:"message"`
 }
+
+// Field error codes. They are part of the admin API contract: the admin UI
+// translates each one, so rename only together with its locale keys.
+const (
+	CodeRequired       = "required"
+	CodeCurrency       = "currency_code"
+	CodeLength         = "length_range" // args: min, max
+	CodeTooLong        = "too_long"     // args: max
+	CodeTooMany        = "too_many"     // args: max
+	CodeNonNegative    = "non_negative"
+	CodePositive       = "positive"
+	CodeMultiplier     = "multiplier_range" // args: max
+	CodeWeightRange    = "weight_range"     // args: min, max
+	CodeWeightsAllZero = "weights_all_zero"
+	CodeDuplicate      = "duplicate" // args: name, field that already uses it
+	CodeNoModels       = "no_models"
+	CodeMaxValue       = "max_value" // args: max
+	// CodeInvalidJSON marks a request body that is not a JSON object of the
+	// expected shape; the message carries the parser's own explanation.
+	CodeInvalidJSON = "invalid_json"
+)
 
 // ValidationError lists every problem found in a book.
 type ValidationError struct {
@@ -223,34 +255,36 @@ func (e *ValidationError) Error() string {
 // Validate reports every problem in the book, or nil when it can be saved.
 func (b *Book) Validate() error {
 	var errs []FieldError
-	add := func(field, format string, args ...interface{}) {
-		errs = append(errs, FieldError{Field: field, Message: fmt.Sprintf(format, args...)})
+	add := func(field, code, format string, args ...interface{}) {
+		errs = append(errs, FieldError{Field: field, Code: code, Args: args, Message: fmt.Sprintf(format, args...)})
 	}
 	cur := strings.TrimSpace(b.Currency)
 	if len(cur) != 3 {
-		add("currency", "must be a 3-letter currency code")
+		add("currency", CodeCurrency, "must be a 3-letter currency code")
 	}
 	if n := strings.TrimSpace(b.UnitName); n == "" || len(n) > 24 {
-		add("unitName", "must be 1-24 characters")
+		add("unitName", CodeLength, "must be %d-%d characters", 1, 24)
 	}
-	if b.UnitPrice < 0 || b.UnitPrice != b.UnitPrice {
-		add("unitPrice", "must be zero or more")
+	if b.UnitPrice < 0 || math.IsNaN(b.UnitPrice) {
+		add("unitPrice", CodeNonNegative, "must be zero or more")
+	} else if b.UnitPrice > MaxPrice {
+		add("unitPrice", CodeMaxValue, "must be at most %d", int64(MaxPrice))
 	}
 	validWeights("defaults", b.Defaults, add)
 	t := b.TypicalTurn
 	if t.Input < 0 || t.Output < 0 || t.CacheRead < 0 || t.CacheWrite5m < 0 || t.CacheWrite1h < 0 {
-		add("typicalTurn", "token counts must be zero or more")
+		add("typicalTurn", CodeNonNegative, "token counts must be zero or more")
 	}
 	if len(b.Models) == 0 {
-		add("models", "add at least one model")
+		add("models", CodeNoModels, "add at least one model")
 	}
 	if len(b.Models) > MaxModels {
-		add("models", "at most %d models", MaxModels)
+		add("models", CodeTooMany, "at most %d models", MaxModels)
 	}
 	seen := map[string]string{}
 	claim := func(name, field string) {
 		if prev, dup := seen[name]; dup {
-			add(field, "%q is already used by %s", name, prev)
+			add(field, CodeDuplicate, "%q is already used by %s", name, prev)
 			return
 		}
 		seen[name] = field
@@ -259,55 +293,69 @@ func (b *Book) Validate() error {
 		p := fmt.Sprintf("models[%d]", i)
 		name := strings.TrimSpace(m.Model)
 		if name == "" {
-			add(p+".model", "model name is required")
+			add(p+".model", CodeRequired, "model name is required")
 		} else if len(name) > maxShortTextLen*2 {
-			add(p+".model", "model name is too long")
+			add(p+".model", CodeTooLong, "model name is at most %d characters", maxShortTextLen*2)
 		} else {
 			claim(name, p+".model")
 		}
 		if len(m.Aliases) > MaxAliases {
-			add(p+".aliases", "at most %d aliases", MaxAliases)
+			add(p+".aliases", CodeTooMany, "at most %d aliases", MaxAliases)
 		}
 		for j, a := range m.Aliases {
-			if a = strings.TrimSpace(a); a != "" {
-				claim(a, fmt.Sprintf("%s.aliases[%d]", p, j))
+			field := fmt.Sprintf("%s.aliases[%d]", p, j)
+			if a = strings.TrimSpace(a); len(a) > MaxAliasLen {
+				add(field, CodeTooLong, "at most %d characters", MaxAliasLen)
+			} else if a != "" {
+				claim(a, field)
 			}
 		}
 		if !(m.Multiplier > 0) || m.Multiplier > MaxMultiplier {
-			add(p+".multiplier", "must be greater than 0 and at most %d", MaxMultiplier)
+			add(p+".multiplier", CodeMultiplier, "must be greater than 0 and at most %d", MaxMultiplier)
 		}
 		if m.Weights != nil {
 			validWeights(p+".weights", *m.Weights, add)
 		}
 		if len(m.DisplayName) > maxShortTextLen {
-			add(p+".displayName", "at most %d characters", maxShortTextLen)
+			add(p+".displayName", CodeTooLong, "at most %d characters", maxShortTextLen)
 		}
 		if len(m.Family) > maxShortTextLen {
-			add(p+".family", "at most %d characters", maxShortTextLen)
+			add(p+".family", CodeTooLong, "at most %d characters", maxShortTextLen)
 		}
 		if len(m.Badge) > 40 {
-			add(p+".badge", "at most 40 characters")
+			add(p+".badge", CodeTooLong, "at most %d characters", 40)
 		}
 		if len(m.Description) > maxTextLen {
-			add(p+".description", "at most %d characters", maxTextLen)
+			add(p+".description", CodeTooLong, "at most %d characters", maxTextLen)
 		}
 	}
 	if len(b.Packages) > MaxPackages {
-		add("packages", "at most %d packages", MaxPackages)
+		add("packages", CodeTooMany, "at most %d packages", MaxPackages)
 	}
+	// Packages are keyed by name (the price history pairs them that way), and
+	// two that differ only in case would look the same to a buyer.
+	packageNames := map[string]string{}
 	for i, pk := range b.Packages {
 		p := fmt.Sprintf("packages[%d]", i)
 		if n := strings.TrimSpace(pk.Name); n == "" || len(n) > 40 {
-			add(p+".name", "must be 1-40 characters")
+			add(p+".name", CodeLength, "must be %d-%d characters", 1, 40)
+		} else if prev, dup := packageNames[strings.ToLower(n)]; dup {
+			add(p+".name", CodeDuplicate, "%q is already used by %s", n, prev)
+		} else {
+			packageNames[strings.ToLower(n)] = p + ".name"
 		}
 		if pk.Credits <= 0 {
-			add(p+".credits", "must be greater than 0")
+			add(p+".credits", CodePositive, "must be greater than 0")
+		} else if pk.Credits > MaxPackageCredits {
+			add(p+".credits", CodeMaxValue, "must be at most %d", int64(MaxPackageCredits))
 		}
-		if pk.Price < 0 || pk.Price != pk.Price {
-			add(p+".price", "must be zero or more")
+		if pk.Price < 0 || math.IsNaN(pk.Price) {
+			add(p+".price", CodeNonNegative, "must be zero or more")
+		} else if pk.Price > MaxPrice {
+			add(p+".price", CodeMaxValue, "must be at most %d", int64(MaxPrice))
 		}
 		if len(pk.Note) > maxShortTextLen {
-			add(p+".note", "at most %d characters", maxShortTextLen)
+			add(p+".note", CodeTooLong, "at most %d characters", maxShortTextLen)
 		}
 	}
 	if len(errs) > 0 {
@@ -316,10 +364,10 @@ func (b *Book) Validate() error {
 	return nil
 }
 
-func validWeights(field string, w PerKind, add func(string, string, ...interface{})) {
+func validWeights(field string, w PerKind, add func(string, string, string, ...interface{})) {
 	check := func(name string, v float64) {
 		if v < 0 || v > MaxWeight || v != v {
-			add(field+"."+name, "must be between 0 and %d", MaxWeight)
+			add(field+"."+name, CodeWeightRange, "must be between %d and %d", 0, MaxWeight)
 		}
 	}
 	check("input", w.Input)
@@ -328,7 +376,7 @@ func validWeights(field string, w PerKind, add func(string, string, ...interface
 	check("cacheWrite5m", w.CacheWrite5m)
 	check("cacheWrite1h", w.CacheWrite1h)
 	if w.Input == 0 && w.Output == 0 && w.CacheRead == 0 && w.CacheWrite5m == 0 && w.CacheWrite1h == 0 {
-		add(field, "at least one weight must be greater than 0")
+		add(field, CodeWeightsAllZero, "at least one weight must be greater than 0")
 	}
 }
 

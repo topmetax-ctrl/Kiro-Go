@@ -33,7 +33,7 @@ func TestReservationInvariantAndCounters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.Authenticate(secret, true)
+	got, held, err := s.Admit(secret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestReservationInvariantAndCounters(t *testing.T) {
 	if ReservationsActive() != 1 {
 		t.Fatalf("active gauge %d", ReservationsActive())
 	}
-	if err := s.Commit(rec.Key.ID, CommitInput{Outcome: OutcomeSuccess, Endpoint: "openai", StatusCode: 200}); err != nil {
+	if err := s.Commit(rec.Key.ID, CommitInput{Reservation: held, Outcome: OutcomeSuccess, Endpoint: "openai", StatusCode: 200}); err != nil {
 		t.Fatal(err)
 	}
 	after, err := s.Get(rec.Key.ID)
@@ -71,13 +71,13 @@ func TestAuthAndQuotaCounters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Authenticate(secret, true); err != nil {
+	if _, _, err := s.Admit(secret); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Authenticate(secret, true); err == nil {
+	if _, _, err := s.Admit(secret); err == nil {
 		t.Fatal("expected request quota reject")
 	}
-	if _, err := s.Authenticate("sk-nope", false); err == nil {
+	if _, err := s.Authenticate("sk-nope"); err == nil {
 		t.Fatal("expected invalid key")
 	}
 	snap := ObservabilitySnapshot()

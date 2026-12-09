@@ -14,6 +14,15 @@ OpenAI: `{error:{type,message}}`
 | credit quota | 429 | rate_limit_error | credit limit exceeded |
 | request quota | 429 | rate_limit_error | request limit exceeded |
 | no keys configured | 401 | authentication_error | API key authentication is required but no keys are configured |
+| key store unreadable | 503 | api_error | API key store unavailable, try again shortly |
+| model not allowed for the key | 403 | permission_error | Model "X" is not enabled for this API key. Ask the administrator to grant this key access to it. |
+| credit-limited key, model without a price | 403 | permission_error | Model "X" has no price yet, so this credit-limited key cannot use it. Ask the administrator to add it to the price list. |
+| strict key, balance below the request's worst case | 429 | rate_limit_error | This request may cost up to N credits but the key has M left. (`tokens` for a token limit) |
+
+The last two are decided right after the model allowlist check, before any
+upstream call, and are recorded as `rejected` requests (error codes
+`model_not_priced` and `insufficient_quota`) that consume no quota. See
+[billing-and-pricing.md](../billing-and-pricing.md).
 
 `/v1/stats` still returns `{"error":"Invalid or missing API key"}` on any auth
 failure.
@@ -26,11 +35,18 @@ Unchanged paths and existing JSON field names. Additive fields on `apiKey` view:
 `tokensRemaining`, `creditsRemaining`, `requestsRemaining`, `hasPortalToken`,
 `requestsSuccess`, `requestsFailed`, `requestsCancelled`, `requestsRejected`,
 `requestsAttempted`, `requestsQuotaConsumed`,
-`tokenEnforcement` (always `"soft"`), `creditEnforcement` (always `"soft"`),
-`requestEnforcement` (`"reserved"` or `"none"`).
+`tokenEnforcement` and `creditEnforcement` (`"soft"` or `"strict"`, following
+`enforcementMode`), `requestEnforcement` (`"reserved"` or `"none"`).
 
-`enforcementMode=strict` is stored but **does not** hard-limit tokens or credits
-in V1. Request limits are always reserved exactly when set.
+`enforcementMode=soft` (the default) checks token and credit limits against
+what earlier requests used, so requests in flight may overrun them a little.
+`enforcementMode=strict` reserves each request's worst-case cost at admission
+and refuses it with `insufficient_quota` when the balance cannot cover it.
+Request limits are always reserved exactly when set.
+
+`credits` and `creditLimit` are billed credits from the price book. Each
+request is charged a whole number of credits for the model the client asked
+for.
 
 `requestsCount` remains = `requests_total` (= quota consumed) for old UI.
 
@@ -42,6 +58,22 @@ in V1. Request limits are always reserved exactly when set.
 | POST | `/admin/api/api-keys/batch` | `{count,name?,…quota}` → `{success,count,keys:[{id,name,key,apiKey}]}` once; `count` 1–100 |
 | POST | `/admin/api/api-keys/{id}/portal-token` | `{success,token,url,expiresAt}` once |
 | DELETE | `/admin/api/api-keys/{id}/portal-token` | `{success:true}` |
+
+### Pricing routes
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/admin/api/pricing` | – | `{book, preview, versions:[{version, createdAt, author, note, published, models}], routeModels:[string]}`; `preview` is the public read model with every row, hidden ones included |
+| PUT | `/admin/api/pricing` | `{book, note}` | 200 `{book, preview}` (the saved book, a new version, active at once) · 400 `{error, fields:[{field, message}]}` · 413 as 400 when the body exceeds 1 MiB |
+| POST | `/admin/api/pricing/preview` | `{book}` | 200 public read model of the draft, every row, aliases included · 400 and 413 as above. Nothing is saved |
+| GET | `/admin/api/pricing/versions/{v}` | – | `{book}` · 404 `{"error":"not found"}` |
+| GET | `/admin/api/pricing/versions/{v}/changes[?against={u}]` | – | `{version, base, changes:[{scope, key, field, kind, before, after}], turnCost:[{model, displayName, beforeCredits, afterCredits, beforePrice, afterPrice, deltaPct, currency}]}`; `against` defaults to the newest version below `v`, and `base` is null for the first version · 400 `{error, code:"invalid_version"}` · 404 `{error, code:"version_not_found"}`. See `docs/billing-and-pricing.md` for field order and null rules |
+| GET | `/api/pricing` | – | public, no auth: the published book's visible rows, without aliases. 404 `{"error":"pricing_not_published"}` while unpublished. `Cache-Control: public, max-age=60`, `ETag: "pricing-v{version}"`, 304 when `If-None-Match` matches |
+| GET | `/pricing` | – | `web/pricing.html`, always served; the page shows the unpublished state itself. Only `/pricing/pricing.js` and `/pricing/pricing.css` are served beside it |
+| GET | `/brand/{name}`, `/favicon.ico`, `/apple-touch-icon.png` | – | public brand files from `web/brand/`; the name must match `^[a-z0-9][a-z0-9._-]*\.(svg|png|ico|webmanifest)$`, otherwise 404. `Cache-Control: public, max-age=86400` |
+
+`fields[].field` names the book path (`currency`, `models[2].multiplier`,
+`packages[0].credits`, `note`). `versions` lists the newest 50.
 
 List query: `q`, `status` (`active|disabled|expired|exhausted`), `quota`
 (`unlimited|credits|tokens|requests`), `usage` (`high|never|recent`),
@@ -192,10 +224,16 @@ Portal JSON errors: `{error,code}` with codes `invalid_api_key`,
 
 `cacheReadTokens` / `cacheWriteTokens` are the parts of `inputTokens` the
 upstream reported as read from / written to its prompt cache. They are absent
-when it reported nothing; `0` is a reported zero.
+when it reported nothing; `0` is a reported zero. They come only from the
+attempt that answered the client, never from a failed attempt that was retried
+on another target.
+
+`credits` is the whole number of billed credits the price book charged; `0`
+for rejected requests and models the book does not list.
 
 Public `errorCode` taxonomy: `validation_error`, `authentication_failed`,
-`api_key_disabled`, `api_key_expired`, `model_not_allowed`, `request_quota_exceeded`,
+`api_key_disabled`, `api_key_expired`, `model_not_allowed`, `model_not_priced`,
+`insufficient_quota`, `request_quota_exceeded`,
 `token_quota_exceeded`, `credit_quota_exceeded`, `no_available_accounts`,
 `provider_rate_limited`, `provider_error`, `provider_timeout`,
 `client_cancelled`, `server_timeout`, `internal_error`,

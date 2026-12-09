@@ -494,10 +494,26 @@ func TestForwardLocalWebSearchWorksWithNoKiroAccount(t *testing.T) {
 	if st.ByOrigin[metrics.ToolOriginKiroMCP] != 0 {
 		t.Error("Kiro MCP origin recorded usage; the local loop must never use MCP")
 	}
-	body2 := rec.Body.String()
+	// A Kiro-side failure would surface as an error envelope or inside the
+	// answer text. The ids are random hex and can contain "403" by chance, so
+	// only the envelope type and the text blocks are checked.
+	var msg struct {
+		Type    string          `json:"type"`
+		Error   json.RawMessage `json:"error"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &msg); err != nil || msg.Type != "message" || msg.Error != nil {
+		t.Fatalf("response is not a plain message (err=%v): %s", err, rec.Body.String())
+	}
+	var text strings.Builder
+	for _, c := range msg.Content {
+		text.WriteString(c.Text)
+	}
 	for _, forbidden := range []string{"Improperly formed request", "invalid bearer", "403"} {
-		if strings.Contains(body2, forbidden) {
-			t.Errorf("response carries a Kiro-side error (%q): %s", forbidden, body2)
+		if strings.Contains(text.String(), forbidden) {
+			t.Errorf("response text carries a Kiro-side error (%q): %s", forbidden, rec.Body.String())
 		}
 	}
 }

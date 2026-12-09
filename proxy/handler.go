@@ -11,6 +11,7 @@ import (
 	"io"
 	"kiro-go/apikey"
 	"kiro-go/auth"
+	"kiro-go/billing"
 	"kiro-go/cachetrace"
 	"kiro-go/config"
 	"kiro-go/geoip"
@@ -93,6 +94,10 @@ type Handler struct {
 	// keys is the durable API-key store. Nil in unit tests that construct
 	// &Handler{} without NewHandler — those keep the config.json fallback.
 	keys *apikey.Service
+	// pricing holds the active price book that charges API keys (see
+	// pricing_billing.go). Nil in unit tests that build a bare Handler, which
+	// then charge no price-book credits.
+	pricing *billing.Catalog
 	// modelCache owns the model-routing cache concern (the /v1/models aggregate,
 	// per-account model metadata, and their locking). Extracted from this
 	// god-object; see proxy/model_cache.go. Upstream's cachedModels/modelsCacheMu/
@@ -372,6 +377,7 @@ func NewHandler() *Handler {
 	// 启动后台统计保存 (每30秒保存一次)
 	go h.backgroundStatsSaver()
 	h.attachKeyStore()
+	h.initPricing()
 	// 清理过期的 stored responses（>30 天）
 	go purgeExpiredResponses(responsesDefaultTTL)
 	// Keep installed IP geo databases on DB-IP's monthly release. It never
@@ -535,7 +541,7 @@ func (h *Handler) validateApiKey(r *http.Request) bool {
 // Returns the request with the matched API key injected into context, or nil if auth failed.
 func (h *Handler) authenticateForClaude(w http.ResponseWriter, r *http.Request) *http.Request {
 	r = withRequestIDContext(withCallerContext(r), requestIDFromRequest(r))
-	entry, err := h.authenticate(r)
+	entry, admission, err := h.authenticateKey(r)
 	if err != nil {
 		ae, _ := err.(*authError)
 		if ae == nil {
@@ -544,13 +550,16 @@ func (h *Handler) authenticateForClaude(w http.ResponseWriter, r *http.Request) 
 		h.sendClaudeError(wrapLeaseWriter(w, r.Context()), ae.status, ae.code, ae.message)
 		return nil
 	}
-	return withApiKeyContext(r, entry)
+	if entry == nil {
+		return r
+	}
+	return withAPIKeyAdmission(withApiKeyContext(r, entry), admission)
 }
 
 // authenticateForOpenAI runs authenticate and writes an OpenAI-style error on failure.
 func (h *Handler) authenticateForOpenAI(w http.ResponseWriter, r *http.Request) *http.Request {
 	r = withRequestIDContext(withCallerContext(r), requestIDFromRequest(r))
-	entry, err := h.authenticate(r)
+	entry, admission, err := h.authenticateKey(r)
 	if err != nil {
 		ae, _ := err.(*authError)
 		if ae == nil {
@@ -559,7 +568,10 @@ func (h *Handler) authenticateForOpenAI(w http.ResponseWriter, r *http.Request) 
 		h.sendOpenAIError(wrapLeaseWriter(w, r.Context()), ae.status, ae.code, ae.message)
 		return nil
 	}
-	return withApiKeyContext(r, entry)
+	if entry == nil {
+		return r
+	}
+	return withAPIKeyAdmission(withApiKeyContext(r, entry), admission)
 }
 
 // clientIP resolves the request's client IP. Forwarded-IP headers are only
@@ -746,6 +758,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.handleStats(w, r)
+
+	case path == "/api/pricing":
+		h.handlePublicPricing(w, r)
+	case path == "/pricing" || strings.HasPrefix(path, "/pricing/"):
+		h.handlePricingPage(w, r)
+	case path == "/favicon.ico" || path == "/apple-touch-icon.png" || strings.HasPrefix(path, "/brand/"):
+		h.handleBrandAsset(w, r)
 
 	case strings.HasPrefix(path, "/portal/"):
 		h.handlePortal(w, r)
@@ -1045,6 +1064,11 @@ func (h *Handler) handleClaudeMessagesInternal(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if h.rejectModelNotAllowed(w, r, "claude", req.Model, req.Stream) {
+		return
+	}
+	if h.admitBilling(w, r, "claude", req.Model, req.Stream,
+		func() int { return estimateClaudeRequestInputTokens(&req) },
+		func() int64 { return int64(req.MaxTokens) }) {
 		return
 	}
 	// Token Optimization, input compression: may replace large tool results in the
@@ -2049,31 +2073,40 @@ func (h *Handler) recordSuccess(inputTokens, outputTokens int, credits float64) 
 // On a leased inference request this only Notes success; ServeHTTP's settle
 // performs the single Commit. Direct callers (tests, no lease) Commit immediately.
 func (h *Handler) recordSuccessForApiKey(ctx context.Context, apiKeyID string, inputTokens, outputTokens int, credits float64) {
-	h.recordSuccess(inputTokens, outputTokens, credits)
+	h.recordKeySuccess(ctx, apiKeyID, apikey.CommitInput{
+		InputTokens:  int64(inputTokens),
+		OutputTokens: int64(outputTokens),
+		Credits:      credits,
+	})
+}
+
+// recordKeySuccess is recordSuccessForApiKey for callers that know more about
+// the request than its token totals (model, cache figures, usage source). The
+// global counters take the token totals and in.Credits as given (Kiro metering
+// credits on the pool path); the key is charged from the price book when the
+// request settles, or right here on a direct commit.
+func (h *Handler) recordKeySuccess(ctx context.Context, apiKeyID string, in apikey.CommitInput) {
+	h.recordSuccess(int(in.InputTokens), int(in.OutputTokens), in.Credits)
 	if apiKeyID == "" {
 		apiKeyID = apiKeyIDFromContext(ctx)
 	}
 	if apiKeyID == "" {
 		return
 	}
-	in := apikey.CommitInput{
-		RequestID:    requestIDFromContext(ctx),
-		Outcome:      apikey.OutcomeSuccess,
-		InputTokens:  int64(inputTokens),
-		OutputTokens: int64(outputTokens),
-		Credits:      credits,
-		StatusCode:   http.StatusOK,
-	}
+	in.RequestID = requestIDFromContext(ctx)
+	in.Outcome = apikey.OutcomeSuccess
+	in.StatusCode = http.StatusOK
 	if noteAPIKeyOutcome(ctx, in) {
 		return
 	}
 	if h.keys != nil {
+		applyPricing(h.priceBook(), &in)
 		if err := h.keys.Commit(apiKeyID, in); err != nil {
 			logger.Warnf("[ApiKey] commit usage for key %s: %v", apiKeyID, err)
 		}
 		return
 	}
-	if err := config.RecordApiKeyUsage(apiKeyID, int64(inputTokens+outputTokens), credits); err != nil {
+	if err := config.RecordApiKeyUsage(apiKeyID, in.InputTokens+in.OutputTokens, in.Credits); err != nil {
 		logger.Warnf("[ApiKey] failed to record usage for key %s: %v", apiKeyID, err)
 	}
 }
@@ -2084,33 +2117,23 @@ func (h *Handler) recordAccountedSuccess(ctx context.Context, apiKeyID string, a
 	h.recordSuccessForApiKey(ctx, apiKeyID, accountedIn, accountedOut, credits)
 }
 
-func (h *Handler) commitAPIKeyOutcome(ctx context.Context, outcome, endpoint, model, errCode, errMsg string, status int, inTok, outTok int, credits float64, latencyMs, ttfbMs int64, ttfbKnown bool, stream bool) {
+// commitAPIKeyInput Notes a terminal outcome on the request's lease, or, when
+// the request has none, prices and commits it directly.
+func (h *Handler) commitAPIKeyInput(ctx context.Context, in apikey.CommitInput) {
 	id := apiKeyIDFromContext(ctx)
 	if id == "" || h.keys == nil {
 		return
 	}
-	in := apikey.CommitInput{
-		RequestID:      requestIDFromContext(ctx),
-		Outcome:        outcome,
-		InputTokens:    int64(inTok),
-		OutputTokens:   int64(outTok),
-		Credits:        credits,
-		Endpoint:       endpoint,
-		ClientModel:    model,
-		EffectiveModel: model,
-		StatusCode:     status,
-		LatencyMs:      latencyMs,
-		TTFBMs:         ttfbMs,
-		TTFBKnown:      ttfbKnown,
-		Stream:         stream,
-		ErrorCode:      classifyStoredError(status, errCode, errMsg),
-		SanitizedError: errMsg,
+	if in.RequestID == "" {
+		in.RequestID = requestIDFromContext(ctx)
 	}
+	in.ErrorCode = classifyStoredError(in.StatusCode, in.ErrorCode, in.SanitizedError)
 	if noteAPIKeyOutcome(ctx, in) {
 		return
 	}
+	applyPricing(h.priceBook(), &in)
 	if err := h.keys.Commit(id, in); err != nil {
-		logger.Warnf("[ApiKey] commit %s for key %s: %v", outcome, id, err)
+		logger.Warnf("[ApiKey] commit %s for key %s: %v", in.Outcome, id, err)
 	}
 }
 
@@ -2172,7 +2195,15 @@ func (h *Handler) recordFailureWithDetails(ctx context.Context, endpoint, model,
 		Reasoning:  eventReasoningFromContext(ctx),
 	})
 	pub := in.Public()
-	h.commitAPIKeyOutcome(ctx, apikey.OutcomeFailed, endpoint, model, pub.Code, pub.Message, pub.HTTPStatus, 0, 0, 0, 0, 0, false, false)
+	h.commitAPIKeyInput(ctx, apikey.CommitInput{
+		Outcome:        apikey.OutcomeFailed,
+		Endpoint:       endpoint,
+		ClientModel:    model,
+		EffectiveModel: model,
+		StatusCode:     pub.HTTPStatus,
+		ErrorCode:      pub.Code,
+		SanitizedError: pub.Message,
+	})
 }
 
 // recordSuccessLogSplit records a successful request in the request logs and in
@@ -2620,6 +2651,11 @@ func (h *Handler) handleOpenAIChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.rejectModelNotAllowed(w, r, "openai", req.Model, req.Stream) {
+		return
+	}
+	if h.admitBilling(w, r, "openai", req.Model, req.Stream,
+		func() int { return estimateOpenAIRequestInputTokens(&req) },
+		func() int64 { return openAIMaxOutput(body, &req) }) {
 		return
 	}
 	// Token Optimization: see handleClaudeMessagesInternal.
@@ -3627,6 +3663,16 @@ func (h *Handler) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 		h.apiInjectStatus(w, r)
 	case path == "/inject" && r.Method == "POST":
 		h.apiInjectAccount(w, r)
+	case path == "/pricing" && r.Method == "GET":
+		h.apiGetPricing(w, r)
+	case path == "/pricing" && r.Method == "PUT":
+		h.apiPutPricing(w, r)
+	case path == "/pricing/preview" && r.Method == "POST":
+		h.apiPreviewPricing(w, r)
+	case strings.HasPrefix(path, "/pricing/versions/") && strings.HasSuffix(path, "/changes") && r.Method == "GET":
+		h.apiGetPricingChanges(w, r, strings.TrimSuffix(strings.TrimPrefix(path, "/pricing/versions/"), "/changes"))
+	case strings.HasPrefix(path, "/pricing/versions/") && r.Method == "GET":
+		h.apiGetPricingVersion(w, r, strings.TrimPrefix(path, "/pricing/versions/"))
 	case path == "/api-keys" && r.Method == "GET":
 		h.apiListApiKeys(w, r)
 	case path == "/api-keys" && r.Method == "POST":

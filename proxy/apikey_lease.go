@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"kiro-go/apikey"
+	"kiro-go/billing"
 	"kiro-go/config"
 	"kiro-go/logger"
 	"net/http"
@@ -28,6 +29,21 @@ type apiKeyLease struct {
 	noted   bool
 	settled bool
 	input   apikey.CommitInput
+
+	// held is everything this request reserved: the request slot taken at
+	// authentication and any strict-mode credits and tokens, all on the row of
+	// the period it was admitted in. settle passes it to Commit, which
+	// releases exactly that whatever the outcome, including panic, client
+	// cancel and failover.
+	held apikey.Reservation
+	// promptEstimate is the request body's estimated prompt size, set at
+	// admission and computed at most once, on first use.
+	promptEstimate func() int
+	// book is the price book active when the request was admitted. Settle
+	// prices with it, so a save while the request runs neither reprices it
+	// nor leaves it unpriced. Nil when admission never ran; settle then uses
+	// the active book.
+	book *billing.Book
 }
 
 type apiKeyLeaseContextKey struct{}
@@ -91,6 +107,9 @@ func (h *Handler) bindAPIKeyLease(r *http.Request, endpoint string) *http.Reques
 		keyID:    id,
 		endpoint: endpoint,
 		start:    time.Now(),
+	}
+	if a := apiKeyAdmissionFromContext(r.Context()); a != nil {
+		lease.held = a.held
 	}
 	return r.WithContext(context.WithValue(r.Context(), apiKeyLeaseContextKey{}, lease))
 }
@@ -179,12 +198,82 @@ func noteAPIKeyUsage(ctx context.Context, inputTokens, outputTokens int64, credi
 
 // noteAPIKeyCache records the prompt-cache figures the upstream reported for
 // this request (nil = not reported), so the key's history can show what the
-// cache served. They are part of the input already noted, never added to it.
-func noteAPIKeyCache(ctx context.Context, read, write *int64) {
-	if leaseFromContext(ctx) == nil || (read == nil && write == nil) {
+// cache served and the price book can weight them. They are part of the input
+// already noted, never added to it. write1h is the one-hour part of write.
+func noteAPIKeyCache(ctx context.Context, read, write, write1h *int64) {
+	if leaseFromContext(ctx) == nil || (read == nil && write == nil && write1h == nil) {
 		return
 	}
-	noteAPIKeyOutcome(ctx, apikey.CommitInput{CacheReadTokens: read, CacheWriteTokens: write})
+	noteAPIKeyOutcome(ctx, apikey.CommitInput{CacheReadTokens: read, CacheWriteTokens: write, CacheWrite1hTokens: write1h})
+}
+
+// leaseReservation returns what the request currently holds.
+func leaseReservation(ctx context.Context) apikey.Reservation {
+	l := leaseFromContext(ctx)
+	if l == nil {
+		return apikey.Reservation{}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.held
+}
+
+// setLeaseReservation records the request's updated reservation (what Reserve
+// returned) so settle releases all of it.
+func setLeaseReservation(ctx context.Context, held apikey.Reservation) {
+	l := leaseFromContext(ctx)
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.held = held
+}
+
+// setLeaseBook records the price book the request was admitted under. The
+// book is immutable once published, so holding the pointer is safe.
+func setLeaseBook(ctx context.Context, book *billing.Book) {
+	l := leaseFromContext(ctx)
+	if l == nil || book == nil {
+		return
+	}
+	l.mu.Lock()
+	l.book = book
+	l.mu.Unlock()
+}
+
+// setLeasePromptEstimate attaches a lazily computed prompt estimate to the
+// request. The estimate runs at most once, and only if something asks for it.
+func setLeasePromptEstimate(ctx context.Context, estimate func() int) {
+	l := leaseFromContext(ctx)
+	if l == nil || estimate == nil {
+		return
+	}
+	var once sync.Once
+	var n int
+	memo := func() int {
+		once.Do(func() { n = estimate() })
+		return n
+	}
+	l.mu.Lock()
+	l.promptEstimate = memo
+	l.mu.Unlock()
+}
+
+// leasePromptEstimate returns the request's estimated prompt tokens, or 0 when
+// the request has no lease or no estimate.
+func leasePromptEstimate(ctx context.Context) int {
+	l := leaseFromContext(ctx)
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	f := l.promptEstimate
+	l.mu.Unlock()
+	if f == nil {
+		return 0
+	}
+	return f()
 }
 
 // noteAPIKeyHTTPStatus maps an HTTP error that escaped after Reserve onto an
@@ -274,6 +363,7 @@ func mergeCommitUsage(dst *apikey.CommitInput, src apikey.CommitInput) {
 	}
 	dst.CacheReadTokens = maxInt64Ptr(dst.CacheReadTokens, src.CacheReadTokens)
 	dst.CacheWriteTokens = maxInt64Ptr(dst.CacheWriteTokens, src.CacheWriteTokens)
+	dst.CacheWrite1hTokens = maxInt64Ptr(dst.CacheWrite1hTokens, src.CacheWrite1hTokens)
 }
 
 // maxInt64Ptr keeps the larger reported figure, like the token totals above;
@@ -340,6 +430,12 @@ func (h *Handler) settleAPIKeyLease(ctx context.Context) {
 	if in.LatencyMs == 0 && !l.start.IsZero() {
 		in.LatencyMs = time.Since(l.start).Milliseconds()
 	}
+	in.Reservation = l.held
+	book := l.book
+	if book == nil {
+		book = h.priceBook()
+	}
+	applyPricing(book, &in)
 	if err := h.keys.Commit(l.keyID, in); err != nil {
 		logger.Warnf("[ApiKey] settle %s for key %s: %v", in.Outcome, l.keyID, err)
 	}

@@ -4,12 +4,22 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="referrer" content="no-referrer" />
-  <title>API Usage</title>
-  <link rel="stylesheet" href="/usage/usage.css?v=20261208d" />
+  <title>API Usage · VibeCC</title>
+  <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#050505" media="(prefers-color-scheme: dark)" />
+  <link rel="icon" href="/favicon.ico" sizes="32x32" />
+  <link rel="icon" href="/brand/favicon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <link rel="manifest" href="/brand/site.webmanifest" />
+  <link rel="stylesheet" href="/usage/usage.css?v=20261209c" />
 </head>
 <body>
   <div id="gate" class="gate-screen">
     <header class="portal-topbar">
+      <a class="brand" href="/pricing">
+        <svg class="brand-logo" viewBox="0 0 128 32" aria-hidden="true" focusable="false"><rect width="32" height="32" rx="8" fill="#DB1E3C"/><path d="M6.75 8.75l6.75 6.75-6.75 6.75M15.5 21c1.7-3.2 3.4-3.2 5.1 0s3.4 3.2 5.1 0" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M41.3 8.4 47.9 23.6 54.5 8.4M58.3 14v9.6M63.9 8.4v15.2M63.9 18.8a4.8 4.8 0 1 0 9.6 0 4.8 4.8 0 1 0-9.6 0M78.9 18.8h9.6a4.8 4.8 0 1 0-1.12 3.09M107.45 10.91a7.6 7.6 0 1 0 0 10.18M125.45 10.91a7.6 7.6 0 1 0 0 10.18" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="58.3" cy="8.7" r="1.7" fill="currentColor"/></svg>
+        <span class="sr-only">VibeCC</span>
+      </a>
       <select id="gateLang" class="lang-select" aria-label="" data-i18n-aria-label="portal.lang"></select>
     </header>
     <main class="gate-main">
@@ -36,6 +46,12 @@
 
   <div id="dash" class="dash-screen hidden">
     <div class="wrap">
+      <div class="dash-top">
+        <a class="brand" href="/pricing">
+          <svg class="brand-logo" viewBox="0 0 128 32" aria-hidden="true" focusable="false"><rect width="32" height="32" rx="8" fill="#DB1E3C"/><path d="M6.75 8.75l6.75 6.75-6.75 6.75M15.5 21c1.7-3.2 3.4-3.2 5.1 0s3.4 3.2 5.1 0" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M41.3 8.4 47.9 23.6 54.5 8.4M58.3 14v9.6M63.9 8.4v15.2M63.9 18.8a4.8 4.8 0 1 0 9.6 0 4.8 4.8 0 1 0-9.6 0M78.9 18.8h9.6a4.8 4.8 0 1 0-1.12 3.09M107.45 10.91a7.6 7.6 0 1 0 0 10.18M125.45 10.91a7.6 7.6 0 1 0 0 10.18" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="58.3" cy="8.7" r="1.7" fill="currentColor"/></svg>
+          <span class="sr-only">VibeCC</span>
+        </a>
+      </div>
       <header class="header">
         <div class="header-copy">
           <div class="title-row">
@@ -89,6 +105,9 @@
         <button type="button" id="customApply" class="primary" data-i18n="portal.apply">Apply</button>
       </div>
 
+      <!-- Credit: the billing unit, so it leads the range figures. -->
+      <section id="credit" class="card credit-card" aria-labelledby="creditTitle"></section>
+
       <section class="kpis" id="kpis" aria-label="" data-i18n-aria-label="portal.summary"></section>
 
       <section class="card chart-card">
@@ -133,6 +152,6 @@
     </div>
   </div>
   <div id="copyLive" class="sr-only" aria-live="polite"></div>
-  <script src="/usage/usage.js?v=20261209a"></script>
+  <script src="/usage/usage.js?v=20261209c"></script>
 </body>
 </html>

@@ -68,10 +68,11 @@ func TestCommitKeepsUsageWhenEventIndexIsCorrupt(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	if _, err := s.Authenticate(secret, true); err != nil {
+	_, held, err := s.Admit(secret)
+	if err != nil {
 		t.Fatalf("reserve: %v", err)
 	}
-	err = s.Commit(rec.Key.ID, CommitInput{Outcome: OutcomeSuccess, InputTokens: 100, OutputTokens: 50})
+	err = s.Commit(rec.Key.ID, CommitInput{Reservation: held, Outcome: OutcomeSuccess, InputTokens: 100, OutputTokens: 50})
 	var he *HistoryError
 	if !errors.As(err, &he) {
 		t.Fatalf("want *HistoryError, got %v", err)

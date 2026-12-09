@@ -9,12 +9,13 @@ package proxy
 //   - Non-stream: the buffered JSON body carries a "usage" object. Anthropic uses
 //     {input_tokens, output_tokens}; OpenAI uses {prompt_tokens, completion_tokens}.
 //   - Stream: usage arrives in a late SSE frame — Anthropic's message_delta (and
-//     message_start for the input count), OpenAI's final chunk when the caller
-//     requested stream_options.include_usage. usageScanner watches the bytes as
-//     they pass through the relay and keeps only the last counts it sees. A data
-//     line too large for the scan buffer (OpenAI Responses' response.completed
-//     carries the whole generated output beside its usage) is streamed through
-//     bigLineFilter, which extracts the usage object without buffering the line.
+//     message_start for the input count), OpenAI's final include_usage chunk,
+//     which the proxy requests when the caller did not (forward_stream_usage.go).
+//     usageScanner watches the bytes as they pass through the relay and keeps
+//     only the last counts it sees. A data line too large for the scan buffer
+//     (OpenAI Responses' response.completed carries the whole generated output
+//     beside its usage) is streamed through bigLineFilter, which extracts the
+//     usage object without buffering the line.
 //
 // Both readers are best-effort: a shape we do not recognize yields zero tokens
 // rather than an error, because token accounting must never fail a relay.
@@ -566,6 +567,11 @@ type usageScanner struct {
 	// only — bounded, and never the error message, which can carry upstream
 	// topology that must not reach the metrics ring.
 	streamErrCode string
+	// output counts the generated content the stream relayed (Anthropic text,
+	// thinking and tool-input deltas; OpenAI chat delta content, reasoning and
+	// tool-call arguments), so a stream that reports no usage can still be
+	// charged for its output. Content inside an oversized line is not counted.
+	output approxTokenCounter
 }
 
 // noteTerminal settles the turn with the given outcome, keeping the first
@@ -1084,9 +1090,11 @@ func (s *usageScanner) scanFrameMarkers(payload []byte) {
 	var frame struct {
 		Type  string `json:"type"`
 		Delta struct {
-			Type       string `json:"type"`
-			Text       string `json:"text"`
-			StopReason string `json:"stop_reason"`
+			Type        string `json:"type"`
+			Text        string `json:"text"`
+			Thinking    string `json:"thinking"`
+			PartialJSON string `json:"partial_json"`
+			StopReason  string `json:"stop_reason"`
 		} `json:"delta"`
 		ContentBlock struct {
 			Type string `json:"type"`
@@ -1113,6 +1121,12 @@ func (s *usageScanner) scanFrameMarkers(payload []byte) {
 			Delta        struct {
 				Content   string          `json:"content"`
 				ToolCalls json.RawMessage `json:"tool_calls"`
+				// Reasoning text from OpenAI-compatible reasoning models:
+				// reasoning_content (DeepSeek style) or reasoning (OpenRouter
+				// style). Raw, so a provider that sends an object there
+				// cannot fail the whole frame's decode.
+				ReasoningContent json.RawMessage `json:"reasoning_content"`
+				Reasoning        json.RawMessage `json:"reasoning"`
 			} `json:"delta"`
 		} `json:"choices"`
 	}
@@ -1172,13 +1186,18 @@ func (s *usageScanner) scanFrameMarkers(payload []byte) {
 	case "content_block_delta":
 		// text_delta is an answer; thinking_delta and signature_delta are not.
 		// input_json_delta streams a tool call's arguments, which counts.
+		// Text, thinking and tool input are all generated output.
 		switch frame.Delta.Type {
 		case "text_delta":
 			if frame.Delta.Text != "" {
 				s.sawContent = true
 			}
+			s.output.add(frame.Delta.Text)
+		case "thinking_delta":
+			s.output.add(frame.Delta.Thinking)
 		case "input_json_delta":
 			s.sawContent = true
+			s.output.add(frame.Delta.PartialJSON)
 		}
 	}
 
@@ -1196,7 +1215,89 @@ func (s *usageScanner) scanFrameMarkers(payload []byte) {
 		if c.Delta.Content != "" || len(c.Delta.ToolCalls) > 0 {
 			s.sawContent = true
 		}
+		s.output.add(c.Delta.Content)
+		s.output.add(jsonStringOrEmpty(c.Delta.ReasoningContent))
+		s.output.add(jsonStringOrEmpty(c.Delta.Reasoning))
+		if len(c.Delta.ToolCalls) > 0 {
+			var calls []struct {
+				Function struct {
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			}
+			if json.Unmarshal(c.Delta.ToolCalls, &calls) == nil {
+				for _, tc := range calls {
+					s.output.add(tc.Function.Arguments)
+				}
+			}
+		}
 	}
+}
+
+// OutputEstimate is the estimated output tokens of the content the stream
+// relayed; 0 when it relayed none.
+func (s *usageScanner) OutputEstimate() int {
+	s.flushPartial()
+	return s.output.tokens()
+}
+
+// jsonStringOrEmpty returns raw decoded as a JSON string, or "" when it is
+// absent or not a string.
+func jsonStringOrEmpty(raw json.RawMessage) string {
+	var s string
+	if len(raw) == 0 || json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
+}
+
+// outputEstimateFromJSONBody estimates the output tokens of a non-stream
+// response body from its generated content: Anthropic text, thinking and
+// tool_use input blocks, or OpenAI chat message content, reasoning and
+// tool-call arguments. 0 when the body has none or does not decode.
+func outputEstimateFromJSONBody(body []byte) int {
+	var resp struct {
+		Content []struct {
+			Type     string          `json:"type"`
+			Text     string          `json:"text"`
+			Thinking string          `json:"thinking"`
+			Input    json.RawMessage `json:"input"`
+		} `json:"content"`
+		Choices []struct {
+			Message struct {
+				Content          json.RawMessage `json:"content"`
+				ReasoningContent json.RawMessage `json:"reasoning_content"`
+				Reasoning        json.RawMessage `json:"reasoning"`
+				ToolCalls        []struct {
+					Function struct {
+						Arguments string `json:"arguments"`
+					} `json:"function"`
+				} `json:"tool_calls"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal(body, &resp) != nil {
+		return 0
+	}
+	var c approxTokenCounter
+	for _, b := range resp.Content {
+		switch b.Type {
+		case "text":
+			c.add(b.Text)
+		case "thinking":
+			c.add(b.Thinking)
+		case "tool_use":
+			c.add(string(b.Input))
+		}
+	}
+	for _, ch := range resp.Choices {
+		c.add(jsonStringOrEmpty(ch.Message.Content))
+		c.add(jsonStringOrEmpty(ch.Message.ReasoningContent))
+		c.add(jsonStringOrEmpty(ch.Message.Reasoning))
+		for _, tc := range ch.Message.ToolCalls {
+			c.add(tc.Function.Arguments)
+		}
+	}
+	return c.tokens()
 }
 
 // noteStreamErrCode records the upstream's error identity from a failed

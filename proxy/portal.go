@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"kiro-go/apikey"
+	"kiro-go/billing"
 	"kiro-go/config"
+	"kiro-go/logger"
 	"net/http"
 	"strconv"
 	"strings"
@@ -259,10 +261,27 @@ func (h *Handler) portalSummary(w http.ResponseWriter, r *http.Request) {
 		writePortalErr(w, err)
 		return
 	}
-	json.NewEncoder(w).Encode(portalSummaryJSON(sum))
+	json.NewEncoder(w).Encode(portalSummaryJSON(sum, h.priceBook()))
 }
 
-func portalSummaryJSON(sum apikey.Summary) map[string]interface{} {
+// portalCreditPrice is the list price a buyer converts credits to money with.
+type portalCreditPrice struct {
+	UnitPrice float64 `json:"unitPrice"`
+	Currency  string  `json:"currency"`
+	UnitName  string  `json:"unitName"`
+	Version   int64   `json:"version"`
+}
+
+// creditPriceFor returns the active book's list price, or nil while the book
+// is unpublished: the portal shows only what the public pricing page shows.
+func creditPriceFor(book *billing.Book) *portalCreditPrice {
+	if book == nil || !book.Published {
+		return nil
+	}
+	return &portalCreditPrice{UnitPrice: book.UnitPrice, Currency: book.Currency, UnitName: book.UnitName, Version: book.Version}
+}
+
+func portalSummaryJSON(sum apikey.Summary, book *billing.Book) map[string]interface{} {
 	rec := sum.Record
 	out := map[string]interface{}{
 		"name":                  rec.Key.Name,
@@ -287,9 +306,10 @@ func portalSummaryJSON(sum apikey.Summary) map[string]interface{} {
 		"requestsRejected":      rec.Usage.RequestsRejected,
 		"requestsAttempted":     rec.Usage.RequestsAttempted(),
 		"requestsQuotaConsumed": rec.Usage.RequestsQuotaConsumed(),
-		"tokenEnforcement":      apikey.V1TokenCreditEnforcement,
-		"creditEnforcement":     apikey.V1TokenCreditEnforcement,
+		"tokenEnforcement":      apikey.TokenCreditEnforcementFor(rec.Quota.EnforcementMode),
+		"creditEnforcement":     apikey.TokenCreditEnforcementFor(rec.Quota.EnforcementMode),
 		"requestEnforcement":    apikey.RequestEnforcementFor(rec.Quota.RequestLimit),
+		"creditPrice":           creditPriceFor(book),
 	}
 	if v := rec.RemainingTokens(); v != nil {
 		out["tokensRemaining"] = *v
@@ -317,18 +337,34 @@ func (h *Handler) portalUsage(w http.ResponseWriter, r *http.Request) {
 		writePortalErr(w, err)
 		return
 	}
-	q, err := apikey.ParseEventQuery(r.URL.Query(), time.Now().UTC())
+	// One clock read for the whole request: the range and the breakdown's
+	// retention clip must agree, or a 30-day range would look clipped.
+	now := time.Now().UTC()
+	q, err := apikey.ParseEventQuery(r.URL.Query(), now)
 	if err != nil {
 		writePortalErr(w, err)
 		return
 	}
 	series, err := h.keys.UsageSeries(rec.Key.ID, q)
-	apikey.IncPortalQuery()
-	apikey.NotePortalQueryDuration(time.Since(started))
 	if err != nil {
+		apikey.IncPortalQuery()
+		apikey.NotePortalQueryDuration(time.Since(started))
 		writePortalDataErr(w, err)
 		return
 	}
+	// The per-model breakdown is an add-on: when it fails (it reads raw
+	// events, which the series may not), the series is still answered and
+	// the breakdown is null.
+	var byModel, byModelFrom interface{}
+	if res, err := h.keys.UsageByModel(rec.Key.ID, q, now); err != nil {
+		apikey.ObserveSQL(err, false)
+		apikey.IncPortalQueryError()
+		logger.Warnf("[Portal] per-model usage for key %s: %v", rec.Key.ID, err)
+	} else {
+		byModel, byModelFrom = res.Models, res.From
+	}
+	apikey.IncPortalQuery()
+	apikey.NotePortalQueryDuration(time.Since(started))
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"range":            q.Range,
 		"from":             series.From,
@@ -341,6 +377,8 @@ func (h *Handler) portalUsage(w http.ResponseWriter, r *http.Request) {
 		"dataRetention":    series.DataRetention,
 		"metrics":          series.Metrics,
 		"points":           series.Points,
+		"byModel":          byModel,
+		"byModelFrom":      byModelFrom,
 	})
 }
 

@@ -1,14 +1,22 @@
 @import url("https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap");
 
-/* Same tokens as the admin UI, so the portal reads as the same product. */
+/* Neutral tokens match the public pricing page. VibeCC red (--brand) is the logo
+   tile and the primary action in both themes; --brand-text is the readable red
+   for text on page surfaces. Errors keep --destructive and always carry an icon,
+   so they never read as brand colour. */
 :root {
   --background: #fafafa;
   --foreground: #0a0a0a;
   --card: #ffffff;
   --card-foreground: #0a0a0a;
   --popover: #ffffff;
-  --primary: #0a0a0a;
+  --brand: #db1e3c;
+  --brand-strong: #b8172f;
+  --brand-text: #b8172f;
+  --brand-soft: #fcedef;
+  --primary: #db1e3c;
   --primary-foreground: #ffffff;
+  --ring: #db1e3c;
   --muted: #f4f4f5;
   --muted-foreground: #5b5b63;
   --border: #e4e4e7;
@@ -16,7 +24,9 @@
   --border-focus: #a1a1aa;
   --success: #0f766e;
   --destructive: #dc2626;
+  --destructive-text: #b91c1c;
   --warning: #d97706;
+  --warning-strong: #b45309;
   --info: #2d62ef;
   --purple: #9148ff;
   --radius: 0.75rem;
@@ -31,8 +41,11 @@
   --card: #0d0d0f;
   --card-foreground: #fafafa;
   --popover: #141417;
-  --primary: #fafafa;
-  --primary-foreground: #0a0a0a;
+  --brand-text: #ff6b7d;
+  --brand-soft: #2e1016;
+  --primary: #db1e3c;
+  --primary-foreground: #ffffff;
+  --ring: #ff6b7d;
   --muted: #18181b;
   --muted-foreground: #a1a1aa;
   --border: #26262b;
@@ -40,7 +53,9 @@
   --border-focus: #71717a;
   --success: #2dd4bf;
   --destructive: #f87171;
+  --destructive-text: #f87171;
   --warning: #fbbf24;
+  --warning-strong: #fbbf24;
   --info: #6b9bff;
   --purple: #b48cff;
   color-scheme: dark;
@@ -56,7 +71,7 @@ body {
   min-height: 100dvh;
   -webkit-font-smoothing: antialiased;
 }
-.wrap { max-width: 1200px; margin: 0 auto; padding: 1.75rem 1.5rem 3rem; }
+.wrap { max-width: 1200px; margin: 0 auto; padding: 0.75rem 1.5rem 3rem; }
 .hidden { display: none !important; }
 .muted { color: var(--muted-foreground); font-size: 0.8rem; }
 .mono { font-family: var(--font-mono); }
@@ -82,15 +97,37 @@ h2 { font-size: 0.95rem; margin: 0; font-weight: 600; letter-spacing: -0.01em; }
   padding: 1rem 1.15rem;
 }
 
+/* ---------- Brand ---------- */
+/* The lockup is inline SVG: the tile keeps its red, the wordmark uses the text colour. */
+.brand {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  border-radius: 0.5rem;
+  color: var(--foreground);
+  text-decoration: none;
+}
+.brand:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.brand-logo { display: block; width: 6.5rem; height: 1.625rem; flex: none; }
+.dash-top {
+  display: flex;
+  align-items: center;
+  padding-bottom: 0.75rem;
+  margin-bottom: 1.25rem;
+  border-bottom: 1px solid var(--border);
+}
+
 /* ---------- Gate (sign in with the key) ---------- */
 .portal-topbar {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: 1rem;
   height: 3.5rem;
   padding: 0 1.5rem;
 }
+/* Both screens open with the same brand stripe as the pricing page top bar. */
+.gate-screen, .dash-screen { border-top: 3px solid var(--brand); }
 .gate-screen { min-height: 100dvh; display: flex; flex-direction: column; }
 .gate-main {
   flex: 1;
@@ -162,11 +199,11 @@ h2 { font-size: 0.95rem; margin: 0; font-weight: 600; letter-spacing: -0.01em; }
 }
 .remember-row:hover .remember-box { border-color: var(--border-focus); }
 .remember-row input[type="checkbox"]:checked + .remember-box {
-  background: var(--foreground);
-  border-color: var(--foreground);
-  color: var(--background);
+  background: var(--brand);
+  border-color: var(--brand);
+  color: var(--primary-foreground);
 }
-.remember-row input[type="checkbox"]:focus-visible + .remember-box { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.remember-row input[type="checkbox"]:focus-visible + .remember-box { outline: 2px solid var(--ring); outline-offset: 2px; }
 .remember-row:hover .remember-label { color: var(--foreground); }
 .gate-submit { width: 100%; margin-top: 1.15rem; height: 2.6rem; font-weight: 600; }
 
@@ -183,13 +220,14 @@ input, select, button {
 }
 select { padding-right: 1.8rem; cursor: pointer; }
 input:focus-visible, select:focus-visible, button:focus-visible {
-  outline: 2px solid var(--border-focus);
+  outline: 2px solid var(--ring);
   outline-offset: 1px;
 }
 input::placeholder { color: var(--muted-foreground); }
 button { cursor: pointer; }
 button:disabled { opacity: 0.5; cursor: default; }
 button.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-foreground); font-weight: 600; }
+button.primary:hover:not(:disabled) { background: var(--brand-strong); border-color: var(--brand-strong); }
 .btn { font-weight: 550; }
 .btn:hover { border-color: var(--border-focus); }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--muted-foreground); }
@@ -233,7 +271,7 @@ button.primary { background: var(--primary); border-color: var(--primary); color
 .status-pill.active { color: var(--success); border-color: color-mix(in srgb, var(--success) 35%, var(--border)); background: color-mix(in srgb, var(--success) 8%, transparent); }
 .status-pill.disabled,
 .status-pill.expired,
-.status-pill.exhausted { color: var(--destructive); border-color: color-mix(in srgb, var(--destructive) 35%, var(--border)); background: color-mix(in srgb, var(--destructive) 8%, transparent); }
+.status-pill.exhausted { color: var(--destructive-text); border-color: color-mix(in srgb, var(--destructive) 35%, var(--border)); background: color-mix(in srgb, var(--destructive) 8%, transparent); }
 .live {
   display: inline-flex;
   align-items: center;
@@ -248,13 +286,28 @@ button.primary { background: var(--primary); border-color: var(--primary); color
 .live-dot.warn { background: var(--warning); }
 .live-dot.err { background: var(--destructive); }
 
+/* Error banners: tinted box plus a warning icon, never a solid red fill, so an
+   error cannot be mistaken for a brand-red action. */
 .banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
   padding: 0.7rem 0.9rem;
   border-radius: 0.6rem;
   margin: 0 0 1rem;
   font-size: 0.85rem;
-  border: 1px solid color-mix(in srgb, var(--destructive) 30%, var(--border));
+  border: 1px solid color-mix(in srgb, var(--destructive) 35%, var(--border));
   background: color-mix(in srgb, var(--destructive) 8%, var(--card));
+}
+.banner::before {
+  content: "";
+  flex: none;
+  width: 1.05rem;
+  height: 1.05rem;
+  margin-top: 0.1rem;
+  background: var(--destructive);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 2 20h20L12 3z'/%3E%3Cpath d='M12 10v4M12 17v.5'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 2 20h20L12 3z'/%3E%3Cpath d='M12 10v4M12 17v.5'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 .gate-card .banner { margin: 0 0 1.1rem; }
 .notice {
@@ -440,6 +493,67 @@ button.primary { background: var(--primary); border-color: var(--primary); color
 .c-out { --c: var(--purple); }
 .c-lat { --c: var(--info); }
 
+/* ---------- Credit card ---------- */
+/* Three parts side by side on wide screens: the selected range, the quota
+   period balance, and the per-model split. They stack on a phone. */
+/* .card pads itself (and again on phones); the sections pad instead. */
+.card.credit-card { padding: 0; margin-bottom: 0.9rem; }
+.credit-card:empty { display: none; }
+.credit-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.3fr); }
+.credit-sec { display: flex; flex-direction: column; gap: 0.4rem; min-width: 0; padding: 1rem 1.15rem 1.1rem; }
+.credit-sec + .credit-sec { border-left: 1px solid var(--border); }
+.credit-title { display: inline-flex; align-items: center; gap: 0.5rem; color: var(--foreground); font-size: 0.8125rem; font-weight: 600; }
+.credit-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  flex: none;
+  border-radius: 0.45rem;
+  background: var(--brand-soft);
+  color: var(--brand-text);
+}
+.credit-icon svg { width: 1rem; height: 1rem; }
+.credit-value { margin-top: 0.1rem; font-size: 2.1rem; font-weight: 650; line-height: 1.1; letter-spacing: -0.035em; font-variant-numeric: tabular-nums; }
+.credit-value small { margin-left: 0.35rem; font-size: 0.85rem; font-weight: 550; letter-spacing: 0; color: var(--muted-foreground); }
+.credit-money { margin: 0; font-size: 0.875rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.credit-line { margin: 0; font-size: 0.8rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.credit-label { display: flex; justify-content: space-between; gap: 0.5rem; font-size: 0.75rem; font-weight: 550; color: var(--muted-foreground); }
+.credit-label em { font-style: normal; font-weight: 500; }
+.credit-nolimit { margin: 0.35rem 0 0; font-size: 1.05rem; font-weight: 650; letter-spacing: -0.01em; }
+.credit-meter { height: 8px; margin-top: 0.5rem; border-radius: 4px; background: var(--muted); overflow: hidden; }
+.credit-meter i { display: block; height: 100%; border-radius: inherit; background: var(--success); }
+.credit-meter.warn i { background: var(--warning-strong); }
+.credit-meter.full i { background: var(--destructive); }
+.credit-left { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0.2rem 1rem; margin: 0.1rem 0 0; font-size: 0.9rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.credit-left span + span { font-size: 0.8rem; font-weight: 500; color: var(--muted-foreground); }
+/* Warning and exhausted: tinted box, icon and a sentence, like the error banner. */
+.credit-state {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  margin: 0.15rem 0 0;
+  padding: 0.45rem 0.6rem;
+  border-radius: 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.credit-state svg { width: 1rem; height: 1rem; flex: none; margin-top: 0.05rem; }
+.credit-state.warn { border: 1px solid color-mix(in srgb, var(--warning-strong) 35%, var(--border)); background: color-mix(in srgb, var(--warning-strong) 12%, var(--card)); }
+.credit-state.warn svg { color: var(--warning-strong); }
+.credit-state.full { border: 1px solid color-mix(in srgb, var(--destructive) 35%, var(--border)); background: color-mix(in srgb, var(--destructive) 10%, var(--card)); }
+.credit-state.full svg { color: var(--destructive); }
+.credit-models { list-style: none; display: grid; gap: 0.55rem; margin: 0.2rem 0 0; padding: 0; }
+.credit-models li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; column-gap: 0.75rem; row-gap: 0.25rem; font-size: 0.8125rem; }
+.cm-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+.cm-pct { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.cm-val { min-width: 3.25rem; text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; }
+.cm-bar { grid-column: 1 / -1; height: 5px; border-radius: 3px; background: var(--muted); overflow: hidden; }
+.cm-bar i { display: block; height: 100%; border-radius: inherit; background: var(--brand); }
+.credit-note { margin: 0.15rem 0 0; font-size: 0.75rem; line-height: 1.45; color: var(--muted-foreground); }
+
 /* ---------- Cards with a head ---------- */
 .card-head {
   display: flex;
@@ -474,7 +588,7 @@ button.primary { background: var(--primary); border-color: var(--primary); color
   touch-action: pan-y;
   border-bottom: 1px solid var(--border-strong);
 }
-.bc-plot:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.bc-plot:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .bc-grid { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--border); pointer-events: none; }
 .bc-svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
 .bc-seg { fill: var(--c); }
@@ -576,16 +690,21 @@ table.no-credits .col-credits { display: none; }
 
 @media (max-width: 960px) {
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .credit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .credit-sec.cs-models { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--border); }
 }
 @media (max-width: 720px) {
-  .wrap { padding: 1.1rem 1rem 2rem; }
+  .wrap { padding: 0.5rem 1rem 2rem; }
   .portal-topbar { padding: 0 1rem; }
   h1 { font-size: 1.25rem; }
   .gate-card h1 { font-size: 1.4rem; }
   .header-tools { width: 100%; }
   .header-tools .live { margin-right: auto; }
   .controls { flex-direction: column; align-items: stretch; }
-  .filters { display: grid; grid-template-columns: 1fr 1fr; }
+  /* minmax(0, 1fr): a select sized by its longest option must not widen the page. */
+  .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filters select { width: 100%; min-width: 0; }
+  .quota { flex-wrap: wrap; }
   /* Every range and metric stays visible: the bars wrap instead of scrolling. */
   .seg { display: grid; overflow: visible; }
   .range-bar { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -597,6 +716,10 @@ table.no-credits .col-credits { display: none; }
   .filters input { width: 100%; grid-column: 1 / -1; }
   .filters #clearFilters { grid-column: 1 / -1; }
   .kpi-value { font-size: 1.35rem; }
+  .credit-grid { grid-template-columns: minmax(0, 1fr); }
+  .credit-sec { padding: 0.9rem 1rem 1rem; }
+  .credit-sec + .credit-sec { border-left: 0; border-top: 1px solid var(--border); }
+  .credit-value { font-size: 1.85rem; }
   .card { padding: 0.9rem 1rem; }
   .table-wrap { margin: 0 -1rem; }
   .bc { grid-template-columns: 2.8rem minmax(0, 1fr); }

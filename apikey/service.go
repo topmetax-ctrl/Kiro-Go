@@ -279,9 +279,11 @@ func (s *Service) ResetUsage(id string) (Record, error) {
 	if _, err := s.Get(id); err != nil {
 		return Record{}, err
 	}
+	// Reserved counters belong to requests still in flight; each one releases
+	// its own share when it settles, so a reset must leave them alone.
 	_, err := s.db.Exec(`UPDATE api_key_usage SET
 		requests_total=0, requests_success=0, requests_failed=0, requests_cancelled=0,
-		requests_rejected=0, requests_reserved=0, input_tokens=0, output_tokens=0,
+		requests_rejected=0, input_tokens=0, output_tokens=0,
 		total_tokens=0, credits=0 WHERE key_id=?`, id)
 	if err != nil {
 		return Record{}, err
@@ -580,11 +582,11 @@ func (s *Service) loadUsage(id, period string) (Usage, error) {
 	var u Usage
 	var last sql.NullInt64
 	err := s.db.QueryRow(`SELECT period,requests_total,requests_success,requests_failed,requests_cancelled,requests_rejected,requests_reserved,
-		input_tokens,output_tokens,total_tokens,credits,last_used_at
+		input_tokens,output_tokens,total_tokens,credits,last_used_at,credits_reserved,tokens_reserved
 		FROM api_key_usage WHERE key_id=? AND period=?`, id, period).Scan(
 		&u.Period, &u.RequestsTotal, &u.RequestsSuccess, &u.RequestsFailed, &u.RequestsCancelled,
 		&u.RequestsRejected, &u.RequestsReserved, &u.InputTokens, &u.OutputTokens, &u.TotalTokens,
-		&u.Credits, &last)
+		&u.Credits, &last, &u.CreditsReserved, &u.TokensReserved)
 	if err == sql.ErrNoRows {
 		return Usage{Period: period}, fmt.Errorf("usage %s: %w", period, err)
 	}

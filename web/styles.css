@@ -7080,3 +7080,631 @@ kbd {
     padding: 0.4375rem 0.75rem;
   }
 }
+
+/* ===== Pricing: credit price book editor ===== */
+.pr-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+.pr-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+}
+.pr-head-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.pr-head-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.pr-head-actions {
+  justify-content: flex-end;
+}
+.pr-head-status {
+  margin-top: 0.75rem;
+  min-height: 1rem;
+}
+.pr-load-error {
+  margin: 0 0 0.75rem;
+}
+/* Save and Discard stay in reach on a long book. Phones skip it: the floating
+   sidebar toggle shares the top edge there. */
+@media (min-width: 721px) {
+  .pr-head {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+}
+.pr-errors {
+  margin-top: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--destructive);
+  border-radius: var(--radius-md);
+  color: var(--destructive);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+.pr-errors ul {
+  margin: 0.25rem 0 0;
+  padding-left: 1.1rem;
+  list-style: disc;
+}
+.pr-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  gap: 0 1rem;
+}
+.pr-grid-5 {
+  grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
+}
+.pr-sub {
+  margin: 0.5rem 0 0.25rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.pr-group-hint {
+  margin: 0 0 0.75rem;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+.pr-upper {
+  text-transform: uppercase;
+}
+.pr-editor .is-invalid:is(input, textarea, select) {
+  border-color: var(--destructive) !important;
+}
+.pr-field-error {
+  margin-top: 0.3rem;
+  color: var(--destructive);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+/* Editable rows: a table on wide screens, stacked cards below. */
+.pr-table {
+  display: flex;
+  flex-direction: column;
+}
+.pr-thead,
+.pr-row {
+  display: grid;
+  gap: 0.5rem;
+  align-items: start;
+}
+.pr-thead {
+  padding: 0 0.5rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+.pr-row {
+  padding: 0.75rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+.pr-c {
+  min-width: 0;
+}
+.pr-c-ord {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.pr-c-del {
+  display: flex;
+  justify-content: flex-end;
+}
+.pr-row .btn-icon.btn-sm {
+  width: 1.875rem;
+}
+.pr-remove:hover {
+  color: var(--destructive);
+  border-color: var(--destructive);
+}
+.pr-row-num {
+  display: none;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  margin-right: auto;
+}
+.pr-label {
+  display: block;
+  margin-bottom: 0.25rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.pr-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.pr-center {
+  text-align: center;
+}
+.pr-c-vis,
+.pr-c-hl {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.pr-c-vis input[type="checkbox"],
+.pr-c-hl input[type="checkbox"] {
+  height: 2.25rem;
+  margin: 0;
+}
+.pr-c-pv {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.pr-pv-val {
+  display: block;
+  font-size: 0.8125rem;
+  line-height: 2.25rem;
+  white-space: nowrap;
+}
+.pr-row-stale .pr-pv-val {
+  opacity: 0.45;
+}
+.pr-own {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 2.25rem;
+  font-size: 0.8125rem;
+  cursor: pointer;
+  user-select: none;
+}
+.pr-wts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr));
+  gap: 0.5rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md);
+}
+
+@media (min-width: 1240px) {
+  .pr-models .pr-thead,
+  .pr-models .pr-row {
+    grid-template-columns: 4rem minmax(0, 1.4fr) minmax(0, 1.15fr) minmax(0, 0.75fr) 4.5rem 2.75rem repeat(4, 4.25rem) 2rem;
+  }
+  .pr-models .pr-row {
+    grid-template-areas:
+      "ord model disp fam mult vis pin pout pturn pcred del"
+      ".   alias badge desc desc desc desc own own own own";
+  }
+  /* Ten inputs share one line here, so they run a little tighter. */
+  .pr-table .pr-row input:not([type="checkbox"]) {
+    padding: 0.5rem 0.55rem;
+    font-size: 0.8125rem;
+  }
+  .pr-models .pr-c-ord { grid-area: ord; }
+  .pr-models .pr-c-model { grid-area: model; }
+  .pr-models .pr-c-disp { grid-area: disp; }
+  .pr-models .pr-c-fam { grid-area: fam; }
+  .pr-models .pr-c-mult { grid-area: mult; }
+  .pr-models .pr-c-vis { grid-area: vis; }
+  .pr-models .pr-c-pin { grid-area: pin; }
+  .pr-models .pr-c-pout { grid-area: pout; }
+  .pr-models .pr-c-pturn { grid-area: pturn; }
+  .pr-models .pr-c-pcredits { grid-area: pcred; }
+  .pr-models .pr-c-del { grid-area: del; }
+  .pr-models .pr-c-alias { grid-area: alias; }
+  .pr-models .pr-c-badge { grid-area: badge; }
+  .pr-models .pr-c-desc { grid-area: desc; }
+  .pr-models .pr-c-own { grid-area: own; justify-self: end; padding-top: 1.1rem; }
+  .pr-models .pr-c-wts { grid-column: 2 / -2; grid-row: 3; }
+  .pr-packages .pr-thead,
+  .pr-packages .pr-row {
+    grid-template-columns: 4rem minmax(0, 1fr) 9rem 8rem 4.5rem minmax(0, 1.3fr) 8rem 5rem 2rem;
+  }
+  .pr-table .pr-pv {
+    display: contents;
+  }
+  /* A narrow column (multiplier, credits) would wrap the server's message one
+     word per line; let it run on under the empty space of its neighbours. */
+  .pr-table .pr-row .pr-field-error {
+    width: max-content;
+    max-width: 16rem;
+    position: relative;
+    z-index: 1;
+  }
+  .pr-table .pr-label-l1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+}
+
+@media (max-width: 1239px) {
+  .pr-thead {
+    display: none;
+  }
+  .pr-row {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+    padding: 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--muted);
+  }
+  .pr-row:last-child {
+    margin-bottom: 0;
+  }
+  .pr-row-num {
+    display: inline;
+  }
+  .pr-c-ord {
+    grid-column: 1 / -2;
+    order: -2;
+  }
+  .pr-c-del {
+    grid-column: -2 / -1;
+    order: -1;
+  }
+  .pr-c-vis,
+  .pr-c-hl {
+    align-items: flex-start;
+  }
+  .pr-c-model,
+  .pr-c-alias,
+  .pr-c-name,
+  .pr-c-note {
+    grid-column: span 2;
+  }
+  .pr-c-desc {
+    grid-column: span 3;
+  }
+  .pr-c-own,
+  .pr-c-wts {
+    grid-column: 1 / -1;
+  }
+  .pr-table .pr-pv {
+    grid-column: 1 / -1;
+    order: 1;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--card);
+  }
+  .pr-packages .pr-pv {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pr-c-pv {
+    text-align: left;
+  }
+  .pr-pv-val {
+    line-height: 1.4;
+    font-weight: 600;
+  }
+}
+
+/* The shared phone rule turns card actions into a 3-column grid of icon-only
+   buttons. These actions carry text that matters (Save, Discard, what gets
+   added), so they wrap as labelled buttons instead. */
+@media (max-width: 720px) {
+  .pr-editor .card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .pr-editor .card-actions > .btn {
+    flex: 1 1 auto;
+    width: auto;
+    padding: 0 0.75rem;
+  }
+  .pr-editor .card-actions > label {
+    flex: 1 1 100%;
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 640px) {
+  .pr-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pr-c-model,
+  .pr-c-alias,
+  .pr-c-name,
+  .pr-c-note,
+  .pr-c-desc,
+  .pr-c-badge {
+    grid-column: 1 / -1;
+  }
+  .pr-table .pr-pv {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pr-head-actions {
+    justify-content: flex-start;
+  }
+}
+
+.pr-versions {
+  display: flex;
+  flex-direction: column;
+}
+.pr-version {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.65rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.pr-version:last-child {
+  border-bottom: 0;
+}
+.pr-version-main {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+.pr-version-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.pr-version-meta {
+  margin-top: 0.2rem;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+.pr-version-note {
+  margin-top: 0.2rem;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.pr-version-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.pr-chg-toggle .fa-chevron-down {
+  transition: transform 0.15s;
+}
+.pr-chg-toggle[aria-expanded="true"] .fa-chevron-down {
+  transform: rotate(180deg);
+}
+
+/* What a saved version changed: opens under its row. */
+.pr-chg {
+  flex: 1 1 100%;
+  min-width: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--muted);
+}
+.pr-chg[hidden] {
+  display: none;
+}
+.pr-chg-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+  margin-bottom: 0.75rem;
+}
+.pr-chg-bar label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+.pr-chg-bar .custom-select {
+  flex: 0 1 17rem;
+}
+.pr-chg-body:focus {
+  outline: none;
+}
+.pr-chg-body:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.pr-chg-state {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.pr-chg-state .fa-solid {
+  margin-top: 0.2rem;
+}
+.pr-chg-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.6rem;
+}
+.pr-chg-empty {
+  padding: 1rem;
+}
+.pr-chg-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.75rem;
+  margin-bottom: 0.25rem;
+  font-size: 0.8125rem;
+}
+.pr-chg-head-title {
+  font-weight: 600;
+}
+.pr-chg-head-meta {
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.pr-chg-title {
+  margin: 1rem 0 0.25rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.pr-chg-title + .pr-group-hint {
+  margin-bottom: 0.35rem;
+}
+/* A table wider than a phone scrolls inside its own box, not the page. */
+.pr-chg-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.pr-chg-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+.pr-chg-table caption {
+  padding: 0.75rem 0 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-align: left;
+  color: var(--foreground);
+}
+.pr-chg-table th,
+.pr-chg-table td {
+  padding: 0.45rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.pr-chg-table thead th {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.pr-chg-table tbody th {
+  font-weight: 500;
+}
+.pr-chg-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pr-chg-fields {
+  table-layout: fixed;
+}
+.pr-chg-fields th[scope="col"]:first-child {
+  width: 38%;
+}
+.pr-chg-fields td,
+.pr-chg-fields th {
+  overflow-wrap: anywhere;
+}
+.pr-chg-group th {
+  padding-top: 0.6rem;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+.pr-chg-name {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.4rem;
+}
+.pr-chg-model {
+  font-weight: 600;
+}
+.pr-chg-credits {
+  display: block;
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pr-chg-key {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 400;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.pr-chg-turn th[scope="row"] {
+  min-width: 8rem;
+}
+.pr-chg-same td {
+  color: var(--muted-foreground);
+}
+.pr-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-weight: 600;
+}
+.pr-delta .fa-solid {
+  font-size: 0.7rem;
+}
+/* Pure red is under AA on white; mixing in the text color darkens it in light
+   mode and lightens it in dark mode. */
+.pr-delta-up {
+  color: color-mix(in srgb, var(--destructive) 78%, var(--foreground));
+}
+.pr-delta-down {
+  color: var(--success);
+}
+.pr-delta-same {
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+@media (max-width: 640px) {
+  .pr-chg {
+    padding: 0.6rem 0.5rem;
+  }
+  .pr-chg-bar .custom-select {
+    flex: 1 1 100%;
+  }
+  .pr-chg-table {
+    font-size: 0.75rem;
+  }
+  .pr-chg-table th,
+  .pr-chg-table td {
+    padding: 0.4rem 0.3rem;
+  }
+  /* The model id would wrap mid-name in a phone column; the change list below
+     still shows it. */
+  .pr-chg-turn th[scope="row"] {
+    min-width: 0;
+  }
+  .pr-chg-turn .pr-chg-key {
+    display: none;
+  }
+}
+
+/* API key modal: what a credit amount buys, from the saved price book. */
+.api-key-modal .form-group small.ak-credit-helper {
+  color: var(--foreground);
+  font-weight: 500;
+}

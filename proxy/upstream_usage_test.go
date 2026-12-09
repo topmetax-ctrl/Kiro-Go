@@ -21,7 +21,7 @@ func tot(p *int64) int64 {
 }
 
 // newRespWithHeaders builds a bare response carrying only the given headers,
-// which is all forwardedUsageTokens inspects.
+// which is all forwardedUsageCharge inspects.
 func newRespWithHeaders(hdrs map[string]string) *http.Response {
 	resp := &http.Response{Header: make(http.Header)}
 	for k, v := range hdrs {
@@ -204,33 +204,120 @@ func TestUsageScannerWriteReportsFullLength(t *testing.T) {
 	}
 }
 
-func TestForwardedUsageTokensPrefersParsedUsage(t *testing.T) {
+func TestForwardedUsageChargePrefersParsedUsage(t *testing.T) {
 	resp := newRespWithHeaders(map[string]string{
 		"X-Usage-Input-Tokens":  "1",
 		"X-Usage-Output-Tokens": "2",
 	})
-	in, out := forwardedUsageTokens(resp, usageCounts{Input: ptr(900), Output: ptr(300)})
-	if in != 900 || out != 300 {
-		t.Fatalf("got %d/%d, want 900/300 (parsed usage must win)", in, out)
+	in, out, est := forwardedUsageCharge(resp, usageCounts{Input: ptr(900), Output: ptr(300)}, 5000, 70)
+	if in != 900 || out != 300 || est {
+		t.Fatalf("got %d/%d estimated=%v, want 900/300 (parsed usage must win)", in, out, est)
 	}
 }
 
-func TestForwardedUsageTokensFallsBackToHeaders(t *testing.T) {
+func TestForwardedUsageChargeFallsBackToHeaders(t *testing.T) {
 	resp := newRespWithHeaders(map[string]string{
 		"X-Usage-Input-Tokens":  "40",
 		"X-Usage-Output-Tokens": "60",
 	})
-	in, out := forwardedUsageTokens(resp, usageCounts{})
-	if in != 40 || out != 60 {
-		t.Fatalf("got %d/%d, want 40/60", in, out)
+	in, out, est := forwardedUsageCharge(resp, usageCounts{}, 5000, 70)
+	if in != 40 || out != 60 || est {
+		t.Fatalf("got %d/%d estimated=%v, want 40/60", in, out, est)
 	}
 }
 
-func TestForwardedUsageTokensChargesOneUnitWhenUnknown(t *testing.T) {
+// No usage from the upstream: the request body's prompt estimate is charged as
+// estimated input, not a single output token.
+func TestForwardedUsageChargeEstimatesPromptWhenUnknown(t *testing.T) {
 	resp := newRespWithHeaders(nil)
-	in, out := forwardedUsageTokens(resp, usageCounts{})
-	if in != 0 || out != 1 {
-		t.Fatalf("got %d/%d, want 0/1", in, out)
+	in, out, est := forwardedUsageCharge(resp, usageCounts{Input: ptr(0), Output: ptr(0)}, 1234, 0)
+	if in != 1234 || out != 0 || !est {
+		t.Fatalf("got %d/%d estimated=%v, want 1234/0 estimated", in, out, est)
+	}
+}
+
+// No usage from the upstream, but content was relayed: the output estimate is
+// charged as estimated output beside the prompt estimate.
+func TestForwardedUsageChargeEstimatesOutputWhenUnknown(t *testing.T) {
+	resp := newRespWithHeaders(nil)
+	in, out, est := forwardedUsageCharge(resp, usageCounts{}, 1234, 56)
+	if in != 1234 || out != 56 || !est {
+		t.Fatalf("got %d/%d estimated=%v, want 1234/56 estimated", in, out, est)
+	}
+	in, out, est = forwardedUsageCharge(resp, usageCounts{}, 0, 56)
+	if in != 0 || out != 56 || !est {
+		t.Fatalf("got %d/%d estimated=%v, want 0/56 estimated", in, out, est)
+	}
+}
+
+// The scanner estimates generated output from every content delta kind, in
+// both stream dialects, and ignores signatures and role-only chunks.
+func TestUsageScannerEstimatesRelayedOutput(t *testing.T) {
+	anthropic := strings.Join([]string{
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Let me think about this carefully."}}`,
+		``,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"` + strings.Repeat("s", 400) + `"}}`,
+		``,
+		`data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hello there, this is the answer."}}`,
+		``,
+		`data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"/tmp/a.txt\"}"}}`,
+		``,
+	}, "\n")
+	s := &usageScanner{}
+	_, _ = s.Write([]byte(anthropic))
+	want := estimateApproxTokens("Let me think about this carefully." + "Hello there, this is the answer." + `{"path":"/tmp/a.txt"}`)
+	if got := s.OutputEstimate(); got != want || got == 0 {
+		t.Fatalf("anthropic OutputEstimate = %d, want %d (signatures must not count)", got, want)
+	}
+
+	openai := strings.Join([]string{
+		`data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}`,
+		``,
+		`data: {"choices":[{"index":0,"delta":{"reasoning_content":"The user wants a file read."}}]}`,
+		``,
+		`data: {"choices":[{"index":0,"delta":{"reasoning":"Pick the read tool."}}]}`,
+		``,
+		`data: {"choices":[{"index":0,"delta":{"reasoning":{"summary":"not a string"},"content":"Sure, "}}]}`,
+		``,
+		`data: {"choices":[{"index":0,"delta":{"content":"calling the tool now."}}]}`,
+		``,
+		`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"read","arguments":"{\"file\":"}}]}}]}`,
+		``,
+		`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"main.go\"}"}}]}}]}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+	s = &usageScanner{}
+	_, _ = s.Write([]byte(openai))
+	want = estimateApproxTokens("The user wants a file read." + "Pick the read tool." + "Sure, calling the tool now." + `{"file":` + `"main.go"}`)
+	if got := s.OutputEstimate(); got != want || got == 0 {
+		t.Fatalf("openai OutputEstimate = %d, want %d", got, want)
+	}
+}
+
+func TestOutputEstimateFromJSONBody(t *testing.T) {
+	anthropic := `{"content":[{"type":"thinking","thinking":"Plan the reply."},{"type":"text","text":"Here is the reply."},{"type":"tool_use","id":"t1","name":"read","input":{"path":"a.go"}}]}`
+	want := estimateApproxTokens("Plan the reply." + "Here is the reply." + `{"path":"a.go"}`)
+	if got := outputEstimateFromJSONBody([]byte(anthropic)); got != want || got == 0 {
+		t.Fatalf("anthropic body estimate = %d, want %d", got, want)
+	}
+	openai := `{"choices":[{"message":{"role":"assistant","reasoning_content":"Check b.go first.","reasoning":"Then answer.","content":"Done.","tool_calls":[{"function":{"name":"read","arguments":"{\"path\":\"b.go\"}"}}]}}]}`
+	want = estimateApproxTokens("Done." + "Check b.go first." + "Then answer." + `{"path":"b.go"}`)
+	if got := outputEstimateFromJSONBody([]byte(openai)); got != want || got == 0 {
+		t.Fatalf("openai body estimate = %d, want %d", got, want)
+	}
+	if got := outputEstimateFromJSONBody([]byte("not json")); got != 0 {
+		t.Fatalf("undecodable body estimate = %d, want 0", got)
+	}
+}
+
+func TestForwardedUsageChargesOneUnitWithoutEstimate(t *testing.T) {
+	resp := newRespWithHeaders(nil)
+	in, out, est := forwardedUsageCharge(resp, usageCounts{}, 0, 0)
+	if in != 0 || out != 1 || !est {
+		t.Fatalf("got %d/%d estimated=%v, want 0/1 estimated", in, out, est)
 	}
 }
 

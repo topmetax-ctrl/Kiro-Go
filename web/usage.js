@@ -3,6 +3,10 @@
 
   const $ = (id) => document.getElementById(id);
   const qsa = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+  // The public brand is the same in every language, so it is not a locale string.
+  const BRAND = 'VibeCC';
+  // The browser bar follows the page background of the applied theme.
+  const THEME_COLOR = { light: '#fafafa', dark: '#050505' };
   const SUPPORTED = ['zh', 'en', 'vi'];
   const LOCALES = { en: 'en-US', vi: 'vi-VN', zh: 'zh-CN' };
   const RANGES = ['LIVE', '1H', '6H', '24H', '7D', '30D', 'CUSTOM'];
@@ -67,6 +71,8 @@
     request_quota_exceeded: 'portal.error.request_quota_exceeded',
     token_quota_exceeded: 'portal.error.token_quota_exceeded',
     credit_quota_exceeded: 'portal.error.credit_quota_exceeded',
+    model_not_priced: 'portal.error.model_not_priced',
+    insufficient_quota: 'portal.error.insufficient_quota',
     no_available_accounts: 'portal.error.no_available_accounts',
     provider_rate_limited: 'portal.error.provider_rate_limited',
     provider_error: 'portal.error.provider_error',
@@ -126,7 +132,7 @@
       const shown = toggle.dataset.shown === 'true';
       toggle.setAttribute('aria-label', shown ? t('portal.hideKey') : t('portal.showKey'));
     }
-    document.title = t('portal.title');
+    document.title = t('portal.title') + ' · ' + BRAND;
     document.documentElement.lang = lang;
   }
 
@@ -146,6 +152,7 @@
     const pref = localStorage.getItem('kiro_theme') || 'system';
     const dark = pref === 'dark' || (pref === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.classList.toggle('dark', dark);
+    qsa('meta[name="theme-color"]').forEach((m) => { m.content = THEME_COLOR[dark ? 'dark' : 'light']; });
   }
 
   function fillLangSelects() {
@@ -491,6 +498,7 @@
       parts.push('<span class="muted">' + escapeHtml(t('portal.totals.noLimit')) + '</span>');
     }
     $('totalsBody').innerHTML = parts.join('');
+    renderCredit();
   }
 
   // ---------- Range figures (KPI tiles) ----------
@@ -571,7 +579,6 @@
 
     // Tokens.
     const tokSub = [chip('c-in', t('portal.kpi.input'), fmtCompact(a.input)), chip('c-out', t('portal.kpi.output'), fmtCompact(a.output))];
-    if (hasCredits()) tokSub.push(chip('c-lat', t('portal.kpi.credits'), fmtCompact(a.credits)));
     tiles.push(kpi(t('portal.kpi.tokens'), '<span title="' + escapeHtml(fmtNum(a.total)) + '">' + escapeHtml(fmtCompact(a.total)) + '</span>',
       shareBar([['c-in', a.input], ['c-out', a.output]], '') + '<div class="kpi-sub">' + tokSub.join('') + '</div>'));
 
@@ -597,6 +604,130 @@
     $('kpis').innerHTML = tiles.join('');
     $('kpis').setAttribute('aria-label', t('portal.summary') + ' — ' + scope);
     qsa('.kpi-label', $('kpis')).forEach((el) => { el.insertAdjacentHTML('beforeend', '<em>' + escapeHtml(scope) + '</em>'); });
+    renderCredit();
+  }
+
+  // ---------- Credit card ----------
+
+  // Credits are the billing unit, so every key gets this card: what the
+  // selected range cost, the balance of the current quota period, and which
+  // models used the credits.
+  const MODEL_ROWS = 5;
+  const ICON_CREDIT = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15 9.5a3.5 3.5 0 1 0 0 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+  const ICON_WARN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20L12 3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v4M12 17v.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+
+  // listPrice is the published price a buyer converts credits with, or null
+  // while no price book is published.
+  function listPrice() {
+    const p = state.summary && state.summary.creditPrice;
+    return p && Number(p.unitPrice) > 0 ? p : null;
+  }
+
+  function creditUnit() {
+    const p = listPrice();
+    return (p && p.unitName) || t('portal.credit.unit');
+  }
+
+  // fmtMoney uses the currency's own decimals (VND has none). A positive amount
+  // that would round to zero keeps two significant digits instead.
+  function fmtMoney(v, currency) {
+    v = Number(v) || 0;
+    try {
+      const nf = new Intl.NumberFormat(locale(), { style: 'currency', currency: currency || 'VND' });
+      const digits = nf.resolvedOptions().maximumFractionDigits;
+      if (v > 0 && v < 0.5 * Math.pow(10, -digits)) {
+        return new Intl.NumberFormat(locale(), { style: 'currency', currency: currency || 'VND', maximumSignificantDigits: 2 }).format(v);
+      }
+      return nf.format(v);
+    } catch (e) {
+      return fmtNum(Math.round(v)) + ' ' + (currency || '');
+    }
+  }
+
+  function creditRangeHtml(a, unit) {
+    const price = listPrice();
+    const charged = a.ok + a.failed + a.cancelled;
+    let html = '<div class="kpi-label"><span class="credit-title"><span class="credit-icon">' + ICON_CREDIT + '</span>' +
+        '<span id="creditTitle">' + escapeHtml(t('portal.credit.title')) + '</span></span><em>' + escapeHtml(scopeLabel()) + '</em></div>' +
+      '<div class="credit-value"><span title="' + escapeHtml(fmtNum(a.credits) + ' ' + unit) + '">' + escapeHtml(fmtCompact(a.credits)) + '</span>' +
+        '<small>' + escapeHtml(unit) + '</small></div>';
+    if (price) {
+      html += '<p class="credit-money" title="' + escapeHtml(t('portal.credit.moneyHint', fmtMoney(price.unitPrice, price.currency), unit)) + '">' +
+        escapeHtml(t('portal.credit.money', fmtMoney(a.credits * price.unitPrice / 1e6, price.currency))) + '</p>';
+    }
+    // Charged requests are the ones that reached a provider; rejected ones
+    // never cost credits.
+    html += '<p class="credit-line">' + escapeHtml(charged
+      ? t('portal.credit.avg', fmtCompact(a.credits / charged), unit)
+      : t('portal.kpi.noRequests')) + '</p>';
+    return html;
+  }
+
+  // creditQuotaHtml shows the key's balance for its current quota period. The
+  // warning and exhausted states carry an icon and a sentence, not only colour.
+  function creditQuotaHtml(s, unit) {
+    const limit = Number(s.creditLimit) || 0;
+    const spent = Number(s.creditsUsed) || 0;
+    const period = t(PERIOD_LABEL[s.resetPolicy] || PERIOD_LABEL.lifetime);
+    let html = '<div class="credit-label"><span>' + escapeHtml(t('portal.credit.quota')) + '</span><em>' + escapeHtml(period) + '</em></div>';
+    if (!(limit > 0)) {
+      return html + '<p class="credit-nolimit">' + escapeHtml(t('portal.totals.noLimit')) + '</p>' +
+        '<p class="credit-line" title="' + escapeHtml(fmtNum(spent) + ' ' + unit) + '">' + escapeHtml(t('portal.credit.used', fmtCompact(spent) + ' ' + unit)) + '</p>';
+    }
+    const ratio = Math.min(1, spent / limit);
+    const level = spent >= limit ? 'full' : ratio >= 0.8 ? 'warn' : '';
+    const left = Math.max(0, limit - spent);
+    html += '<div class="credit-meter' + (level ? ' ' + level : '') + '" role="img" aria-label="' + escapeHtml(t('portal.credit.usedPct', fmtPct(ratio))) + '">' +
+        '<i style="width:' + (ratio * 100).toFixed(1) + '%"></i></div>' +
+      '<p class="credit-left"><span title="' + escapeHtml(fmtNum(left) + ' / ' + fmtNum(limit) + ' ' + unit) + '">' +
+        escapeHtml(t('portal.credit.left', fmtCompact(left), fmtCompact(limit) + ' ' + unit)) + '</span>' +
+        '<span>' + escapeHtml(t('portal.credit.usedPct', fmtPct(ratio))) + '</span></p>';
+    if (level) {
+      html += '<p class="credit-state ' + level + '" role="status">' + ICON_WARN +
+        '<span>' + escapeHtml(t(level === 'full' ? 'portal.credit.out' : 'portal.credit.low')) + '</span></p>';
+    }
+    if (s.nextReset) html += '<p class="credit-line">' + escapeHtml(t('portal.nextReset', fmtDateTime(s.nextReset))) + '</p>';
+    return html;
+  }
+
+  function creditModelsHtml(unit) {
+    const series = state.series || {};
+    const rows = Array.isArray(series.byModel) ? series.byModel : [];
+    const total = rows.reduce((sum, r) => sum + (Number(r.credits) || 0), 0);
+    let html = '<div class="credit-label"><span>' + escapeHtml(t('portal.credit.byModel')) + '</span></div>';
+    if (!rows.length) {
+      html += '<p class="credit-line">' + escapeHtml(t('portal.credit.noModels')) + '</p>';
+    } else {
+      html += '<ul class="credit-models">' + rows.slice(0, MODEL_ROWS).map((r) => {
+        const c = Number(r.credits) || 0;
+        const share = total > 0 ? c / total : 0;
+        const width = share > 0 ? Math.max(share * 100, 1.5) : 0;
+        return '<li title="' + escapeHtml(t('portal.credit.modelHint', fmtNum(c), unit, fmtNum(r.requests || 0))) + '">' +
+          '<span class="cm-name">' + escapeHtml(r.model || t('portal.na')) + '</span>' +
+          '<span class="cm-pct">' + escapeHtml(fmtPct(share)) + '</span>' +
+          '<span class="cm-val">' + escapeHtml(fmtCompact(c)) + '</span>' +
+          '<span class="cm-bar" aria-hidden="true"><i style="width:' + width.toFixed(1) + '%"></i></span></li>';
+      }).join('') + '</ul>';
+      if (rows.length > MODEL_ROWS) html += '<p class="credit-line">' + escapeHtml(t('portal.credit.more', rows.length - MODEL_ROWS)) + '</p>';
+    }
+    // The breakdown comes from raw events; when they do not reach back to the
+    // range start the page says where the figures begin.
+    const from = Number(series.from) || 0;
+    const byFrom = Number(series.byModelFrom) || 0;
+    if (from && byFrom > from) html += '<p class="credit-note">' + escapeHtml(t('portal.credit.partial', fmtDateTime(byFrom))) + '</p>';
+    return html;
+  }
+
+  function renderCredit() {
+    const host = $('credit');
+    if (!host) return;
+    const s = state.summary;
+    if (!s) { host.innerHTML = ''; return; }
+    const unit = creditUnit();
+    host.innerHTML = '<div class="credit-grid">' +
+      '<div class="credit-sec cs-range">' + creditRangeHtml(rangeTotals(), unit) + '</div>' +
+      '<div class="credit-sec cs-quota">' + creditQuotaHtml(s, unit) + '</div>' +
+      '<div class="credit-sec cs-models">' + creditModelsHtml(unit) + '</div></div>';
   }
 
   // ---------- Chart ----------
@@ -992,6 +1123,28 @@
     }
   }
 
+  // applyEventToModels folds one live event into the per-model credit
+  // breakdown. Like the server, it keys a row by the requested model and leaves
+  // rejected requests out.
+  function applyEventToModels(ev) {
+    const series = state.series;
+    if (!series || !RANGE_SECONDS[state.query.range] || ev.status === 'rejected') return;
+    const name = ev.clientModel || ev.effectiveModel || ev.model;
+    if (!name) return;
+    if (!Array.isArray(series.byModel)) series.byModel = [];
+    let row = series.byModel.find((r) => r.model === name);
+    if (!row) {
+      row = { model: name, requests: 0, credits: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+      series.byModel.push(row);
+    }
+    row.requests += 1;
+    row.credits += Number(ev.credits) || 0;
+    row.inputTokens += ev.inputTokens || 0;
+    row.outputTokens += ev.outputTokens || 0;
+    row.totalTokens += ev.totalTokens || 0;
+    series.byModel.sort((x, y) => (y.credits - x.credits) || (y.requests - x.requests) || (x.model < y.model ? -1 : x.model > y.model ? 1 : 0));
+  }
+
   function applyEventToSummary(ev) {
     const s = state.summary;
     if (!s) return;
@@ -1025,6 +1178,7 @@
       const m = ev.model || ev.effectiveModel || ev.clientModel;
       if (m && !state.models.has(m)) { state.models.add(m); fillModelOptions(); }
       applyEventToSeries(ev);
+      applyEventToModels(ev);
       renderKpis();
       renderChart();
     }
@@ -1134,6 +1288,7 @@
     state.lastEventId = 0;
     state.seen.clear();
     state.models.clear();
+    renderCredit();
   }
 
   function showGate(msg) {

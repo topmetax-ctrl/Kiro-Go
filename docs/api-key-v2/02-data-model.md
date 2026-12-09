@@ -18,11 +18,15 @@ Chosen from SQLite documentation for a single-writer process:
 ### schema_migrations
 
 `version INTEGER PRIMARY KEY` — applied in order. Current schema version is
-`6`. V2 added `usage_source` / `usage_estimated` and hourly
+`7`. V2 added `usage_source` / `usage_estimated` and hourly
 `requests_rejected`; V3 `ttfb_known` + `idx_events_key_ts_id`; V4/V5
 `provider_error_details`; V6 the prompt-cache columns on `request_events`
-and `usage_hourly`. V6 only adds columns, so a binary from before it still
-runs on a V6 file (rollback needs no schema change).
+and `usage_hourly`; V7 the `price_books` table, the credit and token
+reservation counters on `api_key_usage`, and `price_version` /
+`cache_write_1h_tokens` on `request_events`. V6 and V7 only add a table and
+nullable or defaulted columns, so a binary from before them still runs on the
+newer file (rollback needs no schema change). Each step checks for its columns
+before adding them, so reopening a migrated file is a no-op.
 
 ### api_keys
 
@@ -52,10 +56,17 @@ runs on a V6 file (rollback needs no schema change).
 | reset_policy | TEXT | `lifetime`/`daily`/`weekly`/`monthly` |
 | period_start | INTEGER | unix seconds, UTC |
 | period_end | INTEGER | nullable for lifetime |
-| enforcement_mode | TEXT | `soft` (default) / `strict` (reserved) |
+| enforcement_mode | TEXT | `soft` (default) / `strict` |
 
-V1 implements soft token/credit + strict request reservation regardless of
-`enforcement_mode` except that the column is stored for V2.
+Request limits are always enforced by reservation when set, whatever the mode.
+`enforcement_mode` decides token and credit limits:
+
+- `soft` checks them at admission against what earlier requests already used.
+  Requests in flight may overrun the limit by what they consume.
+- `strict` also reserves each request's worst case before it runs (see
+  [billing-and-pricing.md](../billing-and-pricing.md#soft-and-strict-limits))
+  and counts what in-flight requests hold, so concurrent requests cannot
+  overrun the limit.
 
 ### api_key_usage
 
@@ -65,13 +76,26 @@ V1 implements soft token/credit + strict request reservation regardless of
 | period | TEXT | `lifetime` or `YYYY-MM-DD` / `YYYY-Www` / `YYYY-MM` |
 | requests_total | INTEGER | quota consumed = success+failed+cancelled |
 | requests_success/failed/cancelled/rejected | INTEGER | |
-| requests_reserved | INTEGER | in-flight; reset to 0 on open |
+| requests_reserved | INTEGER | in-flight request slots; reset to 0 on open |
+| credits_reserved | REAL | credits held by in-flight strict requests; reset to 0 on open |
+| tokens_reserved | INTEGER | tokens held by in-flight strict requests; reset to 0 on open |
 | input_tokens / output_tokens / total_tokens | INTEGER | |
-| credits | REAL | |
+| credits | REAL | billed credits; each request adds a whole number from the price book |
 | last_used_at | INTEGER | |
 | PRIMARY KEY (key_id, period) | | |
 
 Lifetime row is always maintained. Period row is maintained when reset ≠ lifetime.
+
+A reservation is held on the period row the request was admitted in, mirrored
+on the lifetime row, and released from those same rows when the request
+settles, whatever its outcome. The request's usage is charged to that period
+too, so a request that runs across a reset boundary never frees or consumes
+the next period's quota. A request only releases what it reserved: one
+admitted while the key had no request limit holds no slot and frees none.
+Reset usage clears the consumed counters but leaves the reserved ones, which
+belong to requests still running. If the ledger write fails even on a retry,
+the charge is lost (counted in store health) but the reservation is still
+released in a transaction of its own.
 
 ### request_events
 
@@ -83,13 +107,21 @@ stable cursor and SSE id), `request_id`, `key_id`, `ts`, `endpoint`,
 `output_tokens`, `total_tokens`, `credits`, `latency_ms`, `ttfb_ms`,
 `ttfb_known` (1 = measured, including 0 ms; 0 + `ttfb_ms=0` = unavailable),
 `stream`, `cancelled`, `error_code`, `sanitized_error`, `usage_source`,
-`usage_estimated`, `cache_read_tokens`, `cache_write_tokens`.
+`usage_estimated`, `cache_read_tokens`, `cache_write_tokens`,
+`price_version`, `cache_write_1h_tokens`.
 
 `cache_read_tokens` / `cache_write_tokens` are nullable: NULL means the
 upstream did not report prompt-cache figures (every row from before V6, the
 native Kiro path, rejected admissions); `0` is a reported zero. Both are parts
 of `input_tokens`, never added to it. Only forwarded requests record them,
 from the same usage the admin activity event shows.
+
+`price_version` is the price book version that priced the row's `credits`.
+It is NULL when the row was not priced: rejected admissions, models the book
+does not list, rows from before V7. `cache_write_1h_tokens` is the 1-hour tier
+part of `cache_write_tokens`, NULL when the upstream did not report the split.
+`effective_model` is the model that served the request: what the upstream
+reported, else the route target's model, else the client's.
 
 `requests_attempted` is derived: success+failed+cancelled+rejected.
 `requests_quota_consumed` = `requests_total`.
@@ -107,6 +139,27 @@ Indexes:
 `cache_read_tokens` / `cache_write_tokens` sum the reported figures and
 `cache_input_tokens` sums the input of only the requests that reported them,
 so a cache hit rate is `cache_read_tokens / cache_input_tokens`.
+
+### price_books
+
+| Column | Type | Notes |
+|---|---|---|
+| version | INTEGER PK AUTOINCREMENT | one row per save; never updated or deleted |
+| created_at | INTEGER | unix seconds |
+| author | TEXT | `system` for the seed, `admin` for saves from the admin page |
+| note | TEXT | at most 240 characters |
+| body | TEXT | the `billing.Book` JSON |
+
+The highest version is the active book. A fresh store is seeded with the
+built-in default book, unpublished. See
+[billing-and-pricing.md](../billing-and-pricing.md).
+
+### import_state
+
+One row per one-time import. `config_api_keys` records that the keys from
+`config.json` were copied into the store. Once it is done the import never
+runs again, so a key deleted in the store is not brought back from the
+config mirror on the next start.
 
 ### portal_tokens
 
@@ -131,4 +184,6 @@ Cleanup: hourly, `DELETE … WHERE ts < ? LIMIT 500` loop.
 ## In-memory / config leftovers
 
 `config.ApiKeys[].Key` remains for rollback. Usage fields in that slice become
-a snapshot at import time and are no longer updated.
+a snapshot at import time and are no longer updated. Once the store is
+attached it is the only source of keys: the config list is never consulted for
+authentication, and a store that cannot be read fails closed with `503`.

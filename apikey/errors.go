@@ -52,9 +52,38 @@ func errRequestQuota() *AuthError {
 	return &AuthError{Status: http.StatusTooManyRequests, Code: "rate_limit_error", Machine: "request_quota_exceeded", Message: "request limit exceeded"}
 }
 
-func errNoKeysConfigured() *AuthError {
-	return &AuthError{Status: http.StatusUnauthorized, Code: "authentication_error", Machine: "invalid_api_key", Message: "API key authentication is required but no keys are configured"}
+// InsufficientQuotaError is returned by Reserve when a strict key's remaining
+// balance cannot cover a request's worst-case cost. Kind is "credits" or
+// "tokens"; Needed is what the request may cost and Remaining what is left
+// after other in-flight reservations.
+type InsufficientQuotaError struct {
+	Kind      string
+	Needed    int64
+	Remaining int64
 }
+
+func (e *InsufficientQuotaError) Error() string {
+	return InsufficientQuotaMessage(e.Kind, e.Needed, e.Remaining)
+}
+
+const noKeysConfiguredMessage = "API key authentication is required but no keys are configured"
+
+func errNoKeysConfigured() *AuthError {
+	return &AuthError{Status: http.StatusUnauthorized, Code: "authentication_error", Machine: "invalid_api_key", Message: noKeysConfiguredMessage}
+}
+
+// IsNoKeysConfigured reports whether err means the store holds no keys at all,
+// as opposed to rejecting the presented one. A caller with another key source
+// for an empty store (the single legacy key) falls back to it.
+func IsNoKeysConfigured(err error) bool {
+	var ae *AuthError
+	return errors.As(err, &ae) && ae.Message == noKeysConfiguredMessage
+}
+
+// ErrNegativeReservation is returned by Reserve for a negative amount: a
+// caller whose estimate went negative has a bug, and treating it as zero
+// would admit the request with nothing held.
+var ErrNegativeReservation = errors.New("apikey: negative reservation amount")
 
 // QueryError is a 4xx portal data-plane error. It is never used as an
 // authentication failure.

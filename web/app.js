@@ -180,6 +180,8 @@
     renderTopModelProviders();
     renderTopModels();
     renderApiKeys();
+    renderPricing();
+    syncApiKeyCreditHelper();
     // Inline stats and any expanded detail panels are innerHTML-built, so they
     // need an explicit re-render to pick up the new locale.
     renderProviderInlineStats();
@@ -2758,7 +2760,7 @@
   function apiKeyQuotaLabel(item) {
     const parts = [];
     if (item.creditLimit > 0) parts.push(t('apiKeys.credits'));
-    if (item.tokenLimit > 0) parts.push(t('apiKeys.tokens'));
+    if (item.tokenLimit > 0) parts.push(t('apiKeys.rawTokens'));
     if (item.requestLimit > 0) parts.push(t('apiKeys.requests'));
     return parts.length ? parts.join(' + ') : t('apiKeys.unlimited');
   }
@@ -2863,13 +2865,82 @@
     if (next) next.onclick = () => { apiKeysQuery.offset = offset + limit; loadApiKeys(); };
   }
 
+  // The modal estimates how far a credit amount goes from the saved price
+  // book's read model. It is fetched once per page load and replaced whenever
+  // the Pricing page loads or saves a book, so both show the same prices.
+  const apiKeyPricing = { state: 'idle', preview: null, promise: null };
+  // Set once the operator picks a limit type, so a late price-book answer never
+  // overrides their choice with the credits default.
+  let apiKeyLimitByTouched = false;
+  function rememberApiKeyPricing(preview) {
+    const ready = !!preview && Array.isArray(preview.models) && preview.models.length > 0;
+    apiKeyPricing.state = ready ? 'ready' : 'none';
+    apiKeyPricing.preview = ready ? preview : null;
+    applyApiKeyDefaultLimit();
+    syncApiKeyCreditHelper();
+  }
+  function ensureApiKeyPricing() {
+    if (apiKeyPricing.promise) return apiKeyPricing.promise;
+    if (apiKeyPricing.state === 'ready' || apiKeyPricing.state === 'none') return Promise.resolve();
+    apiKeyPricing.state = 'loading';
+    apiKeyPricing.promise = (async () => {
+      try {
+        const res = await api('/pricing');
+        // 404: this backend has no price book, so keys keep the old defaults.
+        if (res.status === 404) { rememberApiKeyPricing(null); return; }
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const d = await res.json();
+        rememberApiKeyPricing(d && d.preview);
+      } catch (e) {
+        // Transient: ask again the next time the modal opens.
+        apiKeyPricing.state = 'idle';
+      } finally {
+        apiKeyPricing.promise = null;
+      }
+    })();
+    return apiKeyPricing.promise;
+  }
+  // New keys default to a credit limit once a price book exists; edits keep
+  // whatever the key already has.
+  function applyApiKeyDefaultLimit() {
+    if (apiKeyPricing.state !== 'ready' || apiKeyLimitByTouched || apiKeyEditingId || !isDialogOpen('apiKeyModal')) return;
+    const sel = $('apiKeyForm_limitBy');
+    if (!sel || sel.value !== 'unlimited') return;
+    sel.value = 'credits';
+    syncCustomSelect(sel);
+    syncLimitByUI();
+  }
+  // "≈ 520 requests of Opus · 1,040 of Sonnet": the amount divided by the
+  // server-computed credits of one typical request, for the first visible models.
+  function apiKeyCreditEstimate(amount) {
+    if (!(amount > 0) || apiKeyPricing.state !== 'ready' || !apiKeyPricing.preview) return '';
+    const rows = (apiKeyPricing.preview.models || []).filter(m => m && m.visible && m.turnCredits > 0).slice(0, 3);
+    if (!rows.length) return '';
+    return t('apiKeys.creditsApprox', rows.map(m =>
+      t('apiKeys.creditsTurns', formatInt(Math.floor(amount / m.turnCredits)), m.displayName || m.model)).join(' · '));
+  }
+  function syncApiKeyCreditHelper() {
+    const el = $('apiKeyForm_creditHelper');
+    if (!el) return;
+    const by = $('apiKeyForm_limitBy') ? $('apiKeyForm_limitBy').value : '';
+    const amount = parseFloat($('apiKeyForm_amount') ? $('apiKeyForm_amount').value : '0');
+    const text = by === 'credits' ? apiKeyCreditEstimate(amount) : '';
+    el.textContent = text;
+    el.title = text ? t('apiKeys.creditsApproxHint') : '';
+    el.classList.toggle('hidden', !text);
+  }
+
   function syncLimitByUI() {
     const by = $('apiKeyForm_limitBy') ? $('apiKeyForm_limitBy').value : 'unlimited';
     const grp = $('apiKeyForm_amountGroup');
     if (grp) grp.classList.toggle('hidden', by === 'unlimited');
+    const rawHint = $('apiKeyForm_rawTokensHint');
+    if (rawHint) rawHint.classList.toggle('hidden', by !== 'tokens');
+    syncApiKeyCreditHelper();
     const box = $('apiKeyForm_presets');
     if (!box) return;
-    const presets = by === 'credits' ? [1, 5, 10, 20, 50, 100]
+    // One credit is one standard input token, so useful amounts are millions.
+    const presets = by === 'credits' ? [1e6, 5e6, 1e7, 5e7, 1e8, 5e8]
       : by === 'tokens' ? [5e6, 1e7, 5e7, 1e8, 2e8, 1e9, 2e9]
       : by === 'requests' ? [100, 1000, 5000, 10000] : [];
     box.innerHTML = presets.map(n =>
@@ -3014,13 +3085,17 @@
     if ($('apiKeyForm_requestLimit')) $('apiKeyForm_requestLimit').value = entry ? String(entry.requestLimit || 0) : '0';
     if ($('apiKeyForm_resetPolicy')) $('apiKeyForm_resetPolicy').value = (entry && entry.resetPolicy) || 'lifetime';
     if ($('apiKeyForm_enforcement')) $('apiKeyForm_enforcement').value = (entry && entry.enforcementMode) || 'soft';
-    let by = 'unlimited';
+    let by = entry ? 'unlimited' : (apiKeyPricing.state === 'ready' ? 'credits' : 'unlimited');
     if (entry) {
       if (entry.creditLimit > 0) by = 'credits';
       else if (entry.tokenLimit > 0) by = 'tokens';
       else if (entry.requestLimit > 0) by = 'requests';
     }
-    if ($('apiKeyForm_limitBy')) $('apiKeyForm_limitBy').value = by;
+    apiKeyLimitByTouched = false;
+    if ($('apiKeyForm_limitBy')) {
+      $('apiKeyForm_limitBy').value = by;
+      syncCustomSelect($('apiKeyForm_limitBy'));
+    }
     if ($('apiKeyForm_amount')) {
       $('apiKeyForm_amount').value = by === 'credits' ? (entry && entry.creditLimit || 0)
         : by === 'tokens' ? (entry && entry.tokenLimit || 0)
@@ -3046,6 +3121,7 @@
     apiKeyModalSubmitting = false;
     $('apiKeyModalSaveBtn').disabled = false;
     openDialog('apiKeyModal');
+    ensureApiKeyPricing().then(applyApiKeyDefaultLimit);
   }
 
   function closeApiKeyModal() {
@@ -3331,7 +3407,9 @@
       try { await copyText(apiKeyLastPortalUrl); toast(t('apiKeys.copySuccess'), 'success'); } catch (e) { toast(t('common.failed'), 'error'); }
     });
     const limitBy = $('apiKeyForm_limitBy');
-    if (limitBy) limitBy.addEventListener('change', syncLimitByUI);
+    if (limitBy) limitBy.addEventListener('change', () => { apiKeyLimitByTouched = true; syncLimitByUI(); });
+    const amountEl = $('apiKeyForm_amount');
+    if (amountEl) amountEl.addEventListener('input', syncApiKeyCreditHelper);
     const modelScope = $('apiKeyForm_modelScope');
     if (modelScope) modelScope.addEventListener('change', syncModelScopeUI);
     const modelFilter = $('apiKeyForm_modelFilter');
@@ -3356,6 +3434,7 @@
       presets.querySelectorAll('.ak-preset').forEach((el) => {
         el.classList.toggle('is-active', el === btn);
       });
+      syncApiKeyCreditHelper();
     });
     ['apiKeysSearch', 'apiKeysFilterStatus', 'apiKeysFilterQuota', 'apiKeysFilterUsage', 'apiKeysSort'].forEach(id => {
       const el = $(id);
@@ -3417,6 +3496,1287 @@
     } catch (e) {
       toast((e && e.message) || t('common.failed'), 'error');
     }
+  }
+
+  // ==================== Pricing (credit price book) ====================
+  //
+  // The server owns the charging formula. This page edits the price book and
+  // shows what the server computes for it: every edit is posted to
+  // /admin/api/pricing/preview (debounced) and the returned read model fills the
+  // price columns, so no token-times-weight arithmetic lives in the browser.
+  // A save PUTs the whole book; the server stores it as a new version.
+  const PRICING_ROUTE_ID = 'pricing';
+  const PRICING_KINDS = ['input', 'output', 'cacheRead', 'cacheWrite5m', 'cacheWrite1h'];
+  const PRICING_PREVIEW_DELAY_MS = 400;
+  const PRICING_PV_KEYS = ['in', 'out', 'turn', 'credits'];
+  const pricing = {
+    loaded: false,
+    loading: false,
+    saving: false,
+    saved: null,          // the book as last saved on the server
+    savedKey: '',         // canonical JSON of `saved`, for the dirty check
+    savedPreview: null,   // the server's read model of `saved`
+    draft: null,          // the book being edited
+    preview: null,        // the latest read model the server returned for the draft
+    previewSeq: 0,        // bumped on every edit so a late answer cannot land
+    previewTimer: 0,
+    previewPending: false,
+    previewError: '',
+    forceDirty: false,    // a version loaded into the editor counts as a change
+    fieldErrors: [],      // [{field, message}] from the last 400
+    versions: [],
+    routeModels: [],
+    changesOpen: {},      // version -> true while its change list is shown
+    changesAgainst: {},   // version -> the version it is compared with; '' = the one before it
+    changes: {}           // 'version:against' -> {state, data, error} from the changes endpoint
+  };
+  let pricingLeavePending = false;
+
+  function pricingClone(b) {
+    return JSON.parse(JSON.stringify(b || {}));
+  }
+  function pricingNumber(v) {
+    if (v === '' || v == null) return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  function pricingInt(v) {
+    const n = pricingNumber(v);
+    return n == null ? null : Math.trunc(n);
+  }
+  function pricingPerKind(src, toNum) {
+    const out = {};
+    PRICING_KINDS.forEach(k => { out[k] = toNum(src ? src[k] : null); });
+    return out;
+  }
+  function pricingText(v) {
+    return String(v == null ? '' : v).trim();
+  }
+  function pricingSplitAliases(s) {
+    return String(s || '').split(',').map(a => a.trim()).filter(Boolean);
+  }
+  // pricingCanonical is the book exactly as it is sent to the server, and its
+  // JSON is what the dirty check compares. Version and updatedAt are left out:
+  // the store assigns both on save.
+  function pricingCanonical(b) {
+    b = b || {};
+    return {
+      published: !!b.published,
+      currency: pricingText(b.currency).toUpperCase(),
+      unitName: pricingText(b.unitName),
+      unitPrice: pricingNumber(b.unitPrice),
+      defaults: pricingPerKind(b.defaults, pricingNumber),
+      typicalTurn: pricingPerKind(b.typicalTurn, pricingInt),
+      models: (Array.isArray(b.models) ? b.models : []).map(m => ({
+        model: pricingText(m.model),
+        aliases: (Array.isArray(m.aliases) ? m.aliases : []).map(pricingText).filter(Boolean),
+        displayName: pricingText(m.displayName),
+        family: pricingText(m.family),
+        multiplier: pricingNumber(m.multiplier),
+        weights: m.weights ? pricingPerKind(m.weights, pricingNumber) : null,
+        visible: !!m.visible,
+        badge: pricingText(m.badge),
+        description: pricingText(m.description)
+      })),
+      packages: (Array.isArray(b.packages) ? b.packages : []).map(p => ({
+        name: pricingText(p.name),
+        credits: pricingInt(p.credits),
+        price: pricingNumber(p.price),
+        highlight: !!p.highlight,
+        note: pricingText(p.note)
+      }))
+    };
+  }
+  function pricingKey(b) {
+    return b ? JSON.stringify(pricingCanonical(b)) : '';
+  }
+  function pricingIsDirty() {
+    return !!pricing.draft && (pricing.forceDirty || pricingKey(pricing.draft) !== pricing.savedKey);
+  }
+
+  function formatPricingTime(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    // Go's zero time marshals as year 1; that is "never", not a date.
+    if (isNaN(d.getTime()) || d.getFullYear() < 2000) return '—';
+    return d.toLocaleString(appLocale(), { dateStyle: 'short', timeStyle: 'short' });
+  }
+  // The symbol buyers know (₫, $) for a 3-letter code; the code itself while it
+  // is half typed or not a currency Intl knows.
+  function pricingCurrencySymbol(code) {
+    code = pricingText(code).toUpperCase();
+    if (code.length !== 3) return code;
+    try {
+      const part = new Intl.NumberFormat(appLocale(), { style: 'currency', currency: code, currencyDisplay: 'narrowSymbol' })
+        .formatToParts(0).find(x => x.type === 'currency');
+      return part ? part.value : code;
+    } catch (e) {
+      return code;
+    }
+  }
+  function pricingSymbol() {
+    const p = pricing.preview;
+    return pricingCurrencySymbol((p && p.currency) || (pricing.draft && pricing.draft.currency) || '');
+  }
+  // pricingMoney writes an amount of money: whole units from 1,000 up, two
+  // decimals below that (a request can cost a fraction of a đồng's thousand),
+  // and the compact form from a million up like every other count here.
+  function pricingMoney(n) {
+    n = Number(n);
+    if (!Number.isFinite(n)) return '—';
+    if (Math.abs(n) >= 1e6) return formatNum(n);
+    return n.toLocaleString(appLocale(), { maximumFractionDigits: Math.abs(n) >= 1000 ? 0 : 2 });
+  }
+  function pricingExact(n) {
+    n = Number(n);
+    return Number.isFinite(n) ? n.toLocaleString(appLocale(), { maximumFractionDigits: 4 }) : '';
+  }
+  function pricingPvLabel(k, sym) {
+    if (k === 'in') return t('pricing.col.inPrice', sym);
+    if (k === 'out') return t('pricing.col.outPrice', sym);
+    if (k === 'turn') return t('pricing.col.turnPrice', sym);
+    return t('pricing.col.turnCredits');
+  }
+
+  function showPricingPane(which, message) {
+    const loading = $('pricingLoading');
+    const err = $('pricingLoadError');
+    const editor = $('pricingEditor');
+    if (loading) loading.classList.toggle('hidden', which !== 'loading');
+    if (err) err.classList.toggle('hidden', which !== 'error');
+    if (editor) editor.classList.toggle('hidden', which !== 'editor');
+    if (which === 'error' && $('pricingLoadErrorText')) $('pricingLoadErrorText').textContent = message || '';
+  }
+
+  // applyPricingSaved makes `book` the saved state and resets the editor to it.
+  function applyPricingSaved(book, preview) {
+    pricing.saved = pricingClone(book);
+    pricing.savedKey = pricingKey(pricing.saved);
+    pricing.savedPreview = preview || null;
+    resetPricingDraft();
+  }
+  function resetPricingDraft() {
+    clearTimeout(pricing.previewTimer);
+    pricing.previewSeq++;
+    pricing.draft = pricingClone(pricing.saved);
+    pricing.preview = pricing.savedPreview;
+    pricing.previewPending = false;
+    pricing.previewError = '';
+    pricing.forceDirty = false;
+    pricing.fieldErrors = [];
+  }
+
+  async function fetchPricing() {
+    const res = await api('/pricing');
+    // An older backend has no pricing API at all.
+    if (res.status === 404) throw new Error(t('pricing.notAvailable'));
+    const d = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((d && d.error) || ('HTTP ' + res.status));
+    if (!d || !d.book) throw new Error(t('pricing.badResponse'));
+    return d;
+  }
+
+  async function loadPricing() {
+    if (pricing.loading) return;
+    // Coming back to the page must not throw away edits still on screen.
+    if (pricing.loaded && pricingIsDirty()) { renderPricing(); return; }
+    pricing.loading = true;
+    if (!pricing.loaded) showPricingPane('loading');
+    try {
+      const d = await fetchPricing();
+      applyPricingSaved(d.book, d.preview);
+      pricing.versions = Array.isArray(d.versions) ? d.versions : [];
+      pricing.routeModels = Array.isArray(d.routeModels) ? d.routeModels : [];
+      pricing.loaded = true;
+      rememberApiKeyPricing(d.preview);
+      showPricingPane('editor');
+      renderPricing();
+    } catch (e) {
+      const msg = (e && e.message) || t('common.unknownError');
+      if (pricing.loaded) toast(t('pricing.loadFailed', msg), 'error');
+      else showPricingPane('error', t('pricing.loadFailed', msg));
+    } finally {
+      pricing.loading = false;
+    }
+  }
+
+  // After a save only the version list and the route names can be new; the book
+  // and its preview came back in the PUT response already.
+  async function refreshPricingVersions() {
+    try {
+      const d = await fetchPricing();
+      pricing.versions = Array.isArray(d.versions) ? d.versions : pricing.versions;
+      pricing.routeModels = Array.isArray(d.routeModels) ? d.routeModels : pricing.routeModels;
+      renderPricingVersions();
+      renderPricingDatalist();
+      renderPricingUnpriced();
+    } catch (e) {
+      toast(t('pricing.loadFailed', (e && e.message) || t('common.unknownError')), 'error');
+    }
+  }
+
+  function renderPricing() {
+    if (!pricing.loaded || !pricing.draft) return;
+    renderPricingGeneral();
+    renderPricingModels();
+    renderPricingPackages();
+    renderPricingVersions();
+    renderPricingDatalist();
+    renderPricingUnpriced();
+    renderPricingHead();
+    applyPricingFieldErrors(false);
+  }
+
+  function renderPricingHead() {
+    if (!pricing.draft) return;
+    const saved = pricing.saved || {};
+    const pill = $('pricingStatusPill');
+    if (pill) {
+      pill.className = 'ak-status ' + (saved.published ? 'ak-status-active' : 'ak-status-disabled');
+      pill.textContent = t(saved.published ? 'pricing.statusPublished' : 'pricing.statusDraft');
+    }
+    const dirty = pricingIsDirty();
+    const dirtyPill = $('pricingDirtyPill');
+    if (dirtyPill) dirtyPill.classList.toggle('hidden', !dirty);
+    const meta = $('pricingMeta');
+    if (meta) meta.textContent = t('pricing.meta', saved.version || 0, formatPricingTime(saved.updatedAt));
+    const pub = $('pricingPublished');
+    if (pub) pub.checked = !!pricing.draft.published;
+    const save = $('pricingSaveBtn');
+    if (save) save.disabled = !dirty || pricing.saving;
+    const discard = $('pricingDiscardBtn');
+    if (discard) discard.disabled = !dirty || pricing.saving;
+    renderPricingPreviewState();
+  }
+
+  function renderPricingPreviewState() {
+    const el = $('pricingPreviewState');
+    if (!el) return;
+    let text = t('pricing.previewIdle');
+    if (pricing.previewPending) text = t('pricing.previewing');
+    else if (pricing.previewError) text = t('pricing.previewFailed', pricing.previewError);
+    el.textContent = text;
+    el.classList.toggle('danger-text', !pricing.previewPending && !!pricing.previewError);
+  }
+
+  function renderPricingGeneral() {
+    const d = pricing.draft;
+    qsa('#pricingEditor [data-pg]').forEach(el => {
+      const path = el.dataset.pg;
+      const dot = path.indexOf('.');
+      const v = dot < 0 ? d[path] : (d[path.slice(0, dot)] || {})[path.slice(dot + 1)];
+      el.value = v == null ? '' : String(v);
+    });
+  }
+
+  function renderPricingDatalist() {
+    const list = $('pricingRouteModels');
+    if (!list) return;
+    list.innerHTML = (pricing.routeModels || []).map(m => '<option value="' + escapeAttr(m) + '"></option>').join('');
+  }
+
+  // Route names that no model row or alias prices. Credit-limited keys are
+  // refused on these, so the page says so and offers to add them.
+  function pricingUnpricedRouteModels() {
+    const priced = new Set();
+    ((pricing.draft && pricing.draft.models) || []).forEach(m => {
+      const name = pricingText(m.model);
+      if (name) priced.add(name);
+      (Array.isArray(m.aliases) ? m.aliases : []).forEach(a => { a = pricingText(a); if (a) priced.add(a); });
+    });
+    const out = [];
+    (pricing.routeModels || []).forEach(r => {
+      const name = pricingText(r);
+      if (name && !priced.has(name) && !out.includes(name)) out.push(name);
+    });
+    return out;
+  }
+  function renderPricingUnpriced() {
+    const list = pricingUnpricedRouteModels();
+    const warn = $('pricingUnpricedWarn');
+    if (warn) {
+      const span = warn.querySelector('span');
+      if (span) span.textContent = list.length ? t('pricing.unpricedWarn', list.join(', ')) : '';
+      warn.classList.toggle('hidden', !list.length);
+    }
+    const label = $('pricingAddUnpricedLabel');
+    if (label) label.textContent = t('pricing.addUnpriced', list.length);
+    const btn = $('pricingAddUnpricedBtn');
+    if (btn) btn.disabled = !list.length;
+  }
+
+  function pricingRowButtons(kind, i, n) {
+    const btn = (act, icon, labelKey, disabled, extra) =>
+      '<button type="button" class="btn btn-outline btn-sm btn-icon' + (extra || '') + '" data-' + kind + '-act="' + act + '" id="' + kind + '-' + i + '-' + act + '"' +
+      (disabled ? ' disabled' : '') + ' aria-label="' + escapeAttr(t(labelKey)) + '" title="' + escapeAttr(t(labelKey)) + '">' +
+      '<i class="fa-solid ' + icon + '" aria-hidden="true"></i></button>';
+    return {
+      order: '<span class="pr-row-num">#' + (i + 1) + '</span>' +
+        btn('up', 'fa-arrow-up', 'pricing.moveUp', i === 0) +
+        btn('down', 'fa-arrow-down', 'pricing.moveDown', i === n - 1),
+      remove: btn('remove', 'fa-trash-can', 'pricing.remove', false, ' pr-remove')
+    };
+  }
+
+  function pricingModelRowHtml(m, i, n) {
+    const f = 'models[' + i + ']';
+    const pid = 'pm-' + i + '-';
+    const label = (key, textKey, lineOne) =>
+      '<label class="pr-label' + (lineOne ? ' pr-label-l1' : '') + '" for="' + pid + key + '">' + escapeHtml(t(textKey)) + '</label>';
+    const input = (key, type, value, attrs) =>
+      '<input type="' + type + '" id="' + pid + key + '" data-pm="' + key + '" data-field="' + f + '.' + key + '" value="' +
+      escapeAttr(value == null ? '' : value) + '"' + (attrs || '') + ' />';
+    const btns = pricingRowButtons('pm', i, n);
+    const own = !!m.weights;
+    let h = '<div class="pr-row" data-pm-row="' + i + '">';
+    h += '<div class="pr-c pr-c-ord">' + btns.order + '</div>';
+    h += '<div class="pr-c pr-c-model">' + label('model', 'pricing.col.model', true) +
+      input('model', 'text', m.model, ' list="pricingRouteModels" maxlength="160" autocomplete="off" spellcheck="false" placeholder="' + escapeAttr(t('pricing.modelPlaceholder')) + '"') + '</div>';
+    h += '<div class="pr-c pr-c-disp">' + label('displayName', 'pricing.col.displayName', true) +
+      input('displayName', 'text', m.displayName, ' maxlength="80" autocomplete="off"') + '</div>';
+    h += '<div class="pr-c pr-c-fam">' + label('family', 'pricing.col.family', true) +
+      input('family', 'text', m.family, ' maxlength="80" autocomplete="off"') + '</div>';
+    h += '<div class="pr-c pr-c-mult">' + label('multiplier', 'pricing.col.multiplier', true) +
+      input('multiplier', 'number', m.multiplier, ' min="0" step="any" inputmode="decimal"') + '</div>';
+    h += '<div class="pr-c pr-c-vis">' + label('visible', 'pricing.col.visible', true) +
+      '<input type="checkbox" id="' + pid + 'visible" data-pm="visible" data-field="' + f + '.visible"' + (m.visible ? ' checked' : '') + ' /></div>';
+    h += '<div class="pr-pv">' + PRICING_PV_KEYS.map(k =>
+      '<div class="pr-c pr-c-pv pr-c-p' + k + '"><span class="pr-label pr-label-l1" data-pv-label="' + k + '"></span>' +
+      '<span class="pr-pv-val" data-pv="' + k + '">—</span></div>').join('') + '</div>';
+    h += '<div class="pr-c pr-c-del">' + btns.remove + '</div>';
+    h += '<div class="pr-c pr-c-alias">' + label('aliases', 'pricing.col.aliases') +
+      input('aliases', 'text', (Array.isArray(m.aliases) ? m.aliases : []).join(', '), ' autocomplete="off" spellcheck="false" placeholder="' + escapeAttr(t('pricing.aliasesPlaceholder')) + '"') + '</div>';
+    h += '<div class="pr-c pr-c-badge">' + label('badge', 'pricing.col.badge') +
+      input('badge', 'text', m.badge, ' maxlength="40" autocomplete="off"') + '</div>';
+    h += '<div class="pr-c pr-c-desc">' + label('description', 'pricing.col.description') +
+      input('description', 'text', m.description, ' maxlength="240" autocomplete="off"') + '</div>';
+    h += '<div class="pr-c pr-c-own"><label class="pr-own" title="' + escapeAttr(t('pricing.ownWeightsHint')) + '">' +
+      '<span class="switch"><input type="checkbox" id="' + pid + 'ownWeights" data-pm="ownWeights"' + (own ? ' checked' : '') + ' /><span class="slider"></span></span>' +
+      '<span>' + escapeHtml(t('pricing.ownWeights')) + '</span></label></div>';
+    if (own) {
+      h += '<div class="pr-c pr-c-wts" data-field="' + f + '.weights"><div class="pr-wts">' + PRICING_KINDS.map(k =>
+        '<div class="pr-wt"><label class="pr-label" for="' + pid + 'w-' + k + '">' + escapeHtml(t('pricing.kind.' + k)) + '</label>' +
+        '<input type="number" id="' + pid + 'w-' + k + '" data-pm="w.' + k + '" data-field="' + f + '.weights.' + k + '" value="' +
+        escapeAttr(m.weights[k] == null ? '' : m.weights[k]) + '" min="0" step="any" inputmode="decimal" /></div>').join('') +
+        '</div></div>';
+    }
+    return h + '</div>';
+  }
+
+  function renderPricingModels() {
+    const box = $('pricingModels');
+    if (!box || !pricing.draft) return;
+    const models = Array.isArray(pricing.draft.models) ? pricing.draft.models : (pricing.draft.models = []);
+    let html = '<div class="pr-thead" aria-hidden="true"><span></span>' +
+      ['pricing.col.model', 'pricing.col.displayName', 'pricing.col.family', 'pricing.col.multiplier'].map(k => '<span>' + escapeHtml(t(k)) + '</span>').join('') +
+      '<span class="pr-center">' + escapeHtml(t('pricing.col.visible')) + '</span>' +
+      PRICING_PV_KEYS.map(k => '<span class="pr-num" data-pv-label="' + k + '"></span>').join('') + '<span></span></div>';
+    html += models.length
+      ? models.map((m, i) => pricingModelRowHtml(m, i, models.length)).join('')
+      : '<div class="empty-state">' + escapeHtml(t('pricing.noModels')) + '</div>';
+    box.innerHTML = html;
+    renderPricingPreviewCells();
+  }
+
+  function pricingPackageRowHtml(p, i, n, sym) {
+    const f = 'packages[' + i + ']';
+    const pid = 'pp-' + i + '-';
+    const label = (key, text) => '<label class="pr-label pr-label-l1" for="' + pid + key + '">' + escapeHtml(text) + '</label>';
+    const input = (key, type, value, attrs) =>
+      '<input type="' + type + '" id="' + pid + key + '" data-pp="' + key + '" data-field="' + f + '.' + key + '" value="' +
+      escapeAttr(value == null ? '' : value) + '"' + (attrs || '') + ' />';
+    const btns = pricingRowButtons('pp', i, n);
+    let h = '<div class="pr-row" data-pp-row="' + i + '">';
+    h += '<div class="pr-c pr-c-ord">' + btns.order + '</div>';
+    h += '<div class="pr-c pr-c-name">' + label('name', t('pricing.pkg.name')) + input('name', 'text', p.name, ' maxlength="40" autocomplete="off"') + '</div>';
+    h += '<div class="pr-c pr-c-credits">' + label('credits', t('pricing.pkg.credits')) + input('credits', 'number', p.credits, ' min="1" step="1" inputmode="numeric"') + '</div>';
+    h += '<div class="pr-c pr-c-price">' + label('price', t('pricing.pkg.price', sym)) + input('price', 'number', p.price, ' min="0" step="any" inputmode="decimal"') + '</div>';
+    h += '<div class="pr-c pr-c-hl">' + label('highlight', t('pricing.pkg.highlight')) +
+      '<input type="checkbox" id="' + pid + 'highlight" data-pp="highlight" data-field="' + f + '.highlight"' + (p.highlight ? ' checked' : '') + ' /></div>';
+    h += '<div class="pr-c pr-c-note">' + label('note', t('pricing.pkg.note')) + input('note', 'text', p.note, ' maxlength="80" autocomplete="off"') + '</div>';
+    h += '<div class="pr-pv">' +
+      '<div class="pr-c pr-c-pv pr-c-punit"><span class="pr-label pr-label-l1" data-pk-label="unit"></span><span class="pr-pv-val" data-pk="unit">—</span></div>' +
+      '<div class="pr-c pr-c-pv pr-c-pdisc"><span class="pr-label pr-label-l1">' + escapeHtml(t('pricing.pkg.discount')) + '</span><span class="pr-pv-val" data-pk="disc">—</span></div>' +
+      '</div>';
+    h += '<div class="pr-c pr-c-del">' + btns.remove + '</div>';
+    return h + '</div>';
+  }
+
+  function renderPricingPackages() {
+    const box = $('pricingPackages');
+    if (!box || !pricing.draft) return;
+    const pkgs = Array.isArray(pricing.draft.packages) ? pricing.draft.packages : (pricing.draft.packages = []);
+    const sym = pricingSymbol();
+    let html = '<div class="pr-thead" aria-hidden="true"><span></span>' +
+      '<span>' + escapeHtml(t('pricing.pkg.name')) + '</span>' +
+      '<span>' + escapeHtml(t('pricing.pkg.credits')) + '</span>' +
+      '<span data-pk-head="price">' + escapeHtml(t('pricing.pkg.price', sym)) + '</span>' +
+      '<span class="pr-center">' + escapeHtml(t('pricing.pkg.highlight')) + '</span>' +
+      '<span>' + escapeHtml(t('pricing.pkg.note')) + '</span>' +
+      '<span class="pr-num" data-pk-label="unit"></span>' +
+      '<span class="pr-num">' + escapeHtml(t('pricing.pkg.discount')) + '</span><span></span></div>';
+    html += pkgs.length
+      ? pkgs.map((p, i) => pricingPackageRowHtml(p, i, pkgs.length, sym)).join('')
+      : '<div class="empty-state">' + escapeHtml(t('pricing.noPackages')) + '</div>';
+    box.innerHTML = html;
+    renderPricingPreviewCells();
+  }
+
+  // The preview answers for the book that was sent, row for row. A row is only
+  // trusted when the counts agree and the names match, so a late answer can
+  // never paint one model's price onto another.
+  function pricingPreviewModel(i) {
+    const p = pricing.preview;
+    const models = pricing.draft && pricing.draft.models;
+    if (!p || !Array.isArray(p.models) || !models || p.models.length !== models.length) return null;
+    const row = p.models[i];
+    return row && row.model === pricingText(models[i] && models[i].model) ? row : null;
+  }
+  function pricingPreviewPackage(i) {
+    const p = pricing.preview;
+    const pkgs = pricing.draft && pricing.draft.packages;
+    if (!p || !Array.isArray(p.packages) || !pkgs || p.packages.length !== pkgs.length) return null;
+    const row = p.packages[i];
+    return row && row.name === pricingText(pkgs[i] && pkgs[i].name) ? row : null;
+  }
+  function setPricingCell(el, text, title) {
+    if (!el) return;
+    el.textContent = text;
+    if (title) el.title = title;
+    else el.removeAttribute('title');
+  }
+
+  function renderPricingPreviewCells() {
+    const editor = $('pricingEditor');
+    if (!editor || !pricing.draft) return;
+    const sym = pricingSymbol();
+    const cur = (pricing.preview && pricing.preview.currency) || pricingText(pricing.draft.currency).toUpperCase();
+    const stale = pricing.previewPending || pricing.fieldErrors.length > 0;
+    qsa('[data-pv-label]', editor).forEach(el => { el.textContent = pricingPvLabel(el.dataset.pvLabel, sym); });
+    qsa('[data-pk-label="unit"]', editor).forEach(el => { el.textContent = t('pricing.pkg.unitPrice', sym); });
+    qsa('[data-pk-head="price"]', editor).forEach(el => { el.textContent = t('pricing.pkg.price', sym); });
+    qsa('#pricingModels [data-pm-row]', editor).forEach(rowEl => {
+      const row = pricingPreviewModel(Number(rowEl.dataset.pmRow));
+      const ppm = (row && row.pricePerMillion) || {};
+      const money = (v) => row ? [pricingMoney(v), pricingExact(v) + ' ' + cur] : ['—', ''];
+      const cells = {
+        in: money(ppm.input),
+        out: money(ppm.output),
+        turn: money(row && row.turnPrice),
+        credits: row ? [formatNum(row.turnCredits || 0), formatInt(row.turnCredits || 0)] : ['—', '']
+      };
+      PRICING_PV_KEYS.forEach(k => setPricingCell(rowEl.querySelector('[data-pv="' + k + '"]'), cells[k][0], cells[k][1]));
+      rowEl.classList.toggle('pr-row-stale', stale || !row);
+    });
+    qsa('#pricingPackages [data-pp-row]', editor).forEach(rowEl => {
+      const row = pricingPreviewPackage(Number(rowEl.dataset.ppRow));
+      setPricingCell(rowEl.querySelector('[data-pk="unit"]'), row ? pricingMoney(row.unitPrice) : '—', row ? pricingExact(row.unitPrice) + ' ' + cur : '');
+      const disc = row && row.discount > 0
+        ? '−' + Number(row.discount).toLocaleString(appLocale(), { style: 'percent', maximumFractionDigits: 1 })
+        : '—';
+      setPricingCell(rowEl.querySelector('[data-pk="disc"]'), disc, '');
+      rowEl.classList.toggle('pr-row-stale', stale || !row);
+    });
+  }
+
+  function renderPricingVersions() {
+    const box = $('pricingVersions');
+    if (!box) return;
+    const list = (pricing.versions || []).slice().sort((a, b) => (b.version || 0) - (a.version || 0));
+    if (!list.length) {
+      box.innerHTML = '<div class="empty-state">' + escapeHtml(t('pricing.noVersions')) + '</div>';
+      return;
+    }
+    const current = pricing.saved ? pricing.saved.version : 0;
+    box.innerHTML = list.map(v => {
+      const meta = [formatPricingTime(v.createdAt), v.author ? t('pricing.versionBy', v.author) : '', t('pricing.versionModels', v.models || 0)]
+        .filter(Boolean).join(' · ');
+      const num = Number(v.version) || 0;
+      const open = !!pricing.changesOpen[num];
+      const panelId = 'pricingChanges-' + num;
+      return '<div class="pr-version">' +
+        '<div class="pr-version-main">' +
+          '<div class="pr-version-title"><span>' + escapeHtml(t('pricing.versionLabel', v.version)) + '</span>' +
+            (v.version === current ? '<span class="ak-status ak-status-active">' + escapeHtml(t('pricing.versionCurrent')) + '</span>' : '') +
+            '<span class="ak-status ak-status-disabled">' + escapeHtml(t(v.published ? 'pricing.versionPublished' : 'pricing.versionDraft')) + '</span>' +
+          '</div>' +
+          '<div class="pr-version-meta">' + escapeHtml(meta) + '</div>' +
+          (v.note ? '<div class="pr-version-note">' + escapeHtml(v.note) + '</div>' : '') +
+        '</div>' +
+        '<div class="pr-version-actions">' +
+          '<button type="button" class="btn btn-outline btn-sm pr-chg-toggle" data-pricing-changes="' + num + '"' +
+            ' aria-expanded="' + (open ? 'true' : 'false') + '" aria-controls="' + panelId + '">' +
+            '<i class="fa-solid fa-chevron-down" aria-hidden="true"></i><span>' + escapeHtml(t('pricing.changes.view')) + '</span></button>' +
+          '<button type="button" class="btn btn-outline btn-sm" data-pricing-version="' + escapeAttr(v.version) + '">' +
+            '<i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i><span>' + escapeHtml(t('pricing.loadVersion')) + '</span></button>' +
+        '</div>' +
+        '<div class="pr-chg" id="' + panelId + '"' + (open ? '' : ' hidden') + '>' + (open ? pricingChangesPanelHtml(num) : '') + '</div>' +
+      '</div>';
+    }).join('');
+  }
+
+  // ----- What a saved version changed -----
+  //
+  // A version row opens the server's change list for it: every field that
+  // differs from the version before it (or from one the admin picks), and what a
+  // typical request costs per model on each side. Saved versions never change,
+  // so each answer is kept per version and comparison for the session.
+  const PRICING_CHANGE_SCOPES = [
+    ['book', 'pricing.general'],
+    ['model', 'pricing.models'],
+    ['package', 'pricing.packages']
+  ];
+  const PRICING_CHANGE_FIELDS = {
+    published: 'pricing.changes.field.published',
+    currency: 'pricing.currency',
+    unitName: 'pricing.unitName',
+    unitPrice: 'pricing.unitPrice',
+    displayName: 'pricing.col.displayName',
+    family: 'pricing.col.family',
+    multiplier: 'pricing.col.multiplier',
+    aliases: 'pricing.col.aliases',
+    visible: 'pricing.changes.field.visible',
+    badge: 'pricing.col.badge',
+    description: 'pricing.col.description',
+    credits: 'pricing.pkg.credits',
+    price: 'pricing.changes.field.price',
+    highlight: 'pricing.pkg.highlight',
+    note: 'pricing.pkg.note'
+  };
+  // Per-kind fields ("weights.cacheRead") read as their group, then the kind.
+  const PRICING_CHANGE_GROUPS = {
+    defaults: 'pricing.defaults',
+    typicalTurn: 'pricing.changes.field.typicalTurn',
+    weights: 'pricing.changes.field.weights'
+  };
+
+  function pricingChangesKey(v, against) {
+    return v + ':' + (against || '');
+  }
+  // The newest listed version below this one (0 when none is listed). The list
+  // holds only the newest versions, so the oldest row has no listed
+  // predecessor even when the server has one.
+  function pricingListedPrevVersion(v) {
+    let prev = 0;
+    (pricing.versions || []).forEach(x => {
+      const n = Number(x && x.version) || 0;
+      if (n < v && n > prev) prev = n;
+    });
+    return prev;
+  }
+  // The base of the server's default comparison, from its answer: undefined
+  // until that answer is here, null for the first version, else the base meta.
+  function pricingDefaultBase(v) {
+    const e = pricing.changes[pricingChangesKey(v, '')];
+    if (!e || e.state !== 'ok') return undefined;
+    const b = e.data.base;
+    return b && typeof b === 'object' ? b : null;
+  }
+  function pricingDefaultAgainstLabel(v) {
+    const base = pricingDefaultBase(v);
+    if (base === undefined) return t('pricing.changes.againstPrevAny');
+    return base ? t('pricing.changes.againstPrev', base.version) : t('pricing.changes.againstNone');
+  }
+
+  function pricingChangesPanelHtml(v) {
+    const against = String(pricing.changesAgainst[v] || '');
+    // The default option ("no against") is the server's own choice and is
+    // labelled from its answer. The version it stands for is not offered a
+    // second time: the server's base once known, else the listed predecessor,
+    // which is the same version whenever one is listed.
+    const known = pricingDefaultBase(v);
+    const skip = known === undefined ? pricingListedPrevVersion(v) : (known ? Number(known.version) || 0 : 0);
+    const others = (pricing.versions || []).map(x => Number(x && x.version) || 0)
+      .filter(n => n > 0 && n !== v && n !== skip).sort((a, b) => b - a);
+    let bar = '';
+    if (others.length) {
+      let opts = '<option value=""' + (against === '' ? ' selected' : '') + '>' + escapeHtml(pricingDefaultAgainstLabel(v)) + '</option>';
+      opts += others.map(n => '<option value="' + n + '"' + (String(n) === against ? ' selected' : '') + '>' +
+        escapeHtml(t('pricing.versionLabel', n)) + '</option>').join('');
+      const id = 'pricingAgainst-' + v;
+      bar = '<div class="pr-chg-bar"><label for="' + id + '">' + escapeHtml(t('pricing.changes.against')) + '</label>' +
+        '<select id="' + id + '" data-pricing-against="' + v + '">' + opts + '</select></div>';
+    }
+    const entry = pricing.changes[pricingChangesKey(v, against)];
+    const busy = !entry || entry.state === 'loading';
+    return bar + '<div class="pr-chg-body" data-pricing-changes-body="' + v + '" tabindex="-1" aria-busy="' + busy + '">' +
+      pricingChangesBodyHtml(v) + '</div>';
+  }
+
+  function pricingChangesBodyHtml(v) {
+    const entry = pricing.changes[pricingChangesKey(v, pricing.changesAgainst[v])];
+    const warn = text => '<p class="pr-chg-state" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>' +
+      '<span>' + escapeHtml(text) + '</span></p>';
+    if (!entry || entry.state === 'loading') {
+      return '<p class="pr-chg-state muted-text" role="status"><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>' +
+        '<span>' + escapeHtml(t('pricing.changes.loading')) + '</span></p>';
+    }
+    if (entry.state === 'notFound') return warn(t('pricing.changes.notFound'));
+    if (entry.state === 'unsupported') return warn(t('pricing.changes.notSupported'));
+    if (entry.state === 'error') {
+      return '<div class="pr-chg-error">' + warn(t('pricing.changes.loadFailed', entry.error)) +
+        '<button type="button" class="btn btn-outline btn-sm" data-pricing-changes-retry="' + v + '">' +
+        '<i class="fa-solid fa-rotate-right" aria-hidden="true"></i><span>' + escapeHtml(t('pricing.retry')) + '</span></button></div>';
+    }
+    return pricingChangesHtml(entry.data, v);
+  }
+
+  function pricingChangesHtml(d, v) {
+    const base = d.base && typeof d.base === 'object' ? d.base : null;
+    if (!base) return '<div class="empty-state pr-chg-empty">' + escapeHtml(t('pricing.changes.firstVersion')) + '</div>';
+    const meta = [formatPricingTime(base.createdAt), base.author ? t('pricing.versionBy', base.author) : '']
+      .filter(Boolean).join(' · ');
+    let h = '<div class="pr-chg-head">' +
+      '<span class="pr-chg-head-title">' + escapeHtml(t('pricing.changes.comparedWith', base.version)) + '</span>' +
+      (meta ? '<span class="pr-chg-head-meta">' + escapeHtml(meta) + '</span>' : '') +
+      (base.note ? '<span class="pr-chg-head-meta">' + escapeHtml(t('pricing.changes.baseNote', base.note)) + '</span>' : '') +
+      '</div>';
+    const changes = (Array.isArray(d.changes) ? d.changes : []).filter(c => c && typeof c === 'object');
+    if (!changes.length) {
+      return h + '<div class="empty-state pr-chg-empty">' + escapeHtml(t('pricing.changes.none', base.version)) + '</div>';
+    }
+    const turn = (Array.isArray(d.turnCost) ? d.turnCost : []).filter(r => r && typeof r === 'object');
+    const names = {};
+    turn.forEach(r => { if (r.model && r.displayName) names[r.model] = r.displayName; });
+    const cur = pricingChangeCurrencies(changes, turn);
+    h += pricingTurnCostHtml(turn, v, cur);
+    h += '<h4 class="pr-chg-title">' + escapeHtml(t('pricing.changes.details')) + '</h4>';
+    h += pricingChangeTablesHtml(changes, names, cur);
+    return h;
+  }
+
+  // The currency of each side, for money values in the change list: the book's
+  // own currency change when there is one, else the currency the server priced
+  // the turn costs in, else the saved book's.
+  function pricingChangeCurrencies(changes, turn) {
+    const fallback = (turn[0] && turn[0].currency) || (pricing.saved && pricing.saved.currency) || '';
+    const c = changes.find(x => x.scope === 'book' && x.field === 'currency' && x.kind === 'changed');
+    return { before: (c && c.before) || fallback, after: (c && c.after) || fallback, changed: !!c };
+  }
+  // A money amount as the page writes it. An amount too small for the page's
+  // two decimals keeps two significant digits rather than reading as zero.
+  function pricingMoneySmall(n) {
+    n = Number(n);
+    if (n !== 0 && Math.abs(n) < 0.005) return n.toLocaleString(appLocale(), { maximumSignificantDigits: 2 });
+    return pricingMoney(n);
+  }
+
+  function pricingKindBadge(kind) {
+    if (kind === 'added') return '<span class="ak-status ak-status-active">' + escapeHtml(t('pricing.changes.added')) + '</span>';
+    if (kind === 'removed') return '<span class="ak-status ak-status-exhausted">' + escapeHtml(t('pricing.changes.removed')) + '</span>';
+    return '';
+  }
+  // A model or package name, with the model id under its display name.
+  function pricingChangeNameHtml(key, name, kind) {
+    const shown = name && name !== key ? name : key;
+    return '<span class="pr-chg-name"><span class="pr-chg-model">' + escapeHtml(shown) + '</span>' + pricingKindBadge(kind) + '</span>' +
+      (shown !== key ? '<span class="pr-chg-key">' + escapeHtml(key) + '</span>' : '');
+  }
+
+  // Each side is priced in its own book's currency. A server without
+  // beforeCurrency/afterCurrency sends one `currency` (the newer side's); the
+  // older side then takes the old currency from the book's currency change.
+  function pricingTurnCostHtml(rows, v, cur) {
+    if (!rows.length) return '';
+    const titleId = 'pricingTurnTitle-' + v;
+    const price = (amount, credits, currency) => {
+      if (amount == null || !Number.isFinite(Number(amount))) return '<span class="muted-text">—</span>';
+      const credit = credits == null ? '' : t('pricing.changes.creditsTip', formatInt(credits));
+      return '<span>' + escapeHtml(pricingMoneySmall(amount) + ' ' + pricingCurrencySymbol(currency)) + '</span>' +
+        (credit ? '<span class="pr-chg-credits">' + escapeHtml(credit) + '</span>' : '');
+    };
+    const body = rows.map(r => {
+      const kind = r.beforePrice == null && r.afterPrice != null ? 'added' : (r.afterPrice == null && r.beforePrice != null ? 'removed' : '');
+      // Null on a side that has no price; absent only from an older server.
+      const has = k => Object.prototype.hasOwnProperty.call(r, k);
+      const beforeCur = has('beforeCurrency') ? r.beforeCurrency : (cur.changed ? cur.before : r.currency);
+      const afterCur = has('afterCurrency') ? r.afterCurrency : r.currency;
+      // The server leaves the change empty across currencies; say why.
+      const otherCurrency = r.beforePrice != null && r.afterPrice != null && r.deltaPct == null &&
+        pricingText(beforeCur).toUpperCase() !== pricingText(afterCur).toUpperCase();
+      return '<tr' + (Number(r.deltaPct) === 0 && r.deltaPct !== null ? ' class="pr-chg-same"' : '') + '>' +
+        '<th scope="row">' + pricingChangeNameHtml(String(r.model || ''), r.displayName, kind) + '</th>' +
+        '<td class="num">' + price(r.beforePrice, r.beforeCredits, beforeCur) + '</td>' +
+        '<td class="num">' + price(r.afterPrice, r.afterCredits, afterCur) + '</td>' +
+        '<td class="num">' + (otherCurrency
+          ? '<span class="pr-delta pr-delta-same">' + escapeHtml(t('pricing.changes.otherCurrency')) + '</span>'
+          : pricingDeltaHtml(r.deltaPct)) + '</td></tr>';
+    }).join('');
+    return '<h4 class="pr-chg-title" id="' + titleId + '">' + escapeHtml(t('pricing.changes.turnTitle')) + '</h4>' +
+      '<p class="pr-group-hint">' + escapeHtml(t('pricing.changes.turnHint')) + '</p>' +
+      '<div class="pr-chg-scroll"><table class="pr-chg-table pr-chg-turn" aria-labelledby="' + titleId + '"><thead><tr>' +
+        '<th scope="col">' + escapeHtml(t('pricing.col.model')) + '</th>' +
+        '<th scope="col" class="num">' + escapeHtml(t('pricing.changes.colBefore')) + '</th>' +
+        '<th scope="col" class="num">' + escapeHtml(t('pricing.changes.colAfter')) + '</th>' +
+        '<th scope="col" class="num">' + escapeHtml(t('pricing.changes.colDelta')) + '</th>' +
+      '</tr></thead><tbody>' + body + '</tbody></table></div>';
+  }
+
+  // The direction is spelled out with an arrow, a sign and hidden text, so it
+  // does not depend on the red/green alone.
+  function pricingDeltaHtml(pct) {
+    if (pct == null || !Number.isFinite(Number(pct))) return '<span class="muted-text">—</span>';
+    pct = Number(pct);
+    if (pct === 0) return '<span class="pr-delta pr-delta-same">' + escapeHtml(t('pricing.changes.same')) + '</span>';
+    const up = pct > 0;
+    const text = (pct / 100).toLocaleString(appLocale(), { style: 'percent', maximumFractionDigits: 2, signDisplay: 'always' });
+    return '<span class="pr-delta ' + (up ? 'pr-delta-up' : 'pr-delta-down') + '">' +
+      '<i class="fa-solid ' + (up ? 'fa-arrow-up' : 'fa-arrow-down') + '" aria-hidden="true"></i>' +
+      '<span class="sr-only">' + escapeHtml(t(up ? 'pricing.changes.up' : 'pricing.changes.down')) + ' </span>' +
+      escapeHtml(text) + '</span>';
+  }
+
+  function pricingChangeTablesHtml(changes, names, cur) {
+    const head = '<thead><tr><th scope="col">' + escapeHtml(t('pricing.changes.colField')) + '</th>' +
+      '<th scope="col">' + escapeHtml(t('pricing.changes.colBefore')) + '</th>' +
+      '<th scope="col">' + escapeHtml(t('pricing.changes.colAfter')) + '</th></tr></thead>';
+    const row = c => {
+      const pair = pricingChangePairHtml(c.field, c.before, c.after, cur);
+      return '<tr><th scope="row">' + escapeHtml(pricingChangeFieldLabel(c.field)) + '</th>' +
+        '<td>' + pair[0] + '</td><td>' + pair[1] + '</td></tr>';
+    };
+    return PRICING_CHANGE_SCOPES.map(([scope, titleKey]) => {
+      const rows = changes.filter(c => c.scope === scope);
+      if (!rows.length) return '';
+      // One group per model or package, in the order the server listed them.
+      const order = [];
+      const byKey = {};
+      rows.forEach(c => {
+        const k = String(c.key || '');
+        if (!byKey[k]) { byKey[k] = []; order.push(k); }
+        byKey[k].push(c);
+      });
+      const body = order.map(k => {
+        const list = byKey[k];
+        const fields = list.filter(c => c.kind === 'changed').map(row).join('');
+        if (scope === 'book') return '<tbody>' + fields + '</tbody>';
+        const whole = list.find(c => c.kind === 'added' || c.kind === 'removed');
+        return '<tbody><tr class="pr-chg-group"><th scope="rowgroup" colspan="3">' +
+          pricingChangeNameHtml(k, scope === 'model' ? names[k] : '', whole ? whole.kind : '') + '</th></tr>' + fields + '</tbody>';
+      }).join('');
+      return '<div class="pr-chg-scroll"><table class="pr-chg-table pr-chg-fields"><caption>' + escapeHtml(t(titleKey)) + '</caption>' +
+        head + body + '</table></div>';
+    }).join('');
+  }
+
+  function pricingChangeFieldLabel(path) {
+    path = String(path || '');
+    if (PRICING_CHANGE_FIELDS[path]) return t(PRICING_CHANGE_FIELDS[path]);
+    const dot = path.indexOf('.');
+    const group = dot > 0 ? PRICING_CHANGE_GROUPS[path.slice(0, dot)] : '';
+    const kind = path.slice(dot + 1);
+    if (group && PRICING_KINDS.includes(kind)) return t(group) + ' · ' + t('pricing.kind.' + kind);
+    return path;
+  }
+
+  // Values read the way the editor shows them: yes/no, lists joined, money with
+  // the currency (two decimals), token and credit counts in full, and
+  // multipliers and weights with up to ten decimals. `digits` asks for more
+  // decimals than that, for a pair that would otherwise read the same.
+  function pricingChangeValueHtml(field, v, currency, digits) {
+    const empty = '<span class="muted-text">' + escapeHtml(t('pricing.changes.empty')) + '</span>';
+    if (v == null) return '<span class="muted-text">—</span>';
+    if (typeof v === 'boolean') return escapeHtml(t(v ? 'pricing.changes.yes' : 'pricing.changes.no'));
+    if (Array.isArray(v)) return v.length ? escapeHtml(v.map(x => String(x == null ? '' : x)).join(', ')) : empty;
+    if (typeof v === 'number') {
+      if (!Number.isFinite(v)) return escapeHtml(String(v));
+      const num = d => v.toLocaleString(appLocale(), { maximumFractionDigits: Math.max(d, digits || 0) });
+      if (field === 'unitPrice' || field === 'price') return escapeHtml(num(2) + ' ' + pricingCurrencySymbol(currency));
+      if (field === 'credits' || String(field).startsWith('typicalTurn.')) return escapeHtml(digits ? num(0) : formatInt(v));
+      return escapeHtml(num(10));
+    }
+    const s = String(v);
+    return s ? escapeHtml(s) : empty;
+  }
+  // The before and after cells of a changed row. Two different numbers that
+  // round to the same text get more decimals until they differ.
+  function pricingChangePairHtml(field, before, after, cur) {
+    let pair = [pricingChangeValueHtml(field, before, cur.before), pricingChangeValueHtml(field, after, cur.after)];
+    if (typeof before === 'number' && typeof after === 'number' && before !== after) {
+      for (let d = 3; d <= 20 && pair[0] === pair[1]; d++) {
+        pair = [pricingChangeValueHtml(field, before, cur.before, d), pricingChangeValueHtml(field, after, cur.after, d)];
+      }
+    }
+    return pair;
+  }
+
+  function renderPricingChangesBody(v) {
+    if (!pricing.changesOpen[v]) return;
+    const body = document.querySelector('#pricingVersions [data-pricing-changes-body="' + v + '"]');
+    if (!body) return;
+    const entry = pricing.changes[pricingChangesKey(v, pricing.changesAgainst[v])];
+    body.setAttribute('aria-busy', String(!entry || entry.state === 'loading'));
+    body.innerHTML = pricingChangesBodyHtml(v);
+    const sel = $('pricingAgainst-' + v);
+    const def = sel && sel.querySelector('option[value=""]');
+    const label = pricingDefaultAgainstLabel(v);
+    if (def && def.textContent !== label) {
+      def.textContent = label;
+      renderCustomSelectOptions(sel);
+      syncCustomSelect(sel);
+    }
+  }
+
+  function togglePricingChanges(v) {
+    if (!(v > 0)) return;
+    const open = !pricing.changesOpen[v];
+    if (open) pricing.changesOpen[v] = true;
+    else delete pricing.changesOpen[v];
+    const btn = document.querySelector('#pricingVersions [data-pricing-changes="' + v + '"]');
+    if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    const panel = $('pricingChanges-' + v);
+    if (!panel) return;
+    panel.hidden = !open;
+    panel.innerHTML = open ? pricingChangesPanelHtml(v) : '';
+    if (open) loadPricingChanges(v, false);
+  }
+
+  // Fetches the change list for the version and its current comparison, unless
+  // that answer is already here. A failed answer is fetched again next time.
+  async function loadPricingChanges(v, force) {
+    const against = String(pricing.changesAgainst[v] || '');
+    const key = pricingChangesKey(v, against);
+    const have = pricing.changes[key];
+    if (have && have.state === 'loading') return;
+    if (have && have.state !== 'error' && !force) { renderPricingChangesBody(v); return; }
+    pricing.changes[key] = { state: 'loading' };
+    renderPricingChangesBody(v);
+    let entry;
+    try {
+      const res = await api('/pricing/versions/' + encodeURIComponent(v) + '/changes' +
+        (against ? '?against=' + encodeURIComponent(against) : ''));
+      const d = await res.json().catch(() => null);
+      if (res.status === 404 || res.status === 405) {
+        // The store's own 404 names the code; any other 404 is a server that
+        // predates the endpoint.
+        entry = { state: d && d.code === 'version_not_found' ? 'notFound' : 'unsupported' };
+      } else if (!res.ok) {
+        throw new Error((d && d.error) || ('HTTP ' + res.status));
+      } else if (!d || !d.version || typeof d.version !== 'object' || !Array.isArray(d.changes)) {
+        throw new Error(t('pricing.badResponse'));
+      } else {
+        entry = { state: 'ok', data: d };
+      }
+    } catch (e) {
+      entry = { state: 'error', error: (e && e.message) || t('common.unknownError') };
+    }
+    pricing.changes[key] = entry;
+    renderPricingChangesBody(v);
+  }
+
+  // A 400 names fields like "models[3].multiplier". The closest element that
+  // carries that path (or a parent of it, for "models[3].aliases[1]" or a whole
+  // weight group) gets the red border and the server's message beside it.
+  function pricingFieldTarget(field) {
+    const root = $('pricingEditor');
+    let f = String(field || '');
+    while (root && f) {
+      const el = root.querySelector('[data-field="' + cssEscape(f) + '"]');
+      if (el) return el;
+      const cut = f.search(/(\[\d+\]|\.[^.[\]]+)$/);
+      if (cut <= 0) break;
+      f = f.slice(0, cut);
+    }
+    return null;
+  }
+  // The server sends a stable code plus positional args for each field error;
+  // translate it when the locale knows the code, else show the English message.
+  function pricingFieldMessage(fe) {
+    if (!fe) return '';
+    if (fe.code) {
+      const key = 'pricing.validation.' + fe.code;
+      const text = t(key, ...(Array.isArray(fe.args) ? fe.args.map(a => typeof a === 'number' ? formatPricingArg(a) : String(a)) : []));
+      if (text !== key) return text;
+    }
+    return fe.message || '';
+  }
+  function formatPricingArg(n) {
+    try { return new Intl.NumberFormat(currentLang === 'vi' ? 'vi-VN' : currentLang === 'zh' ? 'zh-CN' : 'en-US').format(n); } catch (_) { return String(n); }
+  }
+  function applyPricingFieldErrors(focusFirst) {
+    const root = $('pricingEditor');
+    const box = $('pricingErrors');
+    if (!root || !box) return;
+    qsa('.pr-field-error', root).forEach(el => el.remove());
+    qsa('.is-invalid', root).forEach(el => { el.classList.remove('is-invalid'); el.removeAttribute('aria-invalid'); });
+    const errs = Array.isArray(pricing.fieldErrors) ? pricing.fieldErrors : [];
+    if (!errs.length) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+    let first = null;
+    const unplaced = [];
+    errs.forEach(fe => {
+      const el = pricingFieldTarget(fe && fe.field);
+      if (!el) { unplaced.push(fe); return; }
+      const msg = document.createElement('div');
+      msg.className = 'pr-field-error';
+      msg.textContent = pricingFieldMessage(fe);
+      el.classList.add('is-invalid');
+      if (el.matches('input, textarea, select')) {
+        el.setAttribute('aria-invalid', 'true');
+        (el.closest('.pr-wt, .pr-c, .form-group') || el.parentElement).appendChild(msg);
+      } else {
+        el.appendChild(msg);
+      }
+      if (!first) first = el;
+    });
+    box.innerHTML = '<div>' + escapeHtml(t('pricing.invalid', errs.length)) + '</div>' +
+      (unplaced.length ? '<ul>' + unplaced.map(fe => '<li><code>' + escapeHtml((fe && fe.field) || '') + '</code> ' + escapeHtml(pricingFieldMessage(fe)) + '</li>').join('') + '</ul>' : '');
+    box.classList.remove('hidden');
+    if (focusFirst && first) {
+      first.scrollIntoView({ block: 'center', behavior: 'auto' });
+      if (first.matches('input, textarea, select')) first.focus({ preventScroll: true });
+    }
+  }
+
+  function schedulePricingPreview() {
+    clearTimeout(pricing.previewTimer);
+    pricing.previewSeq++;
+    pricing.previewPending = true;
+    renderPricingPreviewCells();
+    renderPricingPreviewState();
+    pricing.previewTimer = setTimeout(runPricingPreview, PRICING_PREVIEW_DELAY_MS);
+  }
+  async function runPricingPreview() {
+    if (!pricing.draft) return;
+    const seq = ++pricing.previewSeq;
+    let res = null;
+    let d = null;
+    let failure = '';
+    try {
+      res = await api('/pricing/preview', { method: 'POST', body: JSON.stringify({ book: pricingCanonical(pricing.draft) }) });
+      d = await res.json().catch(() => null);
+    } catch (e) {
+      failure = (e && e.message) || t('common.unknownError');
+    }
+    if (seq !== pricing.previewSeq) return;
+    pricing.previewPending = false;
+    if (failure) {
+      pricing.previewError = failure;
+    } else if (res.ok && d && Array.isArray(d.models)) {
+      pricing.preview = d;
+      pricing.previewError = '';
+      pricing.fieldErrors = [];
+    } else if ((res.status === 400 || res.status === 413) && d && Array.isArray(d.fields) && d.fields.length) {
+      pricing.previewError = '';
+      pricing.fieldErrors = d.fields;
+    } else {
+      pricing.previewError = (d && d.error) || ('HTTP ' + res.status);
+    }
+    renderPricingPreviewCells();
+    applyPricingFieldErrors(false);
+    renderPricingPreviewState();
+  }
+
+  // Every edit lands here. `structural` re-renders the row lists (add, remove,
+  // reorder, own weights on/off); field indices may have moved, so old field
+  // errors are dropped until the next preview names them again.
+  function pricingChanged(structural) {
+    if (structural) {
+      pricing.fieldErrors = [];
+      renderPricingModels();
+      renderPricingPackages();
+      applyPricingFieldErrors(false);
+    }
+    renderPricingUnpriced();
+    renderPricingHead();
+    schedulePricingPreview();
+  }
+
+  function onPricingGeneralInput(e) {
+    const el = e.target.closest('[data-pg]');
+    if (!el || !pricing.draft) return;
+    const d = pricing.draft;
+    const path = el.dataset.pg;
+    if (path === 'currency') d.currency = el.value.toUpperCase();
+    else if (path === 'unitName') d.unitName = el.value;
+    else if (path === 'unitPrice') d.unitPrice = pricingNumber(el.value);
+    else {
+      const dot = path.indexOf('.');
+      const group = path.slice(0, dot);
+      const kind = path.slice(dot + 1);
+      d[group] = d[group] || {};
+      d[group][kind] = group === 'typicalTurn' ? pricingInt(el.value) : pricingNumber(el.value);
+    }
+    pricingChanged(false);
+  }
+
+  function onPricingModelEdit(e) {
+    const el = e.target.closest('[data-pm]');
+    if (!el || !pricing.draft) return;
+    // Checkboxes report on change, text on input; each event is handled once.
+    if ((el.type === 'checkbox') !== (e.type === 'change')) return;
+    const rowEl = el.closest('[data-pm-row]');
+    const i = rowEl ? Number(rowEl.dataset.pmRow) : -1;
+    const m = pricing.draft.models[i];
+    if (!m) return;
+    const key = el.dataset.pm;
+    if (key === 'ownWeights') {
+      m.weights = el.checked ? pricingPerKind(pricing.draft.defaults, pricingNumber) : null;
+      pricingChanged(true);
+      const again = $('pm-' + i + '-ownWeights');
+      if (again) again.focus({ preventScroll: true });
+      return;
+    }
+    if (key === 'visible') m.visible = el.checked;
+    else if (key === 'aliases') m.aliases = pricingSplitAliases(el.value);
+    else if (key === 'multiplier') m.multiplier = pricingNumber(el.value);
+    else if (key.indexOf('w.') === 0) {
+      m.weights = m.weights || pricingPerKind(null, pricingNumber);
+      m.weights[key.slice(2)] = pricingNumber(el.value);
+    } else m[key] = el.value;
+    pricingChanged(false);
+  }
+
+  function onPricingPackageEdit(e) {
+    const el = e.target.closest('[data-pp]');
+    if (!el || !pricing.draft) return;
+    if ((el.type === 'checkbox') !== (e.type === 'change')) return;
+    const rowEl = el.closest('[data-pp-row]');
+    const p = pricing.draft.packages[rowEl ? Number(rowEl.dataset.ppRow) : -1];
+    if (!p) return;
+    const key = el.dataset.pp;
+    if (key === 'highlight') p.highlight = el.checked;
+    else if (key === 'credits') p.credits = pricingInt(el.value);
+    else if (key === 'price') p.price = pricingNumber(el.value);
+    else p[key] = el.value;
+    pricingChanged(false);
+  }
+
+  // Move, remove: the list is re-rendered, so focus follows the row to where it
+  // went (or to its neighbour) instead of falling back to the page.
+  function onPricingRowAction(e, kind) {
+    const btn = e.target.closest('[data-' + kind + '-act]');
+    if (!btn || !pricing.draft) return;
+    const rowEl = btn.closest('[data-' + kind + '-row]');
+    const list = kind === 'pm' ? pricing.draft.models : pricing.draft.packages;
+    const i = rowEl ? Number(rowEl.dataset[kind + 'Row']) : -1;
+    if (!list || i < 0 || i >= list.length) return;
+    const act = btn.dataset[kind + 'Act'];
+    let focusId = '';
+    if (act === 'up' && i > 0) {
+      [list[i - 1], list[i]] = [list[i], list[i - 1]];
+      focusId = kind + '-' + (i - 1) + '-' + (i - 1 === 0 ? 'down' : 'up');
+    } else if (act === 'down' && i < list.length - 1) {
+      [list[i + 1], list[i]] = [list[i], list[i + 1]];
+      focusId = kind + '-' + (i + 1) + '-' + (i + 1 === list.length - 1 ? 'up' : 'down');
+    } else if (act === 'remove') {
+      list.splice(i, 1);
+      focusId = list.length ? kind + '-' + Math.min(i, list.length - 1) + '-remove' : (kind === 'pm' ? 'pricingAddModelBtn' : 'pricingAddPackageBtn');
+    } else {
+      return;
+    }
+    pricingChanged(true);
+    const next = $(focusId);
+    if (next) next.focus({ preventScroll: false });
+  }
+
+  function addPricingModel() {
+    if (!pricing.draft) return;
+    pricing.draft.models.push({ model: '', aliases: [], displayName: '', family: '', multiplier: 1, visible: true, badge: '', description: '' });
+    pricingChanged(true);
+    const i = pricing.draft.models.length - 1;
+    const el = $('pm-' + i + '-model');
+    if (el) { el.scrollIntoView({ block: 'center', behavior: 'auto' }); el.focus({ preventScroll: true }); }
+  }
+  function addPricingUnpriced() {
+    if (!pricing.draft) return;
+    const names = pricingUnpricedRouteModels();
+    if (!names.length) return;
+    names.forEach(name => pricing.draft.models.push({ model: name, aliases: [], displayName: '', family: '', multiplier: 1, visible: false, badge: '', description: '' }));
+    pricingChanged(true);
+    toast(t('pricing.addedUnpriced', names.length), 'success');
+    const el = $('pm-' + (pricing.draft.models.length - names.length) + '-model');
+    if (el) el.scrollIntoView({ block: 'center', behavior: 'auto' });
+  }
+  function addPricingPackage() {
+    if (!pricing.draft) return;
+    pricing.draft.packages.push({ name: '', credits: null, price: null, highlight: false, note: '' });
+    pricingChanged(true);
+    const el = $('pp-' + (pricing.draft.packages.length - 1) + '-name');
+    if (el) { el.scrollIntoView({ block: 'center', behavior: 'auto' }); el.focus({ preventScroll: true }); }
+  }
+
+  async function loadPricingVersion(version) {
+    if (!pricing.draft) return;
+    if (pricingIsDirty()) {
+      const ok = await confirmAction(t('pricing.loadVersionConfirm', version), {
+        title: t('pricing.loadVersion'), confirmText: t('pricing.loadVersion'), variant: 'danger'
+      });
+      if (!ok) return;
+    }
+    try {
+      const res = await api('/pricing/versions/' + encodeURIComponent(version));
+      const d = await res.json().catch(() => null);
+      if (!res.ok || !d || !d.book) throw new Error((d && d.error) || ('HTTP ' + res.status));
+      clearTimeout(pricing.previewTimer);
+      // Loading old content must not silently change whether /pricing is live:
+      // the publish switch stays as it is in the editor, and the admin flips it
+      // deliberately if they want to.
+      const keepPublished = !!pricing.draft.published;
+      pricing.draft = pricingClone(d.book);
+      pricing.draft.published = keepPublished;
+      pricing.forceDirty = true;
+      pricing.fieldErrors = [];
+      pricing.previewError = '';
+      renderPricing();
+      schedulePricingPreview();
+      toast(t('pricing.versionLoaded', version), 'success');
+      const head = document.querySelector('#pricingEditor .pr-head');
+      if (head) head.scrollIntoView({ block: 'start', behavior: 'auto' });
+    } catch (e) {
+      toast(t('pricing.versionLoadFailed', version, (e && e.message) || t('common.unknownError')), 'error');
+    }
+  }
+
+  function openPricingSave() {
+    if (!pricingIsDirty() || pricing.saving) return;
+    const note = $('pricingSaveNote');
+    if (note) note.value = '';
+    const ok = $('pricingSaveConfirm');
+    if (ok) ok.disabled = false;
+    openDialog('pricingSaveModal');
+    if (note) setTimeout(() => note.focus({ preventScroll: true }), 0);
+  }
+  function closePricingSave() {
+    closeDialog('pricingSaveModal');
+  }
+  async function submitPricingSave() {
+    if (pricing.saving || !pricing.draft) return;
+    pricing.saving = true;
+    const confirmBtn = $('pricingSaveConfirm');
+    if (confirmBtn) confirmBtn.disabled = true;
+    renderPricingHead();
+    const note = $('pricingSaveNote') ? $('pricingSaveNote').value.trim() : '';
+    try {
+      const res = await api('/pricing', { method: 'PUT', body: JSON.stringify({ book: pricingCanonical(pricing.draft), note: note }) });
+      const d = await res.json().catch(() => null);
+      if ((res.status === 400 || res.status === 413) && d && Array.isArray(d.fields) && d.fields.length) {
+        closePricingSave();
+        pricing.fieldErrors = d.fields;
+        renderPricingPreviewCells();
+        applyPricingFieldErrors(true);
+        toast(t('pricing.invalid', d.fields.length), 'error');
+        return;
+      }
+      if (!res.ok || !d || !d.book) throw new Error((d && d.error) || ('HTTP ' + res.status));
+      closePricingSave();
+      applyPricingSaved(d.book, d.preview);
+      renderPricing();
+      if (d.preview) rememberApiKeyPricing(d.preview);
+      else schedulePricingPreview();
+      toast(t('pricing.saved', d.book.version), 'success');
+      refreshPricingVersions();
+    } catch (e) {
+      toast(t('pricing.saveFailed', (e && e.message) || t('common.unknownError')), 'error');
+    } finally {
+      pricing.saving = false;
+      if (confirmBtn) confirmBtn.disabled = false;
+      renderPricingHead();
+    }
+  }
+
+  async function discardPricing() {
+    if (!pricingIsDirty()) return;
+    const ok = await confirmAction(t('pricing.discardConfirm'), {
+      title: t('pricing.discard'), confirmText: t('pricing.discard'), variant: 'danger'
+    });
+    if (!ok) return;
+    resetPricingDraft();
+    renderPricing();
+  }
+
+  // Leaving the page with unsaved edits asks first. The hash has already moved
+  // by the time the router hears of it, so it is put back while the question
+  // is open; "leave" drops the edits and navigates for real.
+  async function guardPricingLeave(route) {
+    history.replaceState(null, '', '#/' + PRICING_ROUTE_ID);
+    setSidebar(false);
+    if (pricingLeavePending) return;
+    pricingLeavePending = true;
+    const ok = await confirmAction(t('pricing.leaveConfirm'), {
+      title: t('pricing.leaveTitle'), confirmText: t('pricing.leaveDiscard'), variant: 'danger'
+    });
+    pricingLeavePending = false;
+    if (!ok) return;
+    resetPricingDraft();
+    renderPricing();
+    navigate(route.id);
+  }
+
+  function bindPricingEvents() {
+    const editor = $('pricingEditor');
+    if (editor) {
+      editor.addEventListener('input', e => {
+        if (e.target.closest('[data-pg]')) onPricingGeneralInput(e);
+      });
+    }
+    const models = $('pricingModels');
+    if (models) {
+      models.addEventListener('input', onPricingModelEdit);
+      models.addEventListener('change', onPricingModelEdit);
+      models.addEventListener('click', e => onPricingRowAction(e, 'pm'));
+    }
+    const pkgs = $('pricingPackages');
+    if (pkgs) {
+      pkgs.addEventListener('input', onPricingPackageEdit);
+      pkgs.addEventListener('change', onPricingPackageEdit);
+      pkgs.addEventListener('click', e => onPricingRowAction(e, 'pp'));
+    }
+    const versions = $('pricingVersions');
+    if (versions) {
+      versions.addEventListener('click', e => {
+        const toggle = e.target.closest('[data-pricing-changes]');
+        if (toggle) { togglePricingChanges(Number(toggle.dataset.pricingChanges)); return; }
+        const retry = e.target.closest('[data-pricing-changes-retry]');
+        if (retry) {
+          const v = Number(retry.dataset.pricingChangesRetry);
+          loadPricingChanges(v, true);
+          // The button is gone once the panel shows "loading"; keep focus in it.
+          const body = versions.querySelector('[data-pricing-changes-body="' + v + '"]');
+          if (body) body.focus({ preventScroll: true });
+          return;
+        }
+        const btn = e.target.closest('[data-pricing-version]');
+        if (btn) loadPricingVersion(btn.dataset.pricingVersion);
+      });
+      versions.addEventListener('change', e => {
+        const sel = e.target.closest('[data-pricing-against]');
+        if (!sel) return;
+        const v = Number(sel.dataset.pricingAgainst);
+        pricing.changesAgainst[v] = sel.value;
+        loadPricingChanges(v, false);
+      });
+    }
+    const pub = $('pricingPublished');
+    if (pub) pub.addEventListener('change', () => {
+      if (!pricing.draft) return;
+      pricing.draft.published = pub.checked;
+      pricingChanged(false);
+    });
+    const on = (id, fn) => { const el = $(id); if (el) el.addEventListener('click', fn); };
+    on('pricingRetryBtn', () => loadPricing());
+    on('pricingAddModelBtn', addPricingModel);
+    on('pricingAddUnpricedBtn', addPricingUnpriced);
+    on('pricingAddPackageBtn', addPricingPackage);
+    on('pricingSaveBtn', openPricingSave);
+    on('pricingDiscardBtn', discardPricing);
+    on('pricingSaveConfirm', submitPricingSave);
+    on('pricingSaveCancel', closePricingSave);
+    on('pricingSaveClose', closePricingSave);
+    const note = $('pricingSaveNote');
+    if (note) note.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submitPricingSave(); }
+    });
+    bindDialogBackdropClose('pricingSaveModal', closePricingSave);
+    // A reload or a closed tab loses the draft too; the browser asks for us.
+    window.addEventListener('beforeunload', e => {
+      if (!pricingIsDirty()) return;
+      e.preventDefault();
+      e.returnValue = '';
+    });
   }
 
   // ==================== Upstream forwarding ====================
@@ -13462,7 +14822,8 @@
     },
     { id: 'settings', labelKey: 'tabs.settings', icon: 'fa-sliders', panel: 'tabSettings', key: 's' },
     { id: 'api', labelKey: 'tabs.api', icon: 'fa-plug', panel: 'tabApi', key: 'i' },
-    { id: 'apikeys', labelKey: 'tabs.apikeys', icon: 'fa-key', panel: 'tabApikeys', key: 'k', enter: () => loadApiKeys() },
+    { id: 'apikeys', labelKey: 'tabs.apikeys', icon: 'fa-key', panel: 'tabApikeys', key: 'k', enter: () => { loadApiKeys(); ensureApiKeyPricing(); } },
+    { id: 'pricing', labelKey: 'tabs.pricing', icon: 'fa-tags', panel: 'tabPricing', key: 'b', enter: () => loadPricing() },
     {
       id: 'forwarding', labelKey: 'tabs.forwarding', icon: 'fa-diagram-project', children: [
         // The pool list carries per-provider counters, so it needs the stats
@@ -13628,6 +14989,7 @@
     // Re-selecting the open view must not scroll it: on mobile the row that was
     // just tapped is the one already showing.
     if (activeRoute && activeRoute.id === route.id) { setSidebar(false); return; }
+    if (activeRoute && activeRoute.id === PRICING_ROUTE_ID && pricingIsDirty()) { guardPricingLeave(route); return; }
     rememberRouteScroll(activeRoute);
     // What "g g" comes back to. Recorded here rather than from the URL so it
     // survives a replaceState, and only when the view really changed.
@@ -14309,6 +15671,7 @@
     $('proxyImportBtn').addEventListener('click', importProxies);
     $('resetStatsBtn').addEventListener('click', resetStats);
     bindApiKeyEvents();
+    bindPricingEvents();
     bindUpstreamEvents();
   }
 

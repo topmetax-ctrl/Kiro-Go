@@ -1,6 +1,8 @@
 package apikey
 
 import (
+	"database/sql"
+	"fmt"
 	"strings"
 	"time"
 
@@ -9,11 +11,22 @@ import (
 
 const importStateID = "config_api_keys"
 
-// ImportLegacy copies config.json keys into SQLite. It is idempotent: existing
-// IDs are left untouched (live usage wins). Secrets are hashed; plaintext is
-// not stored.
+// ImportLegacy copies config.json keys into SQLite once. After the first
+// import import_state records it as done, and later calls import nothing: the
+// store is the source of truth from then on, so a key the administrator
+// deleted is never brought back from the config mirror. Within the one import,
+// existing IDs are left untouched (live usage wins). Secrets are hashed;
+// plaintext is not stored.
 func (s *Service) ImportLegacy(entries []LegacyKey) (ImportResult, error) {
 	var res ImportResult
+	var done int
+	err := s.db.QueryRow(`SELECT done FROM import_state WHERE id=?`, importStateID).Scan(&done)
+	if err != nil && err != sql.ErrNoRows {
+		return res, fmt.Errorf("read import state: %w", err)
+	}
+	if done == 1 {
+		return res, nil
+	}
 	now := s.now().UTC()
 	for _, e := range entries {
 		secret := strings.TrimSpace(e.Key)

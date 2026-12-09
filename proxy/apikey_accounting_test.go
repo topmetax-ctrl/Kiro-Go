@@ -170,10 +170,11 @@ func TestApiKeyLeasePanicSettlement(t *testing.T) {
 
 func TestApiKeyLeaseSettleExactlyOnce(t *testing.T) {
 	env := newReservationEnv(t, 5)
-	if _, err := env.svc.Authenticate(env.secret, true); err != nil {
+	_, held, err := env.svc.Admit(env.secret)
+	if err != nil {
 		t.Fatal(err)
 	}
-	lease := &apiKeyLease{keyID: env.rec.Key.ID, endpoint: "claude", start: time.Now()}
+	lease := &apiKeyLease{keyID: env.rec.Key.ID, endpoint: "claude", start: time.Now(), held: held}
 	ctx := context.WithValue(context.Background(), apiKeyLeaseContextKey{}, lease)
 	noteAPIKeyOutcome(ctx, apikey.CommitInput{Outcome: apikey.OutcomeSuccess, InputTokens: 7, OutputTokens: 3, RequestID: "once"})
 	var wg sync.WaitGroup
@@ -200,10 +201,11 @@ func TestApiKeyLeaseSettleExactlyOnce(t *testing.T) {
 func TestAccounting_UnsettledReservationIncrementsCounter(t *testing.T) {
 	env := newReservationEnv(t, 1)
 	before := apikey.UnsettledReservations()
-	if _, err := env.svc.Authenticate(env.secret, true); err != nil {
+	_, held, err := env.svc.Admit(env.secret)
+	if err != nil {
 		t.Fatal(err)
 	}
-	lease := &apiKeyLease{keyID: env.rec.Key.ID, endpoint: "claude", start: time.Now()}
+	lease := &apiKeyLease{keyID: env.rec.Key.ID, endpoint: "claude", start: time.Now(), held: held}
 	ctx := context.WithValue(context.Background(), apiKeyLeaseContextKey{}, lease)
 	env.h.settleAPIKeyLease(ctx)
 	if apikey.UnsettledReservations() != before+1 {

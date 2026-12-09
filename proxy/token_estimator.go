@@ -6,40 +6,47 @@ import (
 )
 
 func estimateApproxTokens(text string) int {
-	if text == "" {
-		return 0
-	}
+	var c approxTokenCounter
+	c.add(text)
+	return c.tokens()
+}
 
-	runes := []rune(text)
-	length := len(runes)
-	if length == 0 {
-		return 0
-	}
-	if length < 5 {
-		return max(1, int(math.Ceil(float64(length)/3.0)))
-	}
+// approxTokenCounter is estimateApproxTokens fed in pieces: adding the parts
+// of a text one by one gives the same estimate as the whole text at once, so a
+// stream's deltas can be counted as they pass without keeping them.
+type approxTokenCounter struct {
+	runes, regularASCII, digits, symbols, nonASCII int
+}
 
-	var regularAscii, digits, symbols, nonASCII int
-	for _, r := range runes {
+func (c *approxTokenCounter) add(text string) {
+	for _, r := range text {
+		c.runes++
 		switch {
 		case r >= 0x80:
-			nonASCII++
+			c.nonASCII++
 		case r >= '0' && r <= '9':
-			digits++
+			c.digits++
 		case (r >= '!' && r <= '/') || (r >= ':' && r <= '@') || (r >= '[' && r <= '`') || (r >= '{' && r <= '~'):
-			symbols++
+			c.symbols++
 		default:
-			regularAscii++
+			c.regularASCII++
 		}
 	}
+}
 
+func (c *approxTokenCounter) tokens() int {
+	if c.runes == 0 {
+		return 0
+	}
+	if c.runes < 5 {
+		return max(1, int(math.Ceil(float64(c.runes)/3.0)))
+	}
 	estimated := int(math.Ceil(
-		float64(regularAscii)/4.5 +
-			float64(digits)/2.0 +
-			float64(symbols)/1.5 +
-			float64(nonASCII)/1.5,
+		float64(c.regularASCII)/4.5 +
+			float64(c.digits)/2.0 +
+			float64(c.symbols)/1.5 +
+			float64(c.nonASCII)/1.5,
 	))
-
 	if estimated < 1 {
 		return 1
 	}

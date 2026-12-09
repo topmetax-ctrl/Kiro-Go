@@ -32,8 +32,11 @@ import (
 // When there is no matching enabled route — including a route whose every target
 // is disabled or whose providers are all disabled — it returns false and the
 // caller continues with the normal Kiro dispatch path. Forwarded requests bypass
-// the account pool and per-API-key quota, but are still counted in the global
-// request/success/failure stats. Token counts are not tracked for passthroughs.
+// the account pool but not the caller's API key: the attempt that answers the
+// client gives the key's lease its outcome and the usage the upstream reported
+// (cache figures included), and the key is charged from the price book when the
+// request settles. They are also counted in the global request/success/failure
+// stats.
 //
 // subPath is the upstream path appended to the provider BaseURL (e.g.
 // "/messages", "/chat/completions", "/responses"). isClaudeRoute selects the
@@ -170,10 +173,15 @@ type forwardOutcome struct {
 	// upstreamStatus is the HTTP status the UPSTREAM returned, before the public
 	// error mapping folds a 401 into 502 or reshapes a 503. The connection loop
 	// needs the original to tell "auth failed on every key" apart from a generic
-	// provider outage; 0 means no response ever arrived.
+	// provider outage, and a retry that the upstream accepted from one it
+	// refused again; 0 means no response ever arrived.
 	upstreamStatus int
 	clientMsg      string
 	internalMsg    string
+	// streamUsageRefused marks an attempt the upstream refused because of the
+	// stream_options the proxy added. Nothing was recorded or written for it;
+	// the caller retries the connection with the client's own body.
+	streamUsageRefused bool
 }
 
 // providerLevelFailure reports whether this outcome implicates the PROVIDER — its
@@ -267,15 +275,27 @@ func (h *Handler) forwardToTarget(r *http.Request, w http.ResponseWriter, body [
 		}
 		payload = rewritten
 	}
+	// A chat stream reports usage only on request: ask for it, and hide the
+	// extra chunk from a client that did not. A provider known to refuse the
+	// field is sent the client's body as is.
+	clientPayload := payload
+	usageInjected := false
+	usageTarget := streamUsageTarget{providerID: up.ID, model: effectiveTargetModel(rt, model)}
+	if stream && !isClaudeRoute && subPath == "/chat/completions" && !streamUsageRejectedBy(usageTarget, time.Now()) {
+		payload, usageInjected = requestStreamUsage(payload)
+	}
 
 	conns := orderProviderConnections(up, time.Now())
 	if len(conns) == 0 {
 		if len(config.ResolvedConnections(up)) > 0 {
-			recordPreflightMetric(502, "no enabled connections")
+			// Nothing was sent upstream: this is the operator's configuration,
+			// not a provider failure. 503 settles the key's request as rejected,
+			// so it consumes no request quota.
+			recordPreflightMetric(http.StatusServiceUnavailable, "no enabled connections")
 			return forwardOutcome{
 				retryable:   moreTargets,
-				status:      502,
-				clientMsg:   "upstream request failed",
+				status:      http.StatusServiceUnavailable,
+				clientMsg:   "upstream temporarily unavailable",
 				internalMsg: "no enabled connections",
 			}
 		}
@@ -291,7 +311,23 @@ func (h *Handler) forwardToTarget(r *http.Request, w http.ResponseWriter, body [
 	var sawProviderRetryable bool
 	for i, conn := range conns {
 		moreConns := i+1 < len(conns)
-		outcome := h.forwardOneConnection(r, w, payload, model, stream, subPath, isClaudeRoute, captureUserText, route, rt, attempt, moreTargets, moreConns, conn, apiKeyID, compat, reasoning)
+		outcome := h.forwardOneConnection(r, w, payload, model, stream, usageInjected, subPath, isClaudeRoute, captureUserText, route, rt, attempt, moreTargets, moreConns, conn, apiKeyID, compat, reasoning)
+		if outcome.streamUsageRefused {
+			// The upstream refused the attempt that carried the field the
+			// proxy added, before anything reached the client. Retry once
+			// with the client's own body, here and on any later connection
+			// of this provider. If the retry fails too, its error takes the
+			// normal path.
+			refusal := outcome.upstreamStatus
+			payload, usageInjected = clientPayload, false
+			outcome = h.forwardOneConnection(r, w, payload, model, stream, false, subPath, isClaudeRoute, captureUserText, route, rt, attempt, moreTargets, moreConns, conn, apiKeyID, compat, reasoning)
+			// Only an upstream that accepted the body without the field
+			// proves the field was the cause.
+			if outcome.upstreamStatus >= 200 && outcome.upstreamStatus < 300 && noteStreamUsageRejected(usageTarget, time.Now()) {
+				logger.Warnf("[Forward] %s refused stream_options for %s (status %d) and accepted the request without it; sending it without the field for %s, charged from the output estimate",
+					up.Name, usageTarget.model, refusal, streamUsageRejectTTL)
+			}
+		}
 		last = outcome
 		if outcome.committed || outcome.canceled {
 			return outcome
@@ -321,13 +357,22 @@ func (h *Handler) forwardToTarget(r *http.Request, w http.ResponseWriter, body [
 	return last
 }
 
-func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, payload []byte, model string, stream bool, subPath string, isClaudeRoute bool, captureUserText string, route *config.ModelRoute, rt config.ResolvedTarget, attempt int, moreTargets, moreConns bool, conn config.UpstreamConnection, apiKeyID string, compat []string, reasoning *metrics.EventReasoning) forwardOutcome {
+// forwardOneConnection sends one attempt to one connection of the target's
+// provider and relays the answer, or returns a failure that wrote nothing.
+//
+// usageInjected says the payload carries the stream_options the proxy added:
+// the usage-only chunk it brings is hidden from the client, and a 400, 422 or
+// 500 returns a streamUsageRefused outcome instead of an error.
+func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, payload []byte, model string, stream, usageInjected bool, subPath string, isClaudeRoute bool, captureUserText string, route *config.ModelRoute, rt config.ResolvedTarget, attempt int, moreTargets, moreConns bool, conn config.UpstreamConnection, apiKeyID string, compat []string, reasoning *metrics.EventReasoning) forwardOutcome {
 	up := rt.Provider
 	start := time.Now()
 
 	// Token usage and TTFB are filled in as the relay progresses; recordMetric
 	// reads whatever was learned by the time it runs.
 	var usage usageCounts
+	// outputEstimate is the relayed content's estimated output tokens, charged
+	// only when the upstream reports no usage at all.
+	var outputEstimate int
 	var ttfb time.Duration
 	// upstreamErrMsg holds the upstream's own error text for non-2xx responses,
 	// so the recorded event explains the failure instead of showing a bare code.
@@ -363,6 +408,43 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 	// starts hashing now and is read only when the event is recorded, so the
 	// digests cost the upstream call no time.
 	cacheTrace := h.startCacheTrace(r, payload, isClaudeRoute, apiKeyID)
+
+	// servedModel is the model that served this attempt, recorded as the key
+	// event's effective model: what the upstream reported, else the route
+	// target's model, else the client's.
+	servedModel := func() string {
+		if m := strings.TrimSpace(usage.Model); m != "" {
+			return m
+		}
+		return effectiveTargetModel(rt, model)
+	}
+	// keyNoted is set once this attempt has given the key's lease a terminal
+	// outcome. Only the attempt that answers the client does: a failure that
+	// is withheld for a retry notes nothing, so neither its usage nor its
+	// cache figures land on the key's event.
+	keyNoted := false
+	commitKey := func(outcome, code, msg string, status int) {
+		keyNoted = true
+		h.commitAPIKeyInput(r.Context(), apikey.CommitInput{
+			Outcome:            outcome,
+			Endpoint:           forwardEndpointKind(isClaudeRoute),
+			ClientModel:        model,
+			EffectiveModel:     servedModel(),
+			StatusCode:         status,
+			InputTokens:        derefOr(usage.Input, 0),
+			OutputTokens:       derefOr(usage.Output, 0),
+			CacheReadTokens:    usage.CacheReadInputTokens,
+			CacheWriteTokens:   usage.CacheCreationInputTokens,
+			CacheWrite1hTokens: usage.CacheCreation1hTokens,
+			UsageSource:        forwardUsageSource(usage),
+			LatencyMs:          time.Since(start).Milliseconds(),
+			TTFBMs:             ttfb.Milliseconds(),
+			TTFBKnown:          true,
+			Stream:             stream,
+			ErrorCode:          code,
+			SanitizedError:     msg,
+		})
+	}
 
 	// recordMetric is called once, at the end of the attempt (after the body/stream
 	// finishes), so LatencyMs reflects the full relay — not just time-to-headers.
@@ -424,8 +506,6 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 				Protocol:                 usageProtocol(usage, subPath),
 			}
 		}
-		// The key's request history shows the same cache figures as this event.
-		noteAPIKeyCache(r.Context(), usage.CacheReadInputTokens, usage.CacheCreationInputTokens)
 		metrics.Record(ev)
 		if status == 499 {
 			return
@@ -532,6 +612,12 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 		// the client must end up with the classified public error — never the raw
 		// upstream body, which can carry host, proxy or account detail.
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, providererr.MaxParseBytes))
+		// The attempt carried the field the proxy added, and the upstream may
+		// have refused it in any wording: nothing is recorded, and the caller
+		// retries with the client's own body.
+		if usageInjected && mayRefuseStreamUsage(resp.StatusCode) {
+			return forwardOutcome{streamUsageRefused: true, status: resp.StatusCode, upstreamStatus: resp.StatusCode}
+		}
 		// Best-effort usage extraction: error != zero usage. An upstream that
 		// processed the prompt (or generated part of an answer) before failing
 		// may still report what it consumed, and that telemetry is real spend —
@@ -569,9 +655,27 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 		h.recordFailure()
 		h.sendPublicForwardError(w, isClaudeRoute, pub)
 		recordMetric(resp.StatusCode, false, upstreamErrMsg)
-		h.commitAPIKeyOutcome(r.Context(), apikey.OutcomeFailed, forwardEndpointKind(isClaudeRoute), model, pub.Code, pub.Message, pub.HTTPStatus, int(derefOr(usage.Input, 0)), int(derefOr(usage.Output, 0)), 0, time.Since(start).Milliseconds(), ttfb.Milliseconds(), true, stream)
-		return forwardOutcome{committed: true, status: pub.HTTPStatus, clientMsg: pub.MessageOrDefault(), internalMsg: upstreamErrMsg}
+		commitKey(apikey.OutcomeFailed, pub.Code, pub.Message, pub.HTTPStatus)
+		return forwardOutcome{committed: true, status: pub.HTTPStatus, upstreamStatus: resp.StatusCode, clientMsg: pub.MessageOrDefault(), internalMsg: upstreamErrMsg}
 	}
+
+	// Every exit below is committed to this attempt. Whatever way it ends —
+	// including an upstream read error mid-body, or a panic — the key's lease
+	// gets an outcome and the usage observed so far, so the request is charged
+	// for what it consumed instead of settling as an unexplained rejection.
+	defer func() {
+		if keyNoted {
+			return
+		}
+		if r.Context().Err() != nil {
+			commitKey(apikey.OutcomeCancelled, apikey.ErrorClientCancelled, "client canceled", 499)
+			return
+		}
+		commitKey(apikey.OutcomeFailed, providererr.CodeError, providererr.MsgError, resp.StatusCode)
+	}()
+	// bodyUnwritten marks a non-stream relay that failed while reading the
+	// upstream body, before anything reached the client.
+	bodyUnwritten := false
 
 	// From here on we are committed to this target: everything below writes to the
 	// client, so the outcome is committed=true regardless of how the relay ends.
@@ -591,8 +695,9 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 	switch {
 	case stream && resp.StatusCode == 200:
 		scanner := &usageScanner{}
-		relayErr = h.streamUpstreamResponse(w, resp, scanner, streamDialect, requestIDFromContext(r.Context()), &relay)
+		relayErr = h.streamUpstreamResponse(w, resp, scanner, streamDialect, requestIDFromContext(r.Context()), &relay, usageInjected)
 		usage = scanner.Counts()
+		outputEstimate = scanner.OutputEstimate()
 		streamOutcome = scanner.Terminal().String()
 		if relayErr == nil && r.Context().Err() == nil {
 			if scanner.Truncated() {
@@ -608,9 +713,11 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 		if readErr != nil {
 			logger.Warnf("[Forward] response read error: %v", readErr)
 			relayErr = readErr
+			bodyUnwritten = true
 			break
 		}
 		usage = usageFromJSONBody(bodyBytes)
+		outputEstimate = outputEstimateFromJSONBody(bodyBytes)
 		relayErr = writeUpstreamResponseBytes(w, resp, bodyBytes)
 		if relayErr == nil {
 			if answer := extractForwardedAssistantText(bodyBytes); answer != "" {
@@ -625,9 +732,11 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 		if readErr != nil {
 			logger.Warnf("[Forward] response read error: %v", readErr)
 			relayErr = readErr
+			bodyUnwritten = true
 			break
 		}
 		usage = usageFromJSONBody(bodyBytes)
+		outputEstimate = outputEstimateFromJSONBody(bodyBytes)
 		relayErr = writeUpstreamResponseBytes(w, resp, bodyBytes)
 	default:
 		relayErr = copyUpstreamResponse(w, resp)
@@ -645,8 +754,8 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 		proxyFault = true
 		h.recordFailure()
 		recordMetric(resp.StatusCode, false, "proxy: "+errUnclassifiedLargeFrame.Error())
-		h.commitAPIKeyOutcome(r.Context(), apikey.OutcomeFailed, forwardEndpointKind(isClaudeRoute), model, providererr.CodeError, providererr.MsgError, resp.StatusCode, int(derefOr(usage.Input, 0)), int(derefOr(usage.Output, 0)), 0, time.Since(start).Milliseconds(), ttfb.Milliseconds(), true, stream)
-		return forwardOutcome{committed: true, status: resp.StatusCode}
+		commitKey(apikey.OutcomeFailed, providererr.CodeError, providererr.MsgError, resp.StatusCode)
+		return forwardOutcome{committed: true, status: resp.StatusCode, upstreamStatus: resp.StatusCode}
 	}
 
 	// A truncated stream is not a success, however clean the transport looked.
@@ -666,8 +775,8 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 		h.sendForwardStreamError(w, isClaudeRoute, pub.Message)
 		h.recordFailure()
 		recordMetric(resp.StatusCode, false, "truncated stream")
-		h.commitAPIKeyOutcome(r.Context(), apikey.OutcomeFailed, forwardEndpointKind(isClaudeRoute), model, pub.Code, pub.Message, resp.StatusCode, int(derefOr(usage.Input, 0)), int(derefOr(usage.Output, 0)), 0, time.Since(start).Milliseconds(), ttfb.Milliseconds(), true, stream)
-		return forwardOutcome{committed: true, status: resp.StatusCode}
+		commitKey(apikey.OutcomeFailed, pub.Code, pub.Message, resp.StatusCode)
+		return forwardOutcome{committed: true, status: resp.StatusCode, upstreamStatus: resp.StatusCode}
 	}
 
 	// An upstream that FAILED its own generation (response.failed, or a
@@ -689,24 +798,35 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 		logger.Warnf("[Forward] %s: upstream stream failed (code=%s) request=%s", up.Name, streamErrCode, requestIDFromContext(r.Context()))
 		h.recordFailure()
 		recordMetric(resp.StatusCode, false, msg)
-		h.commitAPIKeyOutcome(r.Context(), apikey.OutcomeFailed, forwardEndpointKind(isClaudeRoute), model, providererr.CodeError, providererr.MsgError, resp.StatusCode, int(derefOr(usage.Input, 0)), int(derefOr(usage.Output, 0)), 0, time.Since(start).Milliseconds(), ttfb.Milliseconds(), true, stream)
-		return forwardOutcome{committed: true, status: resp.StatusCode}
+		commitKey(apikey.OutcomeFailed, providererr.CodeError, providererr.MsgError, resp.StatusCode)
+		return forwardOutcome{committed: true, status: resp.StatusCode, upstreamStatus: resp.StatusCode}
 	}
 
-	// Account usage AFTER a successful relay. Forwarded traffic still consumes the
-	// key's quota: previously recordSuccess(0,0,0) left the per-key counter flat,
-	// so a within-limit key could forward without ever approaching its limit. We
-	// count the forwarded response's tokens when the upstream reports them, else
-	// fall back to a request-count charge (1 unit) so usage still advances. No
-	// fabricated pricing; multiplier defaults to 1.
+	// Account usage AFTER a successful relay. Forwarded traffic consumes the key's
+	// quota: the forwarded response's tokens when the upstream reports them,
+	// else the request body's prompt estimate and the relayed content's output
+	// estimate (flagged as estimated) so a provider without usage frames is not
+	// served for free. Credits come from the price book when the request settles.
 	if ok && relayErr == nil {
-		inTok, outTok := forwardedUsageTokens(resp, usage)
+		inTok, outTok, estimated := forwardedUsageCharge(resp, usage, leasePromptEstimate(r.Context()), outputEstimate)
 		src := apikey.UsageSourceUpstream
-		if inTok == 0 && outTok == 0 {
+		if estimated {
 			src = apikey.UsageSourceEstimator
 		}
-		noteAPIKeyUsage(r.Context(), int64(inTok), int64(outTok), 0, src, src == apikey.UsageSourceEstimator)
-		h.recordSuccessForApiKey(r.Context(), apiKeyID, inTok, outTok, 0)
+		keyNoted = true
+		h.recordKeySuccess(r.Context(), apiKeyID, apikey.CommitInput{
+			InputTokens:        int64(inTok),
+			OutputTokens:       int64(outTok),
+			Endpoint:           forwardEndpointKind(isClaudeRoute),
+			ClientModel:        model,
+			EffectiveModel:     servedModel(),
+			Stream:             stream,
+			UsageSource:        src,
+			UsageEstimated:     estimated,
+			CacheReadTokens:    usage.CacheReadInputTokens,
+			CacheWriteTokens:   usage.CacheCreationInputTokens,
+			CacheWrite1hTokens: usage.CacheCreation1hTokens,
+		})
 	}
 
 	// Record the metric at the very end, so LatencyMs covers the full relay
@@ -722,12 +842,26 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 	if relayErr != nil && r.Context().Err() != nil {
 		logger.Debugf("[Forward] client disconnected mid-relay from %s", up.Name)
 		recordMetric(499, false, "client canceled")
-		h.commitAPIKeyOutcome(r.Context(), apikey.OutcomeCancelled, forwardEndpointKind(isClaudeRoute), model, apikey.ErrorClientCancelled, "client canceled", 499, int(derefOr(usage.Input, 0)), int(derefOr(usage.Output, 0)), 0, time.Since(start).Milliseconds(), ttfb.Milliseconds(), true, stream)
-		return forwardOutcome{committed: true, canceled: true, status: 499}
+		commitKey(apikey.OutcomeCancelled, apikey.ErrorClientCancelled, "client canceled", 499)
+		return forwardOutcome{committed: true, canceled: true, status: 499, upstreamStatus: resp.StatusCode}
 	}
 	internalErr := ""
 	if relayErr != nil {
 		internalErr = relayErr.Error()
+		// The upstream failed mid-body while the client was still there. The
+		// deferred note above settles it as failed with the usage observed so
+		// far. A non-stream client has received nothing yet, so it gets a
+		// proper error rather than an empty 200.
+		h.recordFailure()
+		if bodyUnwritten {
+			h.sendPublicForwardError(w, isClaudeRoute, providererr.PublicError{
+				Code:       providererr.CodeError,
+				Message:    providererr.MsgError,
+				RequestID:  requestIDFromContext(r.Context()),
+				HTTPStatus: http.StatusBadGateway,
+			})
+			commitKey(apikey.OutcomeFailed, providererr.CodeError, providererr.MsgError, http.StatusBadGateway)
+		}
 	}
 	// A lying upstream (cache reads exceeding total input) is recorded verbatim —
 	// the >100% ratio on the activity table is the visible symptom — but noted
@@ -742,7 +876,7 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 	if ok && relayErr == nil && usage.ServerTool.WebSearchRequests > 0 {
 		recordToolUsageForward(requestIDFromContext(r.Context()), &usage.ServerTool, up.ID)
 	}
-	return forwardOutcome{committed: true, status: resp.StatusCode}
+	return forwardOutcome{committed: true, status: resp.StatusCode, upstreamStatus: resp.StatusCode}
 }
 
 // sendForwardStreamError appends an error frame to an already-committed relayed
@@ -839,36 +973,45 @@ func truncateForLog(s string, max int) string {
 	return string(r[:max]) + "…"
 }
 
-// forwardedUsageTokens decides what to charge the API key's quota for a
-// forwarded request. Precedence:
+// forwardedUsageCharge decides the token totals a successful forwarded request
+// is charged. Precedence:
 //
-//  1. usage parsed from the upstream response body (the accurate source, and now
+//  1. usage parsed from the upstream response body (the accurate source, and
 //     the common case for both stream and non-stream relays);
-//  2. the X-Usage-Input-Tokens / X-Usage-Output-Tokens response headers, which a
-//     few gateways set;
-//  3. a single request unit (outputTokens=1) so a forwarded request still
-//     advances the key's usage counter.
+//  2. the X-Usage-Input-Tokens / X-Usage-Output-Tokens response headers, which
+//     a few gateways set;
+//  3. the request body's prompt estimate charged as input and the relayed
+//     content's output estimate charged as output, with estimated set, so a
+//     provider without usage frames still consumes quota and credits;
+//  4. one output token when there is no estimate, so usage still advances.
 //
-// It never fabricates token pricing.
-// It never fabricates token pricing. The estimator fallback keys on a POSITIVE
-// signal, exactly as before the canonical tri-state: a reported explicit zero
-// joins the canonical usage (the activity table shows "0"), but quota still
-// falls through to the headers and the one-unit floor, because the estimator
-// contract is that a forwarded request always advances the key's usage counter.
-func forwardedUsageTokens(resp *http.Response, parsed usageCounts) (inTok, outTok int) {
+// The fallbacks key on a POSITIVE signal: a reported explicit zero joins the
+// canonical usage (the activity table shows "0"), but the charge still falls
+// through, because a forwarded request always advances the key's usage.
+func forwardedUsageCharge(resp *http.Response, parsed usageCounts, promptEstimate, outputEstimate int) (inTok, outTok int, estimated bool) {
 	inTok = int(derefOr(parsed.Input, 0))
 	outTok = int(derefOr(parsed.Output, 0))
-	if inTok == 0 && outTok == 0 {
-		// No positive usage signal (nothing reported, or a reported zero):
-		// try the usage headers, then charge one request unit so usage is
-		// non-zero and per-key limits still apply to forwarded traffic.
-		inTok = atoiHeader(resp.Header.Get("X-Usage-Input-Tokens"))
-		outTok = atoiHeader(resp.Header.Get("X-Usage-Output-Tokens"))
-		if inTok == 0 && outTok == 0 {
-			outTok = 1
-		}
+	if inTok != 0 || outTok != 0 {
+		return inTok, outTok, false
 	}
-	return inTok, outTok
+	inTok = atoiHeader(resp.Header.Get("X-Usage-Input-Tokens"))
+	outTok = atoiHeader(resp.Header.Get("X-Usage-Output-Tokens"))
+	if inTok != 0 || outTok != 0 {
+		return inTok, outTok, false
+	}
+	if promptEstimate > 0 || outputEstimate > 0 {
+		return max(promptEstimate, 0), max(outputEstimate, 0), true
+	}
+	return 0, 1, true
+}
+
+// forwardUsageSource labels the usage noted on a committed forward exit:
+// upstream when the upstream reported any figure, none otherwise.
+func forwardUsageSource(u usageCounts) string {
+	if u.known() || u.cacheKnown() {
+		return apikey.UsageSourceUpstream
+	}
+	return ""
 }
 
 // forwardEndpointKind labels a forwarded request for the stats breakdown.
@@ -932,6 +1075,13 @@ func copyForwardableResponseHeaders(w http.ResponseWriter, resp *http.Response) 
 	}
 }
 
+// relayStats is what a stream relay observed about its own transport, for the
+// attempt's metric event.
+type relayStats struct {
+	heartbeats       int
+	maxUpstreamGapMs int64
+}
+
 // streamUpstreamResponse relays an already-SSE upstream response to the client,
 // flushing after each chunk. The upstream emits fully-formed event/data frames,
 // so no re-marshaling is needed.
@@ -940,14 +1090,11 @@ func copyForwardableResponseHeaders(w http.ResponseWriter, resp *http.Response) 
 // been written and flushed to the client. It is used to extract token usage from
 // the trailing usage frame; it can neither modify nor delay the relay, and its
 // writes never fail the request.
-// relayStats is what a stream relay observed about its own transport, for the
-// attempt's metric event.
-type relayStats struct {
-	heartbeats       int
-	maxUpstreamGapMs int64
-}
-
-func (h *Handler) streamUpstreamResponse(w http.ResponseWriter, resp *http.Response, observer io.Writer, dialect providererr.Dialect, requestID string, stats *relayStats) error {
+//
+// hideUsageChunk withholds the usage-only chunk of an OpenAI chat stream whose
+// usage the proxy requested for a client that did not; the observer still
+// sees it.
+func (h *Handler) streamUpstreamResponse(w http.ResponseWriter, resp *http.Response, observer io.Writer, dialect providererr.Dialect, requestID string, stats *relayStats, hideUsageChunk bool) error {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		h.sendOpenAIError(w, 500, "server_error", "Streaming not supported")
@@ -999,6 +1146,9 @@ func (h *Handler) streamUpstreamResponse(w http.ResponseWriter, resp *http.Respo
 			}
 			h.persistProviderError(in)
 		},
+	}
+	if hideUsageChunk {
+		filter.dropFrame = isUsageOnlyChunk
 	}
 	defer func() { _ = filter.Close() }()
 

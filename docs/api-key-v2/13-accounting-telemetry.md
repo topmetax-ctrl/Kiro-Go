@@ -48,12 +48,19 @@ SQLite aborts a whole transaction once a write hits a corrupt page; even
 `*apikey.HistoryError` ("usage recorded, request history not saved: …") and
 the usage stays recorded. Any other error means nothing was recorded.
 
-## Strict mode (V1)
+## Soft and strict mode
 
 - Request limit: always exact reservation when set.
-- Token / credit limits: always **soft** (checked at next Authenticate).
-- `enforcement_mode=strict` is stored for V2 and must not be advertised as
-  hard token/credit enforcement.
+- Token / credit limits with `enforcement_mode=soft` (default): checked at
+  admission against what earlier requests used; requests in flight may
+  overrun them.
+- Token / credit limits with `enforcement_mode=strict`: each request reserves
+  its worst-case cost at admission and is refused with `insufficient_quota`
+  when the balance cannot cover it. Settlement releases the reservation and
+  charges the actual cost. See [billing-and-pricing.md](../billing-and-pricing.md#soft-and-strict-limits).
+- Every reservation (request slot, credits, tokens) lives on the period row
+  the request was admitted in and is released from that row, whatever the
+  outcome and even when the ledger write fails.
 
 ## Observability
 

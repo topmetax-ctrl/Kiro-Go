@@ -20,6 +20,9 @@ idempotent, crash-safe, and does not delete `config.json` on failure.
    - If the row already exists (same id), **do not** overwrite live usage.
    - Record `legacy_import` in `schema_migrations` equivalent table
      `import_state(id PRIMARY KEY, done INTEGER)` key `config_api_keys`.
+   - Once that row says done, later starts import nothing: the store is the
+     source of truth, so a key the administrator deleted is never re-created
+     from the config mirror.
 5. On import error: log, **do not** truncate config, **do not** serve with a
    half-empty store if any source key failed to hash. Fail startup.
 
@@ -29,7 +32,7 @@ Re-running Open + Import 10 times must yield the same row count.
 
 | Concern | Source of truth after upgrade |
 |---|---|
-| Auth lookup | SQLite digest |
+| Auth lookup | SQLite digest only; the config list is never consulted once the store is attached, and an unreadable store fails closed with 503 |
 | Usage / events | SQLite |
 | Admin CRUD | SQLite |
 | Rollback binary | `config.ApiKeys` plaintext snapshot |

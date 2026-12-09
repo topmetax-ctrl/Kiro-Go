@@ -159,28 +159,66 @@ func TestPortalSubscribeIsolation(t *testing.T) {
 	}
 }
 
+// floodDeadline bounds a flood of portalSubBuffer+12 commits. A blocked
+// Commit never finishes, so the bound only has to separate "blocked" from
+// "slow": one commit is about 1 ms on an idle disk, but every commit is a
+// synced SQLite transaction, and under a full parallel test run on a busy
+// disk the same flood has been measured past 3 s on unchanged code.
+const floodDeadline = 30 * time.Second
+
+// floodCommits commits n successful events for keyID from a goroutine and
+// returns a channel that receives the first error, or nil, when it is done.
+// The goroutine never touches t, and it is stopped and awaited before the
+// test's cleanup closes the store, so it cannot outlive the test.
+func floodCommits(t *testing.T, s *Service, keyID, prefix string, n int) <-chan error {
+	t.Helper()
+	result := make(chan error, 1)
+	stop := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		var err error
+		for i := 0; i < n && err == nil; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			err = s.Commit(keyID, CommitInput{
+				RequestID: fmt.Sprintf("%s-%d", prefix, i), Outcome: OutcomeSuccess,
+				Endpoint: "openai", StatusCode: 200,
+			})
+		}
+		result <- err
+	}()
+	// Cleanups run last-registered first, so this runs before the store
+	// opened by testService is closed.
+	t.Cleanup(func() {
+		close(stop)
+		select {
+		case <-finished:
+		case <-time.After(floodDeadline):
+			// A Commit still blocked here is the failure the test reports;
+			// the goroutine only writes to its buffered channel, so leaving
+			// it behind cannot touch the finished test.
+		}
+	})
+	return result
+}
+
 func TestSlowClientDisconnectsWithoutBlockingCommit(t *testing.T) {
 	ResetObservabilityForTest()
 	s := testService(t)
 	rec, _, _ := s.Create(CreateInput{Name: "slow", Enabled: true})
 	ch, cancel := s.SubscribePortal(rec.Key.ID)
 	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		for i := 0; i < portalSubBuffer+8; i++ {
-			if err := s.Commit(rec.Key.ID, CommitInput{
-				RequestID: fmt.Sprintf("flood-%d", i), Outcome: OutcomeSuccess,
-				Endpoint: "openai", StatusCode: 200,
-			}); err != nil {
-				t.Errorf("commit blocked or failed: %v", err)
-				break
-			}
-		}
-		close(done)
-	}()
+	done := floodCommits(t, s, rec.Key.ID, "flood", portalSubBuffer+8)
 	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("commit failed: %v", err)
+		}
+	case <-time.After(floodDeadline):
 		t.Fatal("slow subscriber blocked Commit")
 	}
 	if PortalSSESlowClients() < 1 {
@@ -215,22 +253,13 @@ func TestMultipleSlowClientsDoNotBlockCommit(t *testing.T) {
 			c()
 		}
 	}()
-	done := make(chan struct{})
-	go func() {
-		for i := 0; i < portalSubBuffer+12; i++ {
-			if err := s.Commit(rec.Key.ID, CommitInput{
-				RequestID: fmt.Sprintf("n-%d", i), Outcome: OutcomeSuccess,
-				Endpoint: "openai", StatusCode: 200,
-			}); err != nil {
-				t.Errorf("commit: %v", err)
-				break
-			}
-		}
-		close(done)
-	}()
+	done := floodCommits(t, s, rec.Key.ID, "n", portalSubBuffer+12)
 	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("commit failed: %v", err)
+		}
+	case <-time.After(floodDeadline):
 		t.Fatal("multiple slow clients blocked Commit")
 	}
 	if PortalSSESlowClients() < 1 {

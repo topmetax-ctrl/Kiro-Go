@@ -40,6 +40,16 @@ func (h *Handler) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) 
 	if h.rejectModelNotAllowed(w, r, "responses", req.Model, req.Stream) {
 		return
 	}
+	if h.admitBilling(w, r, "responses", req.Model, req.Stream,
+		func() int { return estimateResponsesPromptTokens(&req) },
+		func() int64 {
+			if req.MaxOutputTokens != nil {
+				return int64(*req.MaxOutputTokens)
+			}
+			return 0
+		}) {
+		return
+	}
 	clientModel := req.Model
 	noteAPIKeyMeta(r.Context(), "responses", clientModel, "", req.Stream)
 

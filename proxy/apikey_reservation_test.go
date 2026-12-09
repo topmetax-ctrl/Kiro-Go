@@ -25,6 +25,7 @@ type reservationEnv struct {
 	svc    *apikey.Service
 	secret string
 	rec    apikey.Record
+	dbPath string
 }
 
 func newReservationEnv(t *testing.T, requestLimit int64, accounts ...config.Account) *reservationEnv {
@@ -44,7 +45,8 @@ func newReservationEnv(t *testing.T, requestLimit int64, accounts ...config.Acco
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := apikey.Open(filepath.Join(t.TempDir(), "apikeys.db"), pepper, apikey.Options{})
+	dbPath := filepath.Join(t.TempDir(), "apikeys.db")
+	svc, err := apikey.Open(dbPath, pepper, apikey.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +64,7 @@ func newReservationEnv(t *testing.T, requestLimit int64, accounts ...config.Acco
 		memory:             noopMemoryProvider{},
 		conversationRunner: NewKiroConversationRunner(),
 	}
-	return &reservationEnv{h: h, svc: svc, secret: secret, rec: rec}
+	return &reservationEnv{h: h, svc: svc, secret: secret, rec: rec, dbPath: dbPath}
 }
 
 func (env *reservationEnv) post(path, body string) *httptest.ResponseRecorder {
