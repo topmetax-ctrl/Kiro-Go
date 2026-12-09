@@ -3,7 +3,6 @@ package proxy
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -3441,15 +3440,7 @@ func (h *Handler) ensureValidToken(account *config.Account) error {
 
 func (h *Handler) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 	// 验证密码
-	password := r.Header.Get("X-Admin-Password")
-	if password == "" {
-		cookie, _ := r.Cookie("admin_password")
-		if cookie != nil {
-			password = cookie.Value
-		}
-	}
-
-	if subtle.ConstantTimeCompare([]byte(password), []byte(config.GetPassword())) != 1 {
+	if !adminAuthorized(r) {
 		w.WriteHeader(401)
 		json.NewEncoder(w).Encode(map[string]string{"error": "Unauthorized"})
 		return
