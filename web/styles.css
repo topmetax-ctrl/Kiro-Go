@@ -6340,14 +6340,47 @@ body.modal-open .scroll-nav {
 .ak-status-disabled { background: rgba(127, 127, 127, 0.15); color: #6b7280; }
 .ak-status-expired { background: rgba(245, 158, 11, 0.18); color: #d97706; }
 .ak-status-exhausted { background: rgba(239, 68, 68, 0.15); color: #ef4444; }
-.ak-row-80 td:nth-child(5) { color: #d97706; }
-.ak-row-90 td:nth-child(5) { color: #ea580c; }
-.ak-row-100 td:nth-child(5) { color: #dc2626; font-weight: 600; }
+/* The Used column, sixth after the row checkbox. */
+.ak-row-80 td:nth-child(6) { color: #d97706; }
+.ak-row-90 td:nth-child(6) { color: #ea580c; }
+.ak-row-100 td:nth-child(6) { color: #dc2626; font-weight: 600; }
 #tabApikeys .table-wrap { overflow-x: auto; }
-#tabApikeys .stats-table { min-width: 960px; }
+#apiKeysTable { min-width: 1000px; }
+#modelGroupsTable { min-width: 640px; }
 #tabApikeys .toolbar {
   gap: 0.65rem;
   padding-bottom: 1rem;
+}
+#apiKeysTable .ak-check-col {
+  width: 2.25rem;
+  padding-right: 0;
+  text-align: center;
+}
+#apiKeysTable .ak-check-col input {
+  margin: 0;
+  vertical-align: middle;
+  cursor: pointer;
+}
+.ak-bulk-bar {
+  margin-bottom: 0.75rem;
+}
+/* Model groups tab */
+#apiKeysPaneGroups > .api-hint {
+  margin-bottom: 0.75rem;
+}
+.ak-group-cell-name {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ak-group-cell-desc {
+  max-width: 28rem;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.ak-group-models {
+  cursor: help;
+  border-bottom: 1px dotted var(--border-focus);
+  white-space: nowrap;
 }
 
 /* Add / Edit API Key modal */
@@ -6497,13 +6530,110 @@ body.modal-open .scroll-nav {
   font-size: 0.6875rem;
   color: var(--muted-foreground);
 }
-.ak-model-list .ak-model-empty {
+.ak-model-option .ak-model-tag + .ak-model-tag::before {
+  content: "· ";
+}
+/* A model a ticked group grants: ticked and locked, named by its group tag.
+   Dimmed less than a plain disabled input so it still reads as "included". */
+.ak-model-option.is-covered {
+  cursor: default;
+}
+.ak-model-option.is-covered input[disabled] {
+  opacity: 0.7;
+  cursor: default;
+}
+.ak-model-option.is-covered .ak-model-name + .ak-model-tag {
+  min-width: 0;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+}
+.ak-model-list .ak-model-empty,
+.ak-group-chips .ak-model-empty {
   grid-column: 1 / -1;
   padding: 0.3rem 0.2rem;
   font-size: 0.75rem;
   color: var(--muted-foreground);
 }
-.ak-model-badge {
+/* Bulk dialog: ticked keys that allow every model are kept as they are by an add. */
+.ak-assign-note {
+  margin: 0;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--muted);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--foreground);
+}
+.ak-assign-note .fa-circle-info {
+  color: var(--info);
+}
+.ak-unpriced-note {
+  margin-top: 0.6rem;
+}
+.ak-unpriced-note .fa-triangle-exclamation {
+  color: var(--warning);
+}
+/* Group checkboxes above the key modal's model list and in the bulk dialog. */
+.ak-subsection {
+  margin-bottom: 1.1rem;
+}
+.ak-subhead {
+  display: block;
+  margin-bottom: 0.55rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--foreground);
+}
+.ak-group-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+.ak-group-chips .ak-group-chip {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 0.45rem;
+  max-width: 100%;
+  margin: 0 !important;
+  padding: 0.3rem 0.7rem 0.3rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.ak-group-chip:hover {
+  border-color: var(--border-focus);
+}
+.ak-group-chip:has(input:checked) {
+  border-color: var(--foreground);
+}
+.ak-group-chip:has(input:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.ak-group-chip input {
+  flex: none;
+  margin: 0;
+}
+.ak-group-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ak-group-chip-count {
+  flex: none;
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+.ak-model-badge,
+.ak-group-badge {
   display: inline-block;
   margin-left: 0.4rem;
   padding: 0 0.4rem;
@@ -6513,6 +6643,27 @@ body.modal-open .scroll-nav {
   color: var(--muted-foreground);
   white-space: nowrap;
   vertical-align: middle;
+}
+.ak-key-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  max-width: 14rem;
+  margin-top: 0.3rem;
+}
+.ak-key-badges .ak-model-badge,
+.ak-key-badges .ak-group-badge {
+  margin-left: 0;
+}
+/* A group the key holds: filled, so it stands apart from the loose-model count. */
+.ak-group-badge {
+  max-width: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-color: transparent;
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+  font-weight: 500;
 }
 .api-key-advanced {
   margin: 0;
@@ -7038,7 +7189,8 @@ kbd {
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
-.tokenopt-error {
+.tokenopt-error,
+.ak-form-error {
   margin: 0 0 0.75rem;
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--destructive);

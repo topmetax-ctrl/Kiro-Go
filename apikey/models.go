@@ -47,7 +47,14 @@ type Key struct {
 
 	// AllowedModels limits which client model names this key may call. Empty
 	// means every model. Listing (/v1/models) is not filtered; only use is.
+	// For a key with model groups it is the materialized union of the groups'
+	// models and ExtraModels.
 	AllowedModels []string
+	// ModelGroups are the ids of the model groups the key holds, sorted.
+	ModelGroups []string
+	// ExtraModels are the individually allowed model names, sorted. A key
+	// without groups has ExtraModels equal to AllowedModels.
+	ExtraModels []string
 }
 
 // Quota is the current limit set and reset window for a key.
@@ -227,7 +234,13 @@ type CreateInput struct {
 	ExpiresAt       *time.Time
 	ResetPolicy     string
 	EnforcementMode string
-	AllowedModels   []string
+	// ModelGroups and ExtraModels select the key's models: the union of the
+	// groups' models plus the extras. AllowedModels is the older single list,
+	// used (as the extras, with no groups) only when both new fields are nil.
+	// Everything empty means every model.
+	ModelGroups   []string
+	ExtraModels   []string
+	AllowedModels []string
 }
 
 // UpdateInput is a sparse admin patch. Nil pointer means "leave unchanged".
@@ -241,8 +254,13 @@ type UpdateInput struct {
 	ClearExpires    bool
 	ResetPolicy     *string
 	EnforcementMode *string
-	// AllowedModels replaces the model list when non-nil; an empty list lifts
-	// the restriction.
+	// ModelGroups and ExtraModels replace that part of the key's model
+	// selection when non-nil; a nil one keeps its current value. When both are
+	// nil and AllowedModels is non-nil, the key's groups are cleared and
+	// AllowedModels becomes its extra models. A selection with no group and no
+	// model lifts the restriction.
+	ModelGroups   *[]string
+	ExtraModels   *[]string
 	AllowedModels *[]string
 }
 
@@ -252,9 +270,11 @@ type ListQuery struct {
 	Status string // active|disabled|expired|exhausted
 	Quota  string // unlimited|credits|tokens|requests
 	Usage  string // high|never|recent
-	Sort   string
-	Offset int
-	Limit  int
+	// ModelGroup keeps only keys that hold this model group id.
+	ModelGroup string
+	Sort       string
+	Offset     int
+	Limit      int
 }
 
 // LegacyKey is the config.json shape imported on startup.

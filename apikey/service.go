@@ -3,6 +3,7 @@ package apikey
 import (
 	"database/sql"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -46,11 +47,18 @@ func (s *Service) insertKeyTx(tx *sql.Tx, in CreateInput, now time.Time) (string
 		pStart = now
 		pEnd = nil
 	}
-	allowed, err := NormalizeAllowedModels(in.AllowedModels)
+	if err := requireNonBlankSelection(in.ModelGroups, in.ExtraModels); err != nil {
+		return "", "", err
+	}
+	groups, extras := in.ModelGroups, in.ExtraModels
+	if groups == nil && extras == nil {
+		extras = in.AllowedModels
+	}
+	access, err := resolveKeyAccess(tx, groups, extras)
 	if err != nil {
 		return "", "", err
 	}
-	meta, err := withAllowedModels("", allowed)
+	meta, err := withModelAccess("", access)
 	if err != nil {
 		return "", "", err
 	}
@@ -197,12 +205,6 @@ func (s *Service) Update(id string, in UpdateInput) (Record, error) {
 	if in.EnforcementMode != nil {
 		q.EnforcementMode = normalizeEnforcement(*in.EnforcementMode)
 	}
-	var allowed []string
-	if in.AllowedModels != nil {
-		if allowed, err = NormalizeAllowedModels(*in.AllowedModels); err != nil {
-			return Record{}, err
-		}
-	}
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -214,13 +216,22 @@ func (s *Service) Update(id string, in UpdateInput) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	if in.AllowedModels != nil {
-		// Read-modify-write inside the transaction so other metadata fields survive.
+	if in.ModelGroups != nil || in.ExtraModels != nil || in.AllowedModels != nil {
+		// Read-modify-write inside the transaction so other metadata fields
+		// survive and the groups resolved are the ones stored.
 		var raw string
 		if err := tx.QueryRow(`SELECT metadata FROM api_keys WHERE id=?`, id).Scan(&raw); err != nil {
 			return Record{}, err
 		}
-		meta, err := withAllowedModels(raw, allowed)
+		groups, extras, err := in.modelSelection(tx, id, raw)
+		if err != nil {
+			return Record{}, err
+		}
+		access, err := resolveKeyAccess(tx, groups, extras)
+		if err != nil {
+			return Record{}, err
+		}
+		meta, err := withModelAccess(raw, access)
 		if err != nil {
 			return Record{}, fmt.Errorf("metadata: %w", err)
 		}
@@ -245,6 +256,67 @@ func (s *Service) Update(id string, in UpdateInput) (Record, error) {
 		_ = s.CloseSessionsForKey(id)
 	}
 	return s.Get(id)
+}
+
+// modelSelection returns the groups and extras the patch leaves key id with.
+// The older single list (AllowedModels alone) clears the groups and becomes
+// the extras, unless it equals what the key already allows: a client that only
+// knows that list (an admin page loaded before groups existed) re-sends it on
+// every save, and an unchanged list then keeps the stored groups. When the
+// patch sends only one of ModelGroups and ExtraModels,
+// the other keeps its stored value, and a restricted key that would be left
+// with nothing is refused with *WouldUnrestrictError: lifting a restriction
+// takes both fields sent empty, or AllowedModels sent empty.
+func (in UpdateInput) modelSelection(q sqlQueryer, id, raw string) (groups, extras []string, err error) {
+	var sentGroups, sentExtras []string
+	if in.ModelGroups != nil {
+		sentGroups = *in.ModelGroups
+	}
+	if in.ExtraModels != nil {
+		sentExtras = *in.ExtraModels
+	}
+	if err := requireNonBlankSelection(sentGroups, sentExtras); err != nil {
+		return nil, nil, err
+	}
+	if in.ModelGroups == nil && in.ExtraModels == nil {
+		if in.AllowedModels == nil {
+			return nil, nil, nil
+		}
+		sent, err := NormalizeAllowedModels(*in.AllowedModels)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(sent) > 0 {
+			cur, err := reconciledAccess(q, raw)
+			if err != nil {
+				return nil, nil, err
+			}
+			if slices.Equal(sent, cur.Allowed) {
+				return cur.Groups, cur.Extras, nil
+			}
+		}
+		return nil, *in.AllowedModels, nil
+	}
+	if in.ModelGroups != nil && in.ExtraModels != nil {
+		return sentGroups, sentExtras, nil
+	}
+	cur, err := reconciledAccess(q, raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	groups, extras = cur.Groups, cur.Extras
+	if in.ModelGroups != nil {
+		groups = sentGroups
+	}
+	if in.ExtraModels != nil {
+		extras = sentExtras
+	}
+	// Sent lists are known not to be blank-only, and stored ones are
+	// normalized, so length alone tells whether anything is left.
+	if len(cur.Allowed) > 0 && len(groups) == 0 && len(extras) == 0 {
+		return nil, nil, &WouldUnrestrictError{KeyIDs: []string{id}}
+	}
+	return groups, extras, nil
 }
 
 func (s *Service) Delete(id string) error {
@@ -324,7 +396,7 @@ func (s *Service) List(q ListQuery) ([]Record, int, error) {
 	// after a broader SQL filter. For total correctness we load matching ids
 	// with a simpler SQL predicate and apply computed filters in memory when
 	// status/usage/weekly period is involved.
-	if q.Status != "" || q.Usage != "" || q.Quota != "" {
+	if q.Status != "" || q.Usage != "" || q.Quota != "" || q.ModelGroup != "" {
 		return s.listInMemory(q, now)
 	}
 
@@ -412,6 +484,9 @@ func matchList(rec Record, q ListQuery, now time.Time) bool {
 		}
 	}
 	if q.Status != "" && rec.Status(now) != q.Status {
+		return false
+	}
+	if q.ModelGroup != "" && !slices.Contains(rec.Key.ModelGroups, q.ModelGroup) {
 		return false
 	}
 	switch q.Quota {
@@ -538,9 +613,14 @@ func (s *Service) loadRecord(id string) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	if rec.Key.AllowedModels, err = allowedModelsFromMetadata(meta); err != nil {
-		return Record{}, fmt.Errorf("metadata: %w", err)
+	// Reconciled, so a list an older binary narrowed reads as the single list
+	// it is, not under groups it no longer matches; editing it from that view
+	// would otherwise bring the groups' models back.
+	access, err := reconciledAccess(s.db, meta)
+	if err != nil {
+		return Record{}, err
 	}
+	rec.Key.AllowedModels, rec.Key.ModelGroups, rec.Key.ExtraModels = access.Allowed, access.Groups, access.Extras
 	rec.Key.Enabled = enabled == 1
 	rec.Key.Migrated = migrated == 1
 	rec.Key.CreatedAt = time.Unix(created, 0).UTC()

@@ -6,7 +6,7 @@ See [03-api-contract.md](03-api-contract.md) for envelopes and field lists.
 
 - `GET /admin/api/api-keys?q&status&quota&usage&sort&offset&limit` returns `{apiKeys, total, storeHealth}`; `storeHealth` is described in [13-accounting-telemetry.md](13-accounting-telemetry.md#store-health)
 - `POST /admin/api/api-keys`
-- `POST /admin/api/api-keys/batch` `{count,name?,enabled?,tokenLimit?,creditLimit?,requestLimit?,expiresAt?,resetPolicy?,enforcementMode?,allowedModels?}`
+- `POST /admin/api/api-keys/batch` `{count,name?,enabled?,tokenLimit?,creditLimit?,requestLimit?,expiresAt?,resetPolicy?,enforcementMode?,modelGroups?,extraModels?,allowedModels?}`
 - `GET|PUT|DELETE /admin/api/api-keys/{id}`
 - `GET /admin/api/api-keys/model-options` returns `{models, unlisted}`: the names the key editor offers. `models` is what `/v1/models` lists, followed by configured routes it does not list; `unlisted` is that tail (disabled routes, or routes with no usable target).
 
@@ -17,9 +17,34 @@ See [03-api-contract.md](03-api-contract.md) for envelopes and field lists.
 Matching is exact, the same rule forwarding routes use. The check runs on `/v1/messages`, `/v1/chat/completions` and `/v1/responses` right after the body is parsed, before any routing. A denied call returns `403` with type `permission_error` and the message `Model "<name>" is not enabled for this API key. Ask the administrator to grant this key access to it.` It is recorded as a `rejected` request with error code `model_not_allowed` and does not consume request quota.
 
 `GET /v1/models` is not filtered by the list: every key sees the full catalog. `count_tokens` is not gated.
+
 - `POST /admin/api/api-keys/{id}/reset-usage`
 - `POST /admin/api/api-keys/{id}/rotate`
 - `POST|DELETE /admin/api/api-keys/{id}/portal-token`
+
+### Model groups
+
+A model group is a named list of model names. A key may hold several groups plus individually picked models; it may call the union. Group objects are `{id, name, description, models, keyCount, createdAt, updatedAt}` (ids look like `mg_…`, times are Unix seconds). All endpoints answer `501` when the SQLite key store is unavailable.
+
+- `GET /admin/api/model-groups` returns `{groups}` sorted by name (case-insensitive)
+- `POST /admin/api/model-groups` `{name, description, models}` returns `{success, group}`
+- `PUT /admin/api/model-groups/{id}` `{name, description, models}` (full replace) returns `{success, group, keysUpdated}`; every key holding the group gets its effective list rewritten in the same transaction
+- `DELETE /admin/api/model-groups/{id}` returns `{success}`; `409 {error, code:"group_in_use", keyCount}` while any key holds it
+- `POST /admin/api/model-groups/assign` `{keyIds, add, remove}` returns `{success, updated, skippedOpen}`; all or nothing, in one transaction. `updated` counts the keys actually written. A bulk add never narrows a key that may call every model (no `allowedModels`): when `add` is non-empty such keys are skipped, their metadata untouched, and their ids are listed in `skippedOpen` (`[]` when there are none). A call whose selected keys are all of that kind, with nothing to remove, answers `200` with `updated: 0`. To restrict such a key on purpose, set its groups or models on the key itself (create, batch create or `PUT`). `409 {error, code:"would_unrestrict", keyIds}` when a restricted key would be left with no group and no extra model (which would mean every model). `400 {error, code:"unknown_keys", keyIds}` when selected keys no longer exist (deleted since they were selected); nothing is written, and the admin page drops those keys from the selection so the operator can apply again
+
+Names are trimmed, 1–64 characters and unique ignoring case (`409 {error, code:"name_taken"}`); descriptions at most 240 characters; a group needs at least one model (same name limits as `allowedModels`). At most 200 groups, 50 per key. Other validation failures, unknown key or group ids, and an empty assign are `400`; an unknown group id in the path is `404`.
+
+Key endpoints:
+
+- Create and batch create accept `modelGroups` (group ids) and `extraModels` (names). `allowedModels` is used, as the extras, only when both are absent.
+- The admin page sends `allowedModels` (the effective union) alongside `modelGroups` and `extraModels`. This server ignores it; a server from before model groups ignores the two new fields and reads it, so a key saved as limited from a page that outlived a rollback is still stored as limited.
+- `PUT` accepts the same two fields; an absent one is unchanged. `allowedModels` sent without either clears the groups and becomes the extras, unless it equals the key's current effective list: then the groups and extras are kept, so an admin page loaded before model groups existed does not drop them on an unrelated save. A `PUT` that sends only one of the two fields and would leave a restricted key with no group and no extra model is refused with `409 {error, code:"would_unrestrict", keyIds:[id]}`; to allow every model, send both as `[]` (or `allowedModels: []`).
+- A sent `modelGroups` or `extraModels` list whose entries are all blank (for example `[" "]`) is `400` on key create, batch create and `PUT`, as is an all-blank `models` on group create and update. The older `allowedModels` field keeps its previous behaviour.
+- Responses always carry `modelGroups` and `extraModels` as arrays. `allowedModels` stays the effective list (absent = every model); an effective list over 500 names is `400`.
+- `GET /admin/api/api-keys?modelGroup=<id>` lists only keys holding that group.
+- Without the SQLite store, a non-empty `modelGroups` is `501`; `extraModels` is stored as the key's single list.
+
+Storage: groups live in the `model_groups` table. `api_keys.metadata.allowedModels` always holds the materialized union, so the request gate and an older binary rolled back onto the same database enforce it unchanged. `modelGroups` and `extraModels` are written next to it only for a key that holds groups; a key without groups is stored as `{"allowedModels":[...]}` exactly as before. If `allowedModels` no longer matches the key's stored groups and extras (an older binary edited it), the next group edit, assign or partial `PUT` treats it as a single-list key: it keeps that list, its groups are dropped, and a group edit does not rebuild it.
 
 ### Pricing
 

@@ -14,7 +14,9 @@ const (
 	maxAllowedModelBytes = 256
 )
 
-// metadataAllowedModels is the api_keys.metadata JSON field that holds the list.
+// metadataAllowedModels is the api_keys.metadata JSON field that holds the
+// effective list. It is the only field the request gate reads; model groups
+// are materialized into it (see model_groups.go).
 const metadataAllowedModels = "allowedModels"
 
 // ModelAllowed reports whether a key limited to allowed may call model. An empty
@@ -80,46 +82,4 @@ func decodeMetadata(raw string) (map[string]json.RawMessage, error) {
 		meta = map[string]json.RawMessage{}
 	}
 	return meta, nil
-}
-
-// allowedModelsFromMetadata reads the model list out of the metadata column.
-// A column that does not parse is an error rather than "no restriction": the
-// list exists to deny access, so it must not fail open.
-func allowedModelsFromMetadata(raw string) ([]string, error) {
-	meta, err := decodeMetadata(raw)
-	if err != nil {
-		return nil, err
-	}
-	v, ok := meta[metadataAllowedModels]
-	if !ok {
-		return nil, nil
-	}
-	var list []string
-	if err := json.Unmarshal(v, &list); err != nil {
-		return nil, err
-	}
-	return NormalizeAllowedModels(list)
-}
-
-// withAllowedModels returns raw metadata with the model list replaced. A nil
-// list removes the field.
-func withAllowedModels(raw string, list []string) (string, error) {
-	meta, err := decodeMetadata(raw)
-	if err != nil {
-		return "", err
-	}
-	if len(list) == 0 {
-		delete(meta, metadataAllowedModels)
-	} else {
-		b, err := json.Marshal(list)
-		if err != nil {
-			return "", err
-		}
-		meta[metadataAllowedModels] = b
-	}
-	out, err := json.Marshal(meta)
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
 }

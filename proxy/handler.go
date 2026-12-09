@@ -3699,6 +3699,16 @@ func (h *Handler) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 		h.apiUpdateApiKey(w, r, strings.TrimPrefix(path, "/api-keys/"))
 	case strings.HasPrefix(path, "/api-keys/") && r.Method == "DELETE":
 		h.apiDeleteApiKey(w, r, strings.TrimPrefix(path, "/api-keys/"))
+	case path == "/model-groups" && r.Method == "GET":
+		h.apiListModelGroups(w, r)
+	case path == "/model-groups" && r.Method == "POST":
+		h.apiCreateModelGroup(w, r)
+	case path == "/model-groups/assign" && r.Method == "POST":
+		h.apiAssignModelGroups(w, r)
+	case strings.HasPrefix(path, "/model-groups/") && r.Method == "PUT":
+		h.apiUpdateModelGroup(w, r, modelGroupIDFromPath(path))
+	case strings.HasPrefix(path, "/model-groups/") && r.Method == "DELETE":
+		h.apiDeleteModelGroup(w, r, modelGroupIDFromPath(path))
 	default:
 		w.WriteHeader(404)
 		json.NewEncoder(w).Encode(map[string]string{"error": "Not Found"})

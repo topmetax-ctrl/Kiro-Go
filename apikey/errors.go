@@ -2,6 +2,7 @@ package apikey
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 )
 
@@ -16,6 +17,52 @@ var (
 	ErrUnavailable  = errors.New("api key store unavailable")
 	ErrBatchCount   = errors.New("batch count must be between 1 and 100")
 )
+
+// Model group errors. ErrModelGroupInUse and ErrWouldUnrestrict are wrapped by
+// typed errors that carry the details the admin API reports.
+var (
+	ErrModelGroupNotFound  = errors.New("model group not found")
+	ErrModelGroupNameTaken = errors.New("a model group with this name already exists")
+	ErrModelGroupInUse     = errors.New("model group is in use")
+	ErrWouldUnrestrict     = errors.New("change would leave a key with access to every model")
+)
+
+// ModelGroupInUseError refuses deleting a group that keys still hold.
+type ModelGroupInUseError struct {
+	KeyCount int
+}
+
+func (e *ModelGroupInUseError) Error() string {
+	return fmt.Sprintf("model group is used by %d API key(s); remove it from them first", e.KeyCount)
+}
+
+func (e *ModelGroupInUseError) Unwrap() error { return ErrModelGroupInUse }
+
+// WouldUnrestrictError refuses a bulk assignment that would leave restricted
+// keys with no group and no individually allowed model, which means every
+// model. KeyIDs lists those keys.
+type WouldUnrestrictError struct {
+	KeyIDs []string
+}
+
+func (e *WouldUnrestrictError) Error() string {
+	return fmt.Sprintf("%d API key(s) would be left with no model group and no extra model, which allows every model", len(e.KeyIDs))
+}
+
+func (e *WouldUnrestrictError) Unwrap() error { return ErrWouldUnrestrict }
+
+// UnknownKeysError refuses a bulk assignment naming keys that no longer exist,
+// typically deleted elsewhere after they were selected. KeyIDs lists them so
+// the caller can drop them and retry. It wraps ErrInvalidInput.
+type UnknownKeysError struct {
+	KeyIDs []string
+}
+
+func (e *UnknownKeysError) Error() string {
+	return fmt.Sprintf("%d selected API key(s) no longer exist", len(e.KeyIDs))
+}
+
+func (e *UnknownKeysError) Unwrap() error { return ErrInvalidInput }
 
 // AuthError is returned by Authenticate / OpenSession. Status and Code match
 // the existing /v1 Claude and OpenAI envelopes.

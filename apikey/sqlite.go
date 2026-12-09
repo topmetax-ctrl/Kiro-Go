@@ -178,6 +178,16 @@ CREATE TABLE IF NOT EXISTS price_books (
   note TEXT NOT NULL DEFAULT '',
   body TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS model_groups (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  models TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_model_groups_name ON model_groups(name COLLATE NOCASE);
 `
 
 // Service is the API-key domain store. It is safe for concurrent use.

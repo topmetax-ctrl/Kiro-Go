@@ -44,8 +44,21 @@ type apiKeyView struct {
 	CreditsRemaining      *float64 `json:"creditsRemaining,omitempty"`
 	RequestsRemaining     *int64   `json:"requestsRemaining,omitempty"`
 	HasPortalToken        bool     `json:"hasPortalToken,omitempty"`
-	// AllowedModels is empty when the key may call every model.
+	// AllowedModels is the effective list; empty when the key may call every
+	// model.
 	AllowedModels []string `json:"allowedModels,omitempty"`
+	// ModelGroups (group ids) and ExtraModels (individually allowed names) are
+	// what the effective list was built from. Always arrays, never null.
+	ModelGroups []string `json:"modelGroups"`
+	ExtraModels []string `json:"extraModels"`
+}
+
+// nonNilStrings returns list, or an empty slice for nil, so it encodes as [].
+func nonNilStrings(list []string) []string {
+	if list == nil {
+		return []string{}
+	}
+	return list
 }
 
 func toApiKeyView(e config.ApiKeyEntry) apiKeyView {
@@ -63,6 +76,9 @@ func toApiKeyView(e config.ApiKeyEntry) apiKeyView {
 		CreditsUsed:   e.CreditsUsed,
 		RequestsCount: e.RequestsCount,
 		AllowedModels: e.AllowedModels,
+		// The config file has no model groups: its single list is all extras.
+		ModelGroups: []string{},
+		ExtraModels: nonNilStrings(e.AllowedModels),
 	}
 }
 
@@ -97,6 +113,8 @@ func toApiKeyViewRecord(rec apikey.Record, hasPortal bool) apiKeyView {
 		RequestsRemaining:     rec.RemainingRequests(),
 		HasPortalToken:        hasPortal,
 		AllowedModels:         rec.Key.AllowedModels,
+		ModelGroups:           nonNilStrings(rec.Key.ModelGroups),
+		ExtraModels:           nonNilStrings(rec.Key.ExtraModels),
 	}
 	if rec.Key.LastUsedAt != nil {
 		v.LastUsedAt = rec.Key.LastUsedAt.Unix()
@@ -110,11 +128,12 @@ func toApiKeyViewRecord(rec apikey.Record, hasPortal bool) apiKeyView {
 func (h *Handler) apiListApiKeys(w http.ResponseWriter, r *http.Request) {
 	if h.keys != nil {
 		q := apikey.ListQuery{
-			Q:      strings.TrimSpace(r.URL.Query().Get("q")),
-			Status: r.URL.Query().Get("status"),
-			Quota:  r.URL.Query().Get("quota"),
-			Usage:  r.URL.Query().Get("usage"),
-			Sort:   r.URL.Query().Get("sort"),
+			Q:          strings.TrimSpace(r.URL.Query().Get("q")),
+			Status:     r.URL.Query().Get("status"),
+			Quota:      r.URL.Query().Get("quota"),
+			Usage:      r.URL.Query().Get("usage"),
+			Sort:       r.URL.Query().Get("sort"),
+			ModelGroup: strings.TrimSpace(r.URL.Query().Get("modelGroup")),
 		}
 		if v := r.URL.Query().Get("limit"); v != "" {
 			q.Limit, _ = strconv.Atoi(v)
@@ -140,6 +159,10 @@ func (h *Handler) apiListApiKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	entries := config.ListApiKeys()
+	if strings.TrimSpace(r.URL.Query().Get("modelGroup")) != "" {
+		// Config-file keys cannot hold model groups.
+		entries = nil
+	}
 	out := make([]apiKeyView, len(entries))
 	for i, e := range entries {
 		out[i] = toApiKeyView(e)
@@ -177,9 +200,33 @@ type apiKeyCreateRequest struct {
 	ExpiresAt       *int64  `json:"expiresAt,omitempty"`
 	ResetPolicy     string  `json:"resetPolicy,omitempty"`
 	EnforcementMode string  `json:"enforcementMode,omitempty"`
-	// AllowedModels limits the key to these client model names; empty or
-	// absent allows every model.
+	// ModelGroups and ExtraModels select the key's models: the union of the
+	// groups' models plus the extras. Both empty allows every model.
+	ModelGroups []string `json:"modelGroups,omitempty"`
+	ExtraModels []string `json:"extraModels,omitempty"`
+	// AllowedModels is the older single list, used (as the extras) only when
+	// modelGroups and extraModels are both absent.
 	AllowedModels []string `json:"allowedModels,omitempty"`
+}
+
+// configModelList is the single list a config-file key stores for a create
+// request: the config fallback has no model groups, so extraModels stands in
+// for allowedModels when either new field is sent.
+func (req apiKeyCreateRequest) configModelList(legacy []string) ([]string, error) {
+	if err := apikey.RequireNonBlank("extraModels", req.ExtraModels); err != nil {
+		return nil, err
+	}
+	if req.ModelGroups == nil && req.ExtraModels == nil {
+		return legacy, nil
+	}
+	return apikey.NormalizeAllowedModels(req.ExtraModels)
+}
+
+// writeKeyStoreUnavailable answers 501 for a feature only the SQLite key store
+// provides.
+func writeKeyStoreUnavailable(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusNotImplemented)
+	json.NewEncoder(w).Encode(map[string]string{"error": "key store unavailable"})
 }
 
 func (h *Handler) apiCreateApiKey(w http.ResponseWriter, r *http.Request) {
@@ -201,12 +248,22 @@ func (h *Handler) apiCreateApiKey(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 		return
 	}
+	if err := apikey.RequireNonBlank("modelGroups", req.ModelGroups); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+	if h.keys == nil && len(req.ModelGroups) > 0 {
+		writeKeyStoreUnavailable(w)
+		return
+	}
 
 	if h.keys != nil {
 		in := apikey.CreateInput{
 			Name: req.Name, Key: req.Key, Enabled: enabled,
 			TokenLimit: req.TokenLimit, CreditLimit: req.CreditLimit, RequestLimit: req.RequestLimit,
 			ResetPolicy: req.ResetPolicy, EnforcementMode: req.EnforcementMode,
+			ModelGroups: req.ModelGroups, ExtraModels: req.ExtraModels,
 			AllowedModels: allowed,
 		}
 		if req.ExpiresAt != nil && *req.ExpiresAt > 0 {
@@ -232,6 +289,11 @@ func (h *Handler) apiCreateApiKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if allowed, err = req.configModelList(allowed); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
 	keyValue := req.Key
 	if keyValue == "" {
 		keyValue = config.GenerateApiKeyValue()
@@ -282,12 +344,22 @@ func (h *Handler) apiCreateApiKeyBatch(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 		return
 	}
+	if err := apikey.RequireNonBlank("modelGroups", req.ModelGroups); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+	if h.keys == nil && len(req.ModelGroups) > 0 {
+		writeKeyStoreUnavailable(w)
+		return
+	}
 
 	if h.keys != nil {
 		in := apikey.CreateInput{
 			Name: req.Name, Enabled: enabled,
 			TokenLimit: req.TokenLimit, CreditLimit: req.CreditLimit, RequestLimit: req.RequestLimit,
 			ResetPolicy: req.ResetPolicy, EnforcementMode: req.EnforcementMode,
+			ModelGroups: req.ModelGroups, ExtraModels: req.ExtraModels,
 			AllowedModels: allowed,
 		}
 		if req.ExpiresAt != nil && *req.ExpiresAt > 0 {
@@ -321,6 +393,11 @@ func (h *Handler) apiCreateApiKeyBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if allowed, err = req.configModelList(allowed); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
 	out := make([]map[string]interface{}, 0, req.Count)
 	for i := 1; i <= req.Count; i++ {
 		keyValue := config.GenerateApiKeyValue()
@@ -359,7 +436,13 @@ type apiKeyUpdateRequest struct {
 	ExpiresAt       *int64   `json:"expiresAt,omitempty"`
 	ResetPolicy     *string  `json:"resetPolicy,omitempty"`
 	EnforcementMode *string  `json:"enforcementMode,omitempty"`
-	// AllowedModels replaces the list when present; [] allows every model.
+	// ModelGroups and ExtraModels replace that part of the selection when
+	// present; an absent one is unchanged. Nothing selected allows every model.
+	ModelGroups *[]string `json:"modelGroups,omitempty"`
+	ExtraModels *[]string `json:"extraModels,omitempty"`
+	// AllowedModels is the older single list. Sent without modelGroups and
+	// extraModels it clears the groups and becomes the extras; [] allows every
+	// model.
 	AllowedModels *[]string `json:"allowedModels,omitempty"`
 }
 
@@ -376,6 +459,7 @@ func (h *Handler) apiUpdateApiKey(w http.ResponseWriter, r *http.Request, id str
 			Name: req.Name, Enabled: req.Enabled,
 			TokenLimit: req.TokenLimit, CreditLimit: req.CreditLimit, RequestLimit: req.RequestLimit,
 			ResetPolicy: req.ResetPolicy, EnforcementMode: req.EnforcementMode,
+			ModelGroups: req.ModelGroups, ExtraModels: req.ExtraModels,
 			AllowedModels: req.AllowedModels,
 		}
 		if req.ExpiresAt != nil {
@@ -391,6 +475,10 @@ func (h *Handler) apiUpdateApiKey(w http.ResponseWriter, r *http.Request, id str
 			if err == apikey.ErrNotFound {
 				w.WriteHeader(http.StatusNotFound)
 				json.NewEncoder(w).Encode(map[string]string{"error": "API key not found"})
+				return
+			}
+			if errors.Is(err, apikey.ErrWouldUnrestrict) {
+				writeModelGroupError(w, err)
 				return
 			}
 			w.WriteHeader(http.StatusBadRequest)
@@ -426,11 +514,41 @@ func (h *Handler) apiUpdateApiKey(w http.ResponseWriter, r *http.Request, id str
 	if req.CreditLimit != nil {
 		patch.CreditLimit = *req.CreditLimit
 	}
-	if req.AllowedModels != nil {
-		allowed, err := apikey.NormalizeAllowedModels(*req.AllowedModels)
+	// The config file has no model groups; its single list plays the extras.
+	for _, f := range []struct {
+		name string
+		sent *[]string
+	}{{"modelGroups", req.ModelGroups}, {"extraModels", req.ExtraModels}} {
+		if f.sent == nil {
+			continue
+		}
+		if err := apikey.RequireNonBlank(f.name, *f.sent); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	if req.ModelGroups != nil && len(*req.ModelGroups) > 0 {
+		writeKeyStoreUnavailable(w)
+		return
+	}
+	var list *[]string
+	if req.ExtraModels != nil {
+		list = req.ExtraModels
+	} else if req.ModelGroups == nil {
+		list = req.AllowedModels
+	}
+	if list != nil {
+		allowed, err := apikey.NormalizeAllowedModels(*list)
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		// Clearing extraModels alone must not lift a restriction, the same
+		// rule the key store applies to a partial update.
+		if req.ExtraModels != nil && req.ModelGroups == nil && len(allowed) == 0 && len(existing.AllowedModels) > 0 {
+			writeModelGroupError(w, &apikey.WouldUnrestrictError{KeyIDs: []string{id}})
 			return
 		}
 		patch.AllowedModels = allowed

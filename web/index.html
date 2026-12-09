@@ -812,12 +812,13 @@
         </div>
       </div>
 
-      <!-- API Keys tab -->
+      <!-- API Keys tab: the keys and the model groups they hold, one tab each
+           (same tab pattern as the Top page). -->
       <div id="tabApikeys" class="tab-content hidden">
         <div class="card">
           <div class="card-header">
             <span class="card-title" data-i18n="apiKeys.listTitle"></span>
-            <div class="card-actions">
+            <div class="card-actions" id="apiKeysActions">
               <button class="btn btn-outline btn-sm" id="batchApiKeyBtn" type="button">
                 <i class="fa-solid fa-layer-group"></i>
                 <span data-i18n="apiKeys.batchAdd"></span>
@@ -827,61 +828,116 @@
                 <span data-i18n="apiKeys.add"></span>
               </button>
             </div>
+            <div class="card-actions hidden" id="modelGroupsActions">
+              <button class="btn btn-primary btn-sm" id="addModelGroupBtn" type="button">
+                <i class="fa-solid fa-plus"></i>
+                <span data-i18n="modelGroups.add"></span>
+              </button>
+            </div>
           </div>
-          <p class="api-hint" data-i18n="apiKeys.listHint"></p>
-          <p class="api-hint api-addr-warning hidden" id="apiKeysStoreWarning" role="status"><i class="fa-solid fa-triangle-exclamation"></i> <span></span></p>
-          <div class="toolbar" id="apiKeysToolbar">
-            <input type="text" id="apiKeysSearch" class="w-56!" data-i18n-placeholder="apiKeys.search" />
-            <select id="apiKeysFilterStatus" class="w-36!">
-              <option value="" data-i18n="filter.all"></option>
-              <option value="active" data-i18n="apiKeys.statusActive"></option>
-              <option value="disabled" data-i18n="apiKeys.statusDisabled"></option>
-              <option value="expired" data-i18n="apiKeys.statusExpired"></option>
-              <option value="exhausted" data-i18n="apiKeys.statusExhausted"></option>
-            </select>
-            <select id="apiKeysFilterQuota" class="w-36!">
-              <option value="" data-i18n="apiKeys.quotaAny"></option>
-              <option value="unlimited" data-i18n="apiKeys.unlimited"></option>
-              <option value="credits" data-i18n="apiKeys.credits"></option>
-              <option value="tokens" data-i18n="apiKeys.rawTokens"></option>
-              <option value="requests" data-i18n="apiKeys.requests"></option>
-            </select>
-            <select id="apiKeysFilterUsage" class="w-36!">
-              <option value="" data-i18n="apiKeys.usageAny"></option>
-              <option value="high" data-i18n="apiKeys.usageHigh"></option>
-              <option value="never" data-i18n="apiKeys.usageNever"></option>
-              <option value="recent" data-i18n="apiKeys.usageRecent"></option>
-            </select>
-            <select id="apiKeysSort" class="w-36!">
-              <option value="created_desc" data-i18n="apiKeys.sortCreated"></option>
-              <option value="name" data-i18n="apiKeys.sortName"></option>
-              <option value="last_used" data-i18n="apiKeys.sortLastUsed"></option>
-              <option value="usage" data-i18n="apiKeys.sortUsage"></option>
-            </select>
+          <div class="top-tabs-bar">
+            <div class="subtabs" role="tablist" id="apiKeysTabs" data-i18n-aria-label="apiKeys.views">
+              <button type="button" class="subtab" role="tab" id="apiKeysTabKeys" data-ak-tab="keys"
+                aria-controls="apiKeysPaneKeys" aria-selected="true">
+                <i class="fa-solid fa-key" aria-hidden="true"></i><span data-i18n="apiKeys.tabKeys"></span>
+              </button>
+              <button type="button" class="subtab" role="tab" id="apiKeysTabGroups" data-ak-tab="groups"
+                aria-controls="apiKeysPaneGroups" aria-selected="false" tabindex="-1">
+                <i class="fa-solid fa-object-group" aria-hidden="true"></i><span data-i18n="apiKeys.tabGroups"></span>
+              </button>
+            </div>
           </div>
-          <div id="apiKeysLoading" class="muted-text hidden" style="padding:0.75rem 0;" data-i18n="apiKeys.loading"></div>
-          <div id="apiKeysError" class="muted-text hidden" style="padding:0.75rem 0;"></div>
-          <div class="table-wrap">
-            <table class="stats-table" id="apiKeysTable">
-              <thead>
-                <tr>
-                  <th data-i18n="apiKeys.colName"></th>
-                  <th data-i18n="apiKeys.colKey"></th>
-                  <th data-i18n="apiKeys.colStatus"></th>
-                  <th data-i18n="apiKeys.colQuota"></th>
-                  <th data-i18n="apiKeys.colUsed"></th>
-                  <th data-i18n="apiKeys.colRemaining"></th>
-                  <th data-i18n="apiKeys.colRequests"></th>
-                  <th data-i18n="apiKeys.colLastUsed"></th>
-                  <th data-i18n="apiKeys.colExpiration"></th>
-                  <th data-i18n="apiKeys.colCreated"></th>
-                  <th data-i18n="apiKeys.colActions"></th>
-                </tr>
-              </thead>
-              <tbody id="apiKeysList"></tbody>
-            </table>
+
+          <div id="apiKeysPaneKeys" role="tabpanel" aria-labelledby="apiKeysTabKeys">
+            <p class="api-hint" data-i18n="apiKeys.listHint"></p>
+            <p class="api-hint api-addr-warning hidden" id="apiKeysStoreWarning" role="status"><i class="fa-solid fa-triangle-exclamation"></i> <span></span></p>
+            <div class="toolbar" id="apiKeysToolbar">
+              <input type="text" id="apiKeysSearch" class="w-56!" data-i18n-placeholder="apiKeys.search" />
+              <!-- Options are built by app.js from the model group list. -->
+              <select id="apiKeysFilterGroup" class="w-40!" data-i18n-aria-label="apiKeys.groupFilter">
+                <option value="" data-i18n="apiKeys.groupAny"></option>
+              </select>
+              <select id="apiKeysFilterStatus" class="w-36!">
+                <option value="" data-i18n="filter.all"></option>
+                <option value="active" data-i18n="apiKeys.statusActive"></option>
+                <option value="disabled" data-i18n="apiKeys.statusDisabled"></option>
+                <option value="expired" data-i18n="apiKeys.statusExpired"></option>
+                <option value="exhausted" data-i18n="apiKeys.statusExhausted"></option>
+              </select>
+              <select id="apiKeysFilterQuota" class="w-36!">
+                <option value="" data-i18n="apiKeys.quotaAny"></option>
+                <option value="unlimited" data-i18n="apiKeys.unlimited"></option>
+                <option value="credits" data-i18n="apiKeys.credits"></option>
+                <option value="tokens" data-i18n="apiKeys.rawTokens"></option>
+                <option value="requests" data-i18n="apiKeys.requests"></option>
+              </select>
+              <select id="apiKeysFilterUsage" class="w-36!">
+                <option value="" data-i18n="apiKeys.usageAny"></option>
+                <option value="high" data-i18n="apiKeys.usageHigh"></option>
+                <option value="never" data-i18n="apiKeys.usageNever"></option>
+                <option value="recent" data-i18n="apiKeys.usageRecent"></option>
+              </select>
+              <select id="apiKeysSort" class="w-36!">
+                <option value="created_desc" data-i18n="apiKeys.sortCreated"></option>
+                <option value="name" data-i18n="apiKeys.sortName"></option>
+                <option value="last_used" data-i18n="apiKeys.sortLastUsed"></option>
+                <option value="usage" data-i18n="apiKeys.sortUsage"></option>
+              </select>
+            </div>
+            <!-- Ticks survive paging and filtering, so the bar counts every ticked key,
+                 not only the ones on this page. -->
+            <div id="apiKeysBulkBar" class="batch-bar ak-bulk-bar hidden">
+              <span id="apiKeysBulkCount" class="batch-count"></span>
+              <button class="btn btn-primary btn-xs" id="apiKeysAssignGroupsBtn" type="button">
+                <i class="fa-solid fa-object-group" aria-hidden="true"></i>
+                <span data-i18n="apiKeys.bulkAssignGroups"></span>
+              </button>
+              <button class="btn btn-secondary btn-xs" id="apiKeysClearSelectionBtn" type="button" data-i18n="apiKeys.bulkClear"></button>
+            </div>
+            <div id="apiKeysLoading" class="muted-text hidden" style="padding:0.75rem 0;" data-i18n="apiKeys.loading"></div>
+            <div id="apiKeysError" class="muted-text hidden" style="padding:0.75rem 0;"></div>
+            <div class="table-wrap">
+              <table class="stats-table" id="apiKeysTable">
+                <thead>
+                  <tr>
+                    <th class="ak-check-col"><input type="checkbox" id="apiKeysSelectAll" aria-label=""
+                      data-i18n-aria-label="apiKeys.selectPage" data-i18n-title="apiKeys.selectPage" /></th>
+                    <th data-i18n="apiKeys.colName"></th>
+                    <th data-i18n="apiKeys.colKey"></th>
+                    <th data-i18n="apiKeys.colStatus"></th>
+                    <th data-i18n="apiKeys.colQuota"></th>
+                    <th data-i18n="apiKeys.colUsed"></th>
+                    <th data-i18n="apiKeys.colRemaining"></th>
+                    <th data-i18n="apiKeys.colRequests"></th>
+                    <th data-i18n="apiKeys.colLastUsed"></th>
+                    <th data-i18n="apiKeys.colExpiration"></th>
+                    <th data-i18n="apiKeys.colCreated"></th>
+                    <th data-i18n="apiKeys.colActions"></th>
+                  </tr>
+                </thead>
+                <tbody id="apiKeysList"></tbody>
+              </table>
+            </div>
+            <div id="apiKeysPager" class="toolbar" style="margin-top:0.75rem;"></div>
           </div>
-          <div id="apiKeysPager" class="toolbar" style="margin-top:0.75rem;"></div>
+
+          <div id="apiKeysPaneGroups" role="tabpanel" aria-labelledby="apiKeysTabGroups" hidden>
+            <p class="api-hint" data-i18n="modelGroups.hint"></p>
+            <div class="table-wrap">
+              <table class="stats-table" id="modelGroupsTable">
+                <thead>
+                  <tr>
+                    <th data-i18n="apiKeys.colName"></th>
+                    <th data-i18n="modelGroups.colDescription"></th>
+                    <th class="num" data-i18n="modelGroups.colModels"></th>
+                    <th class="num" data-i18n="modelGroups.colKeys"></th>
+                    <th data-i18n="apiKeys.colActions"></th>
+                  </tr>
+                </thead>
+                <tbody id="modelGroupsList"></tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -1952,11 +2008,17 @@
             <label for="apiKeyForm_modelScope" data-i18n="apiKeys.modelScope"></label>
             <select id="apiKeyForm_modelScope">
               <option value="all" data-i18n="apiKeys.modelScopeAll"></option>
-              <option value="selected" data-i18n="apiKeys.modelScopeSelected"></option>
+              <option value="selected" data-i18n="apiKeys.modelScopeLimited"></option>
             </select>
             <small data-i18n="apiKeys.modelScopeHint"></small>
           </div>
           <div class="form-group hidden" id="apiKeyForm_modelsGroup">
+            <div class="ak-subsection">
+              <span class="ak-subhead" id="apiKeyForm_groupHead" data-i18n="apiKeys.groupsLabel"></span>
+              <div class="ak-group-chips" id="apiKeyForm_groupList" role="group" aria-labelledby="apiKeyForm_groupHead"></div>
+              <small data-i18n="apiKeys.groupsHint"></small>
+            </div>
+            <span class="ak-subhead" data-i18n="apiKeys.extraModelsLabel"></span>
             <div class="ak-models-toolbar">
               <input type="search" id="apiKeyForm_modelFilter" spellcheck="false" autocomplete="off" aria-label=""
                 data-i18n-aria-label="apiKeys.modelFilter" data-i18n-placeholder="apiKeys.modelFilter" />
@@ -1964,8 +2026,13 @@
               <button type="button" class="ak-preset" id="apiKeyForm_modelsNone" data-i18n="apiKeys.modelsClear"></button>
             </div>
             <div class="ak-model-list" id="apiKeyForm_modelList" role="group" aria-label=""
-              data-i18n-aria-label="apiKeys.modelScopeSelected"></div>
+              data-i18n-aria-label="apiKeys.extraModelsLabel"></div>
             <small id="apiKeyForm_modelCount" aria-live="polite"></small>
+            <!-- Shown for a credit limit when a selected model has no price:
+                 such a key is refused on that model (model_not_priced). -->
+            <p class="ak-assign-note ak-unpriced-note hidden" id="apiKeyForm_unpricedNote" aria-live="polite">
+              <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> <span id="apiKeyForm_unpricedNoteText"></span>
+            </p>
           </div>
         </div>
         <details id="apiKeyForm_advanced" class="api-key-advanced">
@@ -2006,6 +2073,82 @@
       <div class="modal-footer">
         <button class="btn btn-secondary" id="apiKeyModalCancelBtn" type="button" data-i18n="apiKeys.cancelBtn"></button>
         <button class="btn btn-primary" id="apiKeyModalSaveBtn" type="button" data-i18n="apiKeys.saveBtn"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Model group editor. The checklist is the same picker as the key modal's. -->
+  <div id="modelGroupModal" class="modal">
+    <div class="modal-content api-key-modal">
+      <div class="modal-header">
+        <span class="modal-title" id="modelGroupModalTitle" data-i18n="modelGroups.modalTitleCreate"></span>
+        <button class="modal-close" id="modelGroupModalClose" type="button" aria-label=""
+          data-i18n-aria-label="common.close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="modelGroupForm_name" data-i18n="modelGroups.formName"></label>
+          <input type="text" id="modelGroupForm_name" maxlength="64" autocomplete="off"
+            data-i18n-placeholder="modelGroups.formNamePlaceholder" />
+        </div>
+        <div class="form-group">
+          <label for="modelGroupForm_description" data-i18n="modelGroups.formDescription"></label>
+          <textarea id="modelGroupForm_description" rows="2" maxlength="240"
+            data-i18n-placeholder="modelGroups.formDescriptionPlaceholder"></textarea>
+        </div>
+        <div class="ak-panel">
+          <div class="form-group">
+            <span class="ak-subhead" data-i18n="modelGroups.formModels"></span>
+            <div class="ak-models-toolbar">
+              <input type="search" id="modelGroupForm_modelFilter" spellcheck="false" autocomplete="off" aria-label=""
+                data-i18n-aria-label="apiKeys.modelFilter" data-i18n-placeholder="apiKeys.modelFilter" />
+              <button type="button" class="ak-preset" id="modelGroupForm_modelsAll" data-i18n="apiKeys.modelsSelectAll"></button>
+              <button type="button" class="ak-preset" id="modelGroupForm_modelsNone" data-i18n="apiKeys.modelsClear"></button>
+            </div>
+            <div class="ak-model-list" id="modelGroupForm_modelList" role="group" aria-label=""
+              data-i18n-aria-label="modelGroups.formModels"></div>
+            <small id="modelGroupForm_modelCount" aria-live="polite"></small>
+            <small data-i18n="modelGroups.haikuHint"></small>
+          </div>
+        </div>
+        <div class="ak-form-error hidden" id="modelGroupForm_error" role="alert"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="modelGroupModalCancelBtn" type="button" data-i18n="apiKeys.cancelBtn"></button>
+        <button class="btn btn-primary" id="modelGroupModalSaveBtn" type="button" data-i18n="apiKeys.saveBtn"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bulk "Assign groups" for the keys ticked in the API Keys list. -->
+  <div id="modelGroupAssignModal" class="modal">
+    <div class="modal-content api-key-modal">
+      <div class="modal-header">
+        <span class="modal-title" data-i18n="modelGroups.assignTitle"></span>
+        <button class="modal-close" id="modelGroupAssignClose" type="button" aria-label=""
+          data-i18n-aria-label="common.close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="confirm-message" id="modelGroupAssignSummary"></p>
+        <div class="form-group">
+          <span class="ak-subhead" id="modelGroupAssignAddHead" data-i18n="modelGroups.assignAdd"></span>
+          <div class="ak-group-chips" id="modelGroupAssignAdd" role="group" aria-labelledby="modelGroupAssignAddHead"></div>
+        </div>
+        <div class="form-group">
+          <span class="ak-subhead" id="modelGroupAssignRemoveHead" data-i18n="modelGroups.assignRemove"></span>
+          <div class="ak-group-chips" id="modelGroupAssignRemove" role="group" aria-labelledby="modelGroupAssignRemoveHead"></div>
+          <small data-i18n="modelGroups.assignHint"></small>
+        </div>
+        <!-- Shown while ticked keys allow every model and a group is ticked to
+             add: a bulk add skips such keys, so they keep every model. -->
+        <p class="ak-assign-note hidden" id="modelGroupAssignNote" aria-live="polite">
+          <i class="fa-solid fa-circle-info" aria-hidden="true"></i> <span id="modelGroupAssignNoteText"></span>
+        </p>
+        <div class="ak-form-error hidden" id="modelGroupAssignError" role="alert"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="modelGroupAssignCancelBtn" type="button" data-i18n="apiKeys.cancelBtn"></button>
+        <button class="btn btn-primary" id="modelGroupAssignSaveBtn" type="button" data-i18n="modelGroups.assignBtn"></button>
       </div>
     </div>
   </div>

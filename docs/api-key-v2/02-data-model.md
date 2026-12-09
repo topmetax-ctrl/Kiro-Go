@@ -43,7 +43,7 @@ before adding them, so reopening a migrated file is a no-op.
 | updated_at | INTEGER | |
 | last_used_at | INTEGER | nullable |
 | expires_at | INTEGER | nullable; 0/NULL = none |
-| metadata | TEXT | JSON object, default `{}`; `allowedModels` holds the key's model list (absent = every model) |
+| metadata | TEXT | JSON object, default `{}`. `allowedModels` is the effective model list the request gate reads (absent = every model). `modelGroups` (group ids) and `extraModels` (individually allowed names) record how it was chosen; `allowedModels` is always written as their union |
 
 ### api_key_quotas
 
@@ -153,6 +153,27 @@ so a cache hit rate is `cache_read_tokens / cache_input_tokens`.
 The highest version is the active book. A fresh store is seeded with the
 built-in default book, unpublished. See
 [billing-and-pricing.md](../billing-and-pricing.md).
+
+### model_groups
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT PK | `mg_` + 16 hex characters |
+| name | TEXT | unique, case-insensitive (`idx_model_groups_name`) |
+| description | TEXT | optional |
+| models | TEXT | JSON array of model names |
+| created_at / updated_at | INTEGER | unix seconds |
+
+At most 200 groups, and at most 50 groups per key. Editing a group rewrites
+the `allowedModels` of every key that holds it, in the same transaction.
+The table is created with `CREATE TABLE IF NOT EXISTS`, so it needs no schema
+version bump, and a binary from before model groups ignores it.
+
+A binary from before model groups edits only `allowedModels` and leaves
+`modelGroups` and `extraModels` behind. When `allowedModels` is no longer the
+union those fields give, the stored list wins: the key is read and shown as a
+single-list key (no groups, `extraModels` = `allowedModels`), so editing it can
+never bring the stale groups' models back.
 
 ### import_state
 

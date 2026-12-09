@@ -180,6 +180,7 @@
     renderTopModelProviders();
     renderTopModels();
     renderApiKeys();
+    renderModelGroupsViews();
     renderPricing();
     syncApiKeyCreditHelper();
     // Inline stats and any expanded detail panels are innerHTML-built, so they
@@ -2489,14 +2490,58 @@
   let apiKeyModalSubmitting = false;
   let apiKeyLastPortalUrl = '';
   let apiKeyBatchSecrets = [];
-  // Model picker of the key modal. Ticks live in a Set so filtering the list
-  // never drops a choice; options are reloaded each time the modal opens
-  // because routes change underneath it.
+  // Model catalog behind every model checklist (key modal, group editor). It is
+  // reloaded each time one of those dialogs opens because routes change
+  // underneath it; until the first load lands no name is tagged "no route".
   let apiKeyModelOptions = { models: [], unlisted: [] };
-  let apiKeyModelChecked = new Set();
-  let apiKeyModelInitial = new Set();
+  let apiKeyModelOptionsState = 'idle'; // idle | loading | ready | error
   let apiKeyModelLoadSeq = 0;
-  let apiKeysQuery = { q: '', status: '', quota: '', usage: '', sort: 'created_desc', offset: 0, limit: 50 };
+  // A model checklist. Ticks live in a Set so filtering the list never drops a
+  // choice; `initial` keeps every name the record held when its dialog opened
+  // listed, even one with no route any more, so nothing the operator did not
+  // touch disappears on save. `covered` (key modal only) maps a model to the
+  // ticked groups that already grant it: those rows render ticked and locked.
+  // Element ids are the prefix plus _modelList, _modelFilter, _modelCount,
+  // _modelsAll and _modelsNone.
+  function makeModelPicker(prefix, countText) {
+    return { prefix, countText, checked: new Set(), initial: new Set(), covered: new Map() };
+  }
+  const apiKeyModelPicker = makeModelPicker('apiKeyForm', (p, total) => {
+    const effective = new Set(p.covered.keys());
+    p.checked.forEach(n => effective.add(n));
+    return t('apiKeys.modelsEffective', effective.size, total, apiKeyGroupChecked.size);
+  });
+  const groupModelPicker = makeModelPicker('modelGroupForm', (p, total) =>
+    t('apiKeys.modelsCount', p.checked.size, total));
+  let apiKeysQuery = { q: '', status: '', quota: '', usage: '', modelGroup: '', sort: 'created_desc', offset: 0, limit: 50 };
+  // Keys ticked in the list, id -> { name, open }. Kept across paging and
+  // filtering so a bulk change can gather keys from several pages. The name
+  // labels a refusal; `open` (the key allows every model) drives the bulk
+  // dialog's warning that adding a group narrows such a key. Both are refreshed
+  // whenever the key shows up in a loaded page again.
+  const apiKeySelected = new Map();
+  function apiKeySelectionInfo(item) {
+    const scope = apiKeyModelScope(item);
+    return { name: (item && item.name) || '', open: !scope.groups.length && !scope.extras.length };
+  }
+  // What the key modal opened with: an edit sends the model fields only when
+  // the operator changed them (see submitApiKeyModal).
+  let apiKeyModelOpened = { scope: 'all', groups: [], extras: [] };
+  // Model groups: named model lists a key holds instead of (or besides)
+  // individually ticked models. One cache serves the groups tab, the key modal,
+  // the list's group filter and badges, and the bulk-assign dialog;
+  // loadModelGroups refreshes it after every change that moves a group or its
+  // key count.
+  let modelGroupsCache = [];
+  let modelGroupsState = 'idle'; // idle | loading | ready | error | unsupported
+  let modelGroupsLoadSeq = 0;
+  let modelGroupEditingId = '';
+  let modelGroupSubmitting = false;
+  // Group ids ticked in the key modal, and in the bulk dialog's two lists.
+  let apiKeyGroupChecked = new Set();
+  const modelGroupAssign = { add: new Set(), remove: new Set(), submitting: false };
+  const API_KEYS_TABS = ['keys', 'groups'];
+  let apiKeysTab = readListPref('kiro_apikeys_tab', API_KEYS_TABS, 'keys');
 
   let upstreamCache = { providers: [], routes: [] };
   let upstreamEditingId = '';
@@ -2668,6 +2713,7 @@
       if (q.status) params.set('status', q.status);
       if (q.quota) params.set('quota', q.quota);
       if (q.usage) params.set('usage', q.usage);
+      if (q.modelGroup) params.set('modelGroup', q.modelGroup);
       if (q.sort) params.set('sort', q.sort);
       params.set('offset', String(q.offset || 0));
       params.set('limit', String(q.limit || 50));
@@ -2676,6 +2722,7 @@
       const d = await res.json();
       apiKeysCache = Array.isArray(d.apiKeys) ? d.apiKeys : [];
       apiKeysTotal = typeof d.total === 'number' ? d.total : apiKeysCache.length;
+      apiKeysCache.forEach(k => { if (k && apiKeySelected.has(k.id)) apiKeySelected.set(k.id, apiKeySelectionInfo(k)); });
       renderStoreHealth(d.storeHealth);
       renderApiKeys();
     } catch (e) {
@@ -2786,24 +2833,65 @@
     try { return new Date(sec * 1000).toLocaleString(); } catch (e) { return '—'; }
   }
 
+  // apiKeyModelScope reads which groups and individually ticked models a key
+  // holds. A key from a server that predates groups, or one whose new fields are
+  // empty while it still carries a list, shows that list as individual models,
+  // so a restricted key never reads as "All models".
+  function apiKeyModelScope(item) {
+    const list = (v) => Array.isArray(v) ? v.filter(Boolean) : [];
+    const groups = list(item && item.modelGroups);
+    let extras = list(item && item.extraModels);
+    if (!groups.length && !extras.length) extras = list(item && item.allowedModels);
+    return { groups, extras };
+  }
+
+  function modelGroupById(id) {
+    return modelGroupsCache.find(g => g && g.id === id) || null;
+  }
+  function modelGroupModels(group) {
+    return group && Array.isArray(group.models) ? group.models : [];
+  }
+
+  // The name cell's badges: one per group (models in the tooltip), then the
+  // individually ticked models -- "+N models" beside groups, "N models" alone.
+  // They wrap on their own line under the name so several groups do not widen
+  // the column and squeeze the actions.
+  function apiKeyModelBadges(item) {
+    const scope = apiKeyModelScope(item);
+    // Until the group list has loaded a badge has no name to show yet; after
+    // that, an id the list does not know is shown as is.
+    const pending = modelGroupsState === 'idle' || modelGroupsState === 'loading';
+    const html = scope.groups.map(gid => {
+      const g = modelGroupById(gid);
+      const title = g ? modelGroupModels(g).join(', ') : pending ? '' : t('modelGroups.unknown');
+      const label = g ? (g.name || gid) : pending ? '…' : gid;
+      return '<span class="ak-group-badge"' + (title ? ' title="' + escapeAttr(title) + '"' : '') + '>' + escapeHtml(label) + '</span>';
+    });
+    if (scope.extras.length) {
+      html.push('<span class="ak-model-badge" title="' + escapeAttr(scope.extras.join(', ')) + '">' +
+        escapeHtml(t(scope.groups.length ? 'apiKeys.extraModelsBadge' : 'apiKeys.modelsBadge', scope.extras.length)) + '</span>');
+    }
+    return html.length ? '<div class="ak-key-badges">' + html.join('') + '</div>' : '';
+  }
+
   function renderApiKeys() {
     const list = $('apiKeysList');
     if (!list) return;
     if (!apiKeysCache.length) {
-      list.innerHTML = '<tr><td colspan="11" class="muted-text" style="padding:0.75rem;">' + escapeHtml(t('apiKeys.empty')) + '</td></tr>';
+      list.innerHTML = '<tr><td colspan="12" class="muted-text" style="padding:0.75rem;">' + escapeHtml(t('apiKeys.empty')) + '</td></tr>';
       renderApiKeysPager();
+      syncApiKeySelection();
       return;
     }
     list.innerHTML = apiKeysCache.map(item => {
       const id = escapeAttr(item.id || '');
-      const name = item.name ? escapeHtml(item.name) : escapeHtml(t('apiKeys.unnamed'));
+      const label = item.name || t('apiKeys.unnamed');
+      const name = escapeHtml(label);
       const warn = usageWarnClass(item);
-      const models = Array.isArray(item.allowedModels) ? item.allowedModels : [];
-      const modelBadge = models.length
-        ? '<span class="ak-model-badge" title="' + escapeAttr(models.join(', ')) + '">' + escapeHtml(t('apiKeys.modelsBadge', models.length)) + '</span>'
-        : '';
       return '<tr data-apikey-id="' + id + '"' + (warn ? ' class="' + warn + '"' : '') + '>' +
-        '<td>' + name + modelBadge + '</td>' +
+        '<td class="ak-check-col"><input type="checkbox" data-apikey-select="1" data-id="' + id + '"' +
+          (apiKeySelected.has(item.id) ? ' checked' : '') + ' aria-label="' + escapeAttr(t('apiKeys.selectKey', label)) + '" /></td>' +
+        '<td>' + name + apiKeyModelBadges(item) + '</td>' +
         '<td class="font-mono text-xs">' + escapeHtml(item.keyMasked || '') + '</td>' +
         '<td>' + apiKeyStatusBadge(item) + '</td>' +
         '<td>' + escapeHtml(apiKeyQuotaLabel(item)) + '</td>' +
@@ -2825,6 +2913,32 @@
         '</div></td></tr>';
     }).join('');
     renderApiKeysPager();
+    syncApiKeySelection();
+  }
+
+  // The header box reflects this page only (ticked, partly ticked, none); the
+  // bulk bar counts every ticked key, on any page.
+  function syncApiKeySelection() {
+    const all = $('apiKeysSelectAll');
+    if (all) {
+      const onPage = apiKeysCache.filter(k => apiKeySelected.has(k.id)).length;
+      all.checked = apiKeysCache.length > 0 && onPage === apiKeysCache.length;
+      all.indeterminate = onPage > 0 && onPage < apiKeysCache.length;
+      all.disabled = !apiKeysCache.length;
+    }
+    const bar = $('apiKeysBulkBar');
+    if (bar) bar.classList.toggle('hidden', !apiKeySelected.size);
+    const count = $('apiKeysBulkCount');
+    if (count) count.textContent = t('batch.selected', formatNum(apiKeySelected.size));
+  }
+
+  function selectApiKeysOnPage(on) {
+    apiKeysCache.forEach(k => {
+      if (!k || !k.id) return;
+      if (on) apiKeySelected.set(k.id, apiKeySelectionInfo(k));
+      else apiKeySelected.delete(k.id);
+    });
+    renderApiKeys();
   }
 
   function primaryLimit(item) {
@@ -2868,16 +2982,32 @@
   // The modal estimates how far a credit amount goes from the saved price
   // book's read model. It is fetched once per page load and replaced whenever
   // the Pricing page loads or saves a book, so both show the same prices.
-  const apiKeyPricing = { state: 'idle', preview: null, promise: null };
+  // `priced` holds every name (model or alias) the active book prices: a
+  // credit-limited key is refused on any other model (403 model_not_priced).
+  const apiKeyPricing = { state: 'idle', preview: null, priced: null, promise: null };
   // Set once the operator picks a limit type, so a late price-book answer never
   // overrides their choice with the credits default.
   let apiKeyLimitByTouched = false;
-  function rememberApiKeyPricing(preview) {
+  function rememberApiKeyPricing(preview, book) {
     const ready = !!preview && Array.isArray(preview.models) && preview.models.length > 0;
     apiKeyPricing.state = ready ? 'ready' : 'none';
     apiKeyPricing.preview = ready ? preview : null;
+    apiKeyPricing.priced = null;
+    if (ready && book && Array.isArray(book.models)) {
+      const names = new Set();
+      book.models.forEach(m => {
+        if (!m) return;
+        [m.model].concat(Array.isArray(m.aliases) ? m.aliases : []).forEach(n => {
+          const v = String(n || '').trim();
+          if (v) names.add(v);
+        });
+      });
+      apiKeyPricing.priced = names;
+    }
     applyApiKeyDefaultLimit();
     syncApiKeyCreditHelper();
+    if (isDialogOpen('apiKeyModal')) renderModelPicker(apiKeyModelPicker);
+    if (isDialogOpen('modelGroupModal')) renderModelPicker(groupModelPicker);
   }
   function ensureApiKeyPricing() {
     if (apiKeyPricing.promise) return apiKeyPricing.promise;
@@ -2890,7 +3020,7 @@
         if (res.status === 404) { rememberApiKeyPricing(null); return; }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const d = await res.json();
-        rememberApiKeyPricing(d && d.preview);
+        rememberApiKeyPricing(d && d.preview, d && d.book);
       } catch (e) {
         // Transient: ask again the next time the modal opens.
         apiKeyPricing.state = 'idle';
@@ -2937,6 +3067,7 @@
     const rawHint = $('apiKeyForm_rawTokensHint');
     if (rawHint) rawHint.classList.toggle('hidden', by !== 'tokens');
     syncApiKeyCreditHelper();
+    syncApiKeyUnpricedNote();
     const box = $('apiKeyForm_presets');
     if (!box) return;
     // One credit is one standard input token, so useful amounts are millions.
@@ -2983,69 +3114,176 @@
     const selected = $('apiKeyForm_modelScope') && $('apiKeyForm_modelScope').value === 'selected';
     const grp = $('apiKeyForm_modelsGroup');
     if (grp) grp.classList.toggle('hidden', !selected);
-    if (selected) renderApiKeyModelList();
+    if (selected) {
+      renderApiKeyGroupChips();
+      renderModelPicker(apiKeyModelPicker);
+    }
+    syncApiKeyUnpricedNote();
   }
 
-  // Names the picker shows: the catalog, disabled routes, and every name the key
-  // held when the modal opened, even one with no route any more, so nothing the
-  // operator did not touch disappears on save.
-  function apiKeyModelNames() {
+  function pickerEl(p, suffix) {
+    return $(p.prefix + '_' + suffix);
+  }
+
+  // Names a picker shows: the catalog, disabled routes, the names its record
+  // held when the dialog opened, the current ticks and the models of ticked
+  // groups.
+  function modelPickerNames(p) {
     const names = [];
     const seen = new Set();
     const add = (n) => { if (n && !seen.has(n)) { seen.add(n); names.push(n); } };
     (apiKeyModelOptions.models || []).forEach(add);
-    apiKeyModelInitial.forEach(add);
-    apiKeyModelChecked.forEach(add);
+    p.initial.forEach(add);
+    p.checked.forEach(add);
+    p.covered.forEach((_, n) => add(n));
     return names.sort((a, b) => a.localeCompare(b));
   }
 
-  function renderApiKeyModelList() {
-    const box = $('apiKeyForm_modelList');
+  function renderModelPicker(p) {
+    const box = pickerEl(p, 'modelList');
     if (!box) return;
-    const filter = ($('apiKeyForm_modelFilter') ? $('apiKeyForm_modelFilter').value : '').trim().toLowerCase();
+    const filterEl = pickerEl(p, 'modelFilter');
+    const filter = (filterEl ? filterEl.value : '').trim().toLowerCase();
+    const ready = apiKeyModelOptionsState === 'ready';
     const known = new Set(apiKeyModelOptions.models || []);
     const unlisted = new Set(apiKeyModelOptions.unlisted || []);
-    const names = apiKeyModelNames().filter(n => !filter || n.toLowerCase().includes(filter));
+    const priced = apiKeyPricing.state === 'ready' ? apiKeyPricing.priced : null;
+    const names = modelPickerNames(p).filter(n => !filter || n.toLowerCase().includes(filter));
     if (!names.length) {
-      box.innerHTML = '<div class="ak-model-empty">' + escapeHtml(t(filter ? 'apiKeys.modelsNoMatch' : 'apiKeys.modelsNone')) + '</div>';
+      const key = filter ? 'apiKeys.modelsNoMatch'
+        : apiKeyModelOptionsState === 'loading' ? 'apiKeys.modelsLoading' : 'apiKeys.modelsNone';
+      box.innerHTML = '<div class="ak-model-empty">' + escapeHtml(t(key)) + '</div>';
     } else {
       box.innerHTML = names.map(n => {
-        let tag = '';
-        if (!known.has(n)) tag = t('apiKeys.modelTagMissing');
-        else if (unlisted.has(n)) tag = t('apiKeys.modelTagDisabled');
-        return '<label class="ak-model-option" title="' + escapeAttr(n) + '">' +
-          '<input type="checkbox" data-model="' + escapeAttr(n) + '"' + (apiKeyModelChecked.has(n) ? ' checked' : '') + ' />' +
+        const via = p.covered.get(n);
+        const tags = [];
+        const tag = (text, tip) => tags.push({ text, tip: tip || text });
+        if (via) tag(t('apiKeys.modelTagGroup', via.join(', ')));
+        if (via && p.checked.has(n) && p.initial.has(n)) tag(t('apiKeys.modelTagOwn'));
+        if (ready && !known.has(n)) tag(t('apiKeys.modelTagMissing'));
+        else if (unlisted.has(n)) tag(t('apiKeys.modelTagDisabled'));
+        if (priced && !priced.has(n)) tag(t('apiKeys.modelTagNoPrice'), t('apiKeys.modelTagNoPriceTip'));
+        return '<label class="ak-model-option' + (via ? ' is-covered' : '') + '" title="' + escapeAttr(n) + '">' +
+          '<input type="checkbox" data-model="' + escapeAttr(n) + '"' +
+            (via || p.checked.has(n) ? ' checked' : '') + (via ? ' disabled' : '') + ' />' +
           '<span class="ak-model-name">' + escapeHtml(n) + '</span>' +
-          (tag ? '<span class="ak-model-tag">' + escapeHtml(tag) + '</span>' : '') +
+          tags.map(g => '<span class="ak-model-tag" title="' + escapeAttr(g.tip) + '">' + escapeHtml(g.text) + '</span>').join('') +
           '</label>';
       }).join('');
     }
-    syncApiKeyModelCount();
+    syncModelPickerCount(p);
   }
 
-  function syncApiKeyModelCount() {
-    const el = $('apiKeyForm_modelCount');
-    if (el) el.textContent = t('apiKeys.modelsCount', apiKeyModelChecked.size, apiKeyModelNames().length);
+  function syncModelPickerCount(p) {
+    const el = pickerEl(p, 'modelCount');
+    if (el) el.textContent = p.countText(p, modelPickerNames(p).length);
+    if (p === apiKeyModelPicker) syncApiKeyUnpricedNote();
   }
 
-  // Toggle every model the filter currently shows; hidden ticks are kept.
-  function setVisibleApiKeyModels(on) {
-    const box = $('apiKeyForm_modelList');
+  // A credit-limited key is refused (403 model_not_priced) on every model the
+  // price book does not price, so the key modal names the selected ones while
+  // the operator can still change the selection or the limit type.
+  function syncApiKeyUnpricedNote() {
+    const note = $('apiKeyForm_unpricedNote');
+    if (!note) return;
+    const priced = apiKeyPricing.state === 'ready' ? apiKeyPricing.priced : null;
+    const selected = $('apiKeyForm_modelScope') && $('apiKeyForm_modelScope').value === 'selected';
+    const credits = $('apiKeyForm_limitBy') && $('apiKeyForm_limitBy').value === 'credits';
+    let names = [];
+    if (priced && selected && credits) {
+      const effective = new Set(apiKeyModelPicker.covered.keys());
+      apiKeyModelPicker.checked.forEach(n => effective.add(n));
+      names = Array.from(effective).filter(n => !priced.has(n)).sort((a, b) => a.localeCompare(b));
+    }
+    note.classList.toggle('hidden', !names.length);
+    const text = $('apiKeyForm_unpricedNoteText');
+    if (text) {
+      text.textContent = !names.length ? '' : t('apiKeys.unpricedWarn', formatNum(names.length),
+        names.slice(0, 5).join(', ') + (names.length > 5 ? ', …' : ''));
+    }
+  }
+
+  // Toggle every model the filter currently shows; hidden ticks are kept. A row
+  // a ticked group covers stays ticked on screen, but its own tick follows the
+  // button (Clear is how an individual grant under a group is dropped), so it
+  // reads that way again once the group is unticked.
+  function setVisiblePickerModels(p, on) {
+    const box = pickerEl(p, 'modelList');
     if (!box) return;
     box.querySelectorAll('input[data-model]').forEach(el => {
-      el.checked = on;
-      if (on) apiKeyModelChecked.add(el.dataset.model);
-      else apiKeyModelChecked.delete(el.dataset.model);
+      if (on) p.checked.add(el.dataset.model);
+      else p.checked.delete(el.dataset.model);
     });
-    syncApiKeyModelCount();
+    renderModelPicker(p);
   }
 
+  function bindModelPicker(p) {
+    const filter = pickerEl(p, 'modelFilter');
+    if (filter) filter.addEventListener('input', () => renderModelPicker(p));
+    const all = pickerEl(p, 'modelsAll');
+    if (all) all.addEventListener('click', () => setVisiblePickerModels(p, true));
+    const none = pickerEl(p, 'modelsNone');
+    if (none) none.addEventListener('click', () => setVisiblePickerModels(p, false));
+    const list = pickerEl(p, 'modelList');
+    if (list) list.addEventListener('change', e => {
+      const box = e.target.closest('input[data-model]');
+      if (!box || box.disabled) return;
+      if (box.checked) p.checked.add(box.dataset.model);
+      else p.checked.delete(box.dataset.model);
+      syncModelPickerCount(p);
+    });
+  }
+
+  // Models the ticked groups grant, name -> group names. A ticked id missing
+  // from the cache grants nothing here: its models are unknown, not empty.
+  function syncApiKeyCovered() {
+    const covered = new Map();
+    apiKeyGroupChecked.forEach(gid => {
+      const g = modelGroupById(gid);
+      if (!g) return;
+      modelGroupModels(g).forEach(m => {
+        if (!covered.has(m)) covered.set(m, []);
+        covered.get(m).push(g.name);
+      });
+    });
+    apiKeyModelPicker.covered = covered;
+  }
+
+  // groupChipsHtml builds one checkbox chip per group (name, model count, the
+  // models in the tooltip). Ticked ids the cache does not know are still listed
+  // so they can be unticked rather than silently kept or dropped. `attrs` adds
+  // per-list data attributes to each box.
+  function groupChipsHtml(checked, attrs) {
+    const ids = modelGroupsCache.map(g => g.id);
+    checked.forEach(gid => { if (!ids.includes(gid)) ids.push(gid); });
+    if (!ids.length) {
+      const key = modelGroupsState === 'loading' || modelGroupsState === 'idle' ? 'modelGroups.loading'
+        : modelGroupsState === 'error' ? 'modelGroups.loadFailed'
+        : modelGroupsState === 'unsupported' ? 'modelGroups.unsupported' : 'apiKeys.groupsNone';
+      return '<div class="ak-model-empty">' + escapeHtml(t(key)) + '</div>';
+    }
+    return ids.map(gid => {
+      const g = modelGroupById(gid);
+      const models = modelGroupModels(g);
+      return '<label class="ak-group-chip" title="' + escapeAttr(g ? models.join(', ') : t('modelGroups.unknown')) + '">' +
+        '<input type="checkbox" data-group="' + escapeAttr(gid) + '"' + (attrs || '') + (checked.has(gid) ? ' checked' : '') + ' />' +
+        '<span class="ak-group-chip-name">' + escapeHtml(g ? g.name : gid) + '</span>' +
+        (g ? '<span class="ak-group-chip-count">' + escapeHtml(t('apiKeys.modelsBadge', models.length)) + '</span>' : '') +
+        '</label>';
+    }).join('');
+  }
+
+  function renderApiKeyGroupChips() {
+    const box = $('apiKeyForm_groupList');
+    if (box) box.innerHTML = groupChipsHtml(apiKeyGroupChecked);
+    syncApiKeyCovered();
+  }
+
+  // Loads the model catalog and redraws whichever checklist is open.
   async function loadApiKeyModelOptions() {
     const seq = ++apiKeyModelLoadSeq;
-    const box = $('apiKeyForm_modelList');
-    if (box && !(apiKeyModelOptions.models || []).length) {
-      box.innerHTML = '<div class="ak-model-empty">' + escapeHtml(t('apiKeys.loading')) + '</div>';
-    }
+    if (apiKeyModelOptionsState !== 'ready') apiKeyModelOptionsState = 'loading';
+    renderOpenModelPickers();
     try {
       const res = await api('/api-keys/model-options');
       if (!res.ok) throw new Error('http ' + res.status);
@@ -3055,11 +3293,18 @@
         models: Array.isArray(d.models) ? d.models : [],
         unlisted: Array.isArray(d.unlisted) ? d.unlisted : []
       };
+      apiKeyModelOptionsState = 'ready';
     } catch (e) {
       if (seq !== apiKeyModelLoadSeq) return;
+      if (apiKeyModelOptionsState !== 'ready') apiKeyModelOptionsState = 'error';
       toast(t('apiKeys.modelsLoadFailed'), 'error');
     }
-    syncModelScopeUI();
+    renderOpenModelPickers();
+  }
+
+  function renderOpenModelPickers() {
+    if (isDialogOpen('apiKeyModal')) syncModelScopeUI();
+    if (isDialogOpen('modelGroupModal')) renderModelPicker(groupModelPicker);
   }
 
   function openApiKeyModal(entry, mode) {
@@ -3111,13 +3356,26 @@
       }
     }
     syncLimitByUI();
-    const allowed = entry && Array.isArray(entry.allowedModels) ? entry.allowedModels : [];
-    apiKeyModelChecked = new Set(allowed);
-    apiKeyModelInitial = new Set(allowed);
-    if ($('apiKeyForm_modelScope')) $('apiKeyForm_modelScope').value = allowed.length ? 'selected' : 'all';
+    const scope = apiKeyModelScope(entry);
+    apiKeyGroupChecked = new Set(scope.groups);
+    apiKeyModelPicker.checked = new Set(scope.extras);
+    apiKeyModelPicker.initial = new Set(scope.extras);
+    apiKeyModelPicker.covered = new Map();
+    const scopeSel = $('apiKeyForm_modelScope');
+    const openedScope = scope.groups.length || scope.extras.length ? 'selected' : 'all';
+    if (scopeSel) {
+      scopeSel.value = openedScope;
+      syncCustomSelect(scopeSel);
+    }
+    apiKeyModelOpened = {
+      scope: openedScope,
+      groups: Array.from(apiKeyGroupChecked).sort(),
+      extras: Array.from(apiKeyModelPicker.checked).sort()
+    };
     if ($('apiKeyForm_modelFilter')) $('apiKeyForm_modelFilter').value = '';
     syncModelScopeUI();
     loadApiKeyModelOptions();
+    loadModelGroups();
     apiKeyModalSubmitting = false;
     $('apiKeyModalSaveBtn').disabled = false;
     openDialog('apiKeyModal');
@@ -3130,6 +3388,13 @@
     apiKeyModalMode = 'create';
     apiKeyModalSubmitting = false;
     $('apiKeyModalSaveBtn').disabled = false;
+  }
+
+  // apiKeySaveError words a refused key save. would_unrestrict means the change
+  // would leave a restricted key with no group and no individual model.
+  function apiKeySaveError(d) {
+    if (d && d.code === 'would_unrestrict') return t('apiKeys.wouldUnrestrict');
+    return (d && d.error) || t('common.saveFailed');
   }
 
   async function submitApiKeyModal() {
@@ -3161,18 +3426,45 @@
       const exp = $('apiKeyForm_expires') && $('apiKeyForm_expires').value;
       if (exp) payload.expiresAt = Math.floor(new Date(exp).getTime() / 1000);
       else payload.expiresAt = 0;
-      // [] lifts the restriction; an empty "selected" list would do the same,
-      // which is the opposite of what the operator meant, so refuse it.
+      // Both lists empty lift the restriction; an empty "limited" choice would do
+      // the same, which is the opposite of what the operator meant, so refuse
+      // it. A model a ticked group already grants is dropped from the
+      // individual list only when the operator ticked it in this dialog: a
+      // grant the key already held individually stays, so it survives the group
+      // losing that model later.
       const scopeSelected = $('apiKeyForm_modelScope') && $('apiKeyForm_modelScope').value === 'selected';
-      if (scopeSelected && !apiKeyModelChecked.size) throw new Error(t('apiKeys.modelsRequired'));
-      payload.allowedModels = scopeSelected ? Array.from(apiKeyModelChecked) : [];
+      syncApiKeyCovered();
+      const pick = apiKeyModelPicker;
+      const ticks = Array.from(pick.checked).sort();
+      const modelGroups = scopeSelected ? Array.from(apiKeyGroupChecked).sort() : [];
+      const extraModels = scopeSelected ? ticks.filter(n => !pick.covered.has(n) || pick.initial.has(n)) : [];
+      if (scopeSelected && !modelGroups.length && !extraModels.length) throw new Error(t('apiKeys.modelsRequired'));
+      // An edit sends the model fields only when the operator changed the scope,
+      // the groups or the ticks. A dialog opened on a row that has gone stale
+      // (another tab assigned a group since) then leaves the stored selection
+      // alone instead of replacing it with the old one.
+      const opened = apiKeyModelOpened;
+      const sameNames = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+      const touched = !apiKeyEditingId || (scopeSelected ? 'selected' : 'all') !== opened.scope ||
+        (scopeSelected && (!sameNames(modelGroups, opened.groups) || !sameNames(ticks, opened.extras)));
+      if (touched) {
+        payload.modelGroups = modelGroups;
+        payload.extraModels = extraModels;
+        // The effective list as well. This server ignores it whenever the two
+        // fields above are sent; a server from before model groups (after a
+        // rollback, with this page still open) ignores those instead and reads
+        // this one, so a key saved as limited cannot be stored as open.
+        payload.allowedModels = scopeSelected
+          ? Array.from(new Set(Array.from(pick.covered.keys()).concat(extraModels))).sort() : [];
+      }
       let res, d;
       if (apiKeyEditingId) {
         res = await api('/api-keys/' + encodeURIComponent(apiKeyEditingId), { method: 'PUT', body: JSON.stringify(payload) });
         d = await res.json().catch(() => ({}));
-        if (!res.ok || d.success === false) throw new Error(d.error || t('common.saveFailed'));
+        if (!res.ok || d.success === false) throw new Error(apiKeySaveError(d));
         toast(t('apiKeys.updated'), 'success');
         closeApiKeyModal();
+        loadModelGroups();
         await loadApiKeys();
       } else if (apiKeyModalMode === 'batch') {
         const count = parseInt($('apiKeyForm_count') ? $('apiKeyForm_count').value : '0', 10);
@@ -3180,9 +3472,10 @@
         payload.count = count;
         res = await api('/api-keys/batch', { method: 'POST', body: JSON.stringify(payload) });
         d = await res.json().catch(() => ({}));
-        if (!res.ok || d.success === false) throw new Error(d.error || t('common.saveFailed'));
+        if (!res.ok || d.success === false) throw new Error(apiKeySaveError(d));
         toast(t('apiKeys.batchCreated', d.count || count), 'success');
         closeApiKeyModal();
+        loadModelGroups();
         await loadApiKeys();
         showBatchApiKeys(Array.isArray(d.keys) ? d.keys : []);
       } else {
@@ -3190,9 +3483,10 @@
         if (keyVal) payload.key = keyVal;
         res = await api('/api-keys', { method: 'POST', body: JSON.stringify(payload) });
         d = await res.json().catch(() => ({}));
-        if (!res.ok || d.success === false) throw new Error(d.error || t('common.saveFailed'));
+        if (!res.ok || d.success === false) throw new Error(apiKeySaveError(d));
         toast(t('apiKeys.created'), 'success');
         closeApiKeyModal();
+        loadModelGroups();
         await loadApiKeys();
         if (d.key) showNewApiKey(d.key, d.id);
       }
@@ -3229,6 +3523,8 @@
       const d = await res.json().catch(() => ({}));
       if (!res.ok || d.success === false) throw new Error(d.error || t('common.failed'));
       toast(t('apiKeys.deleteSuccess'), 'success');
+      apiKeySelected.delete(id);
+      loadModelGroups();
       await loadApiKeys();
     } catch (e) {
       toast((e && e.message) || t('common.failed'), 'error');
@@ -3358,6 +3654,458 @@
     }
   }
 
+  // ---- Model groups ----
+  // loadModelGroups refreshes the shared cache and every view built from it.
+  // Only the newest call lands. A failed refresh keeps the last good list; a
+  // server without the key store (501) leaves the feature off.
+  async function loadModelGroups() {
+    const seq = ++modelGroupsLoadSeq;
+    if (modelGroupsState !== 'ready') {
+      modelGroupsState = 'loading';
+      renderModelGroupsViews();
+    }
+    try {
+      const res = await api('/model-groups');
+      if (seq !== modelGroupsLoadSeq) return modelGroupsCache;
+      if (res.status === 501) {
+        modelGroupsCache = [];
+        modelGroupsState = 'unsupported';
+      } else {
+        if (!res.ok) throw new Error('http ' + res.status);
+        const d = await res.json();
+        if (seq !== modelGroupsLoadSeq) return modelGroupsCache;
+        modelGroupsCache = Array.isArray(d.groups) ? d.groups.filter(g => g && g.id) : [];
+        modelGroupsState = 'ready';
+      }
+    } catch (e) {
+      if (seq !== modelGroupsLoadSeq) return modelGroupsCache;
+      if (modelGroupsState !== 'ready') modelGroupsState = 'error';
+    }
+    renderModelGroupsViews();
+    // Rows only: an empty cache would paint "no keys yet" before the key list
+    // itself has loaded.
+    if (apiKeysCache.length) renderApiKeys();
+    return modelGroupsCache;
+  }
+
+  // Everything drawn from the group cache except the key rows, which
+  // renderApiKeys owns.
+  function renderModelGroupsViews() {
+    renderModelGroups();
+    populateApiKeyGroupFilter();
+    renderOpenModelPickers();
+    if (isDialogOpen('modelGroupAssignModal')) renderModelGroupAssign();
+  }
+
+  function renderModelGroups() {
+    const body = $('modelGroupsList');
+    if (!body) return;
+    const message = (key) => {
+      body.innerHTML = '<tr><td colspan="5" class="muted-text" style="padding:0.75rem;">' + escapeHtml(t(key)) + '</td></tr>';
+    };
+    if (!modelGroupsCache.length) {
+      message(modelGroupsState === 'loading' || modelGroupsState === 'idle' ? 'modelGroups.loading'
+        : modelGroupsState === 'error' ? 'modelGroups.loadFailed'
+        : modelGroupsState === 'unsupported' ? 'modelGroups.unsupported' : 'modelGroups.empty');
+      return;
+    }
+    body.innerHTML = modelGroupsCache.map(g => {
+      const id = escapeAttr(g.id);
+      const models = modelGroupModels(g);
+      return '<tr data-group-id="' + id + '">' +
+        '<td class="ak-group-cell-name">' + escapeHtml(g.name || g.id) + '</td>' +
+        '<td class="ak-group-cell-desc">' + (g.description ? escapeHtml(g.description) : '<span class="muted-text">—</span>') + '</td>' +
+        '<td class="num"><span class="ak-group-models" title="' + escapeAttr(models.join(', ')) + '">' +
+          escapeHtml(t('apiKeys.modelsBadge', formatNum(models.length))) + '</span></td>' +
+        '<td class="num">' + escapeHtml(formatNum(g.keyCount || 0)) + '</td>' +
+        '<td><div class="flex items-center gap-1" style="flex-wrap:wrap;">' +
+          '<button class="btn btn-outline btn-sm" type="button" data-group-action="edit" data-id="' + id + '">' + escapeHtml(t('apiKeys.actionEdit')) + '</button>' +
+          '<button class="btn btn-danger btn-sm" type="button" data-group-action="delete" data-id="' + id + '">' + escapeHtml(t('apiKeys.actionDelete')) + '</button>' +
+        '</div></td></tr>';
+    }).join('');
+  }
+
+  // The key list's group filter. A group deleted elsewhere drops out of the
+  // filter (and the list reloads unfiltered) once a fresh group list proves it
+  // is gone; until then the choice stays listed under its id.
+  function populateApiKeyGroupFilter() {
+    const sel = $('apiKeysFilterGroup');
+    if (!sel) return;
+    let cur = apiKeysQuery.modelGroup || '';
+    if (cur && modelGroupsState === 'ready' && !modelGroupById(cur)) cur = '';
+    const opt = (value, label, hint) => '<option value="' + escapeAttr(value) + '"' +
+      (hint ? ' data-hint="' + escapeAttr(hint) + '"' : '') + '>' + escapeHtml(label) + '</option>';
+    const opts = [opt('', t('apiKeys.groupAny'))];
+    modelGroupsCache.forEach(g => opts.push(opt(g.id, g.name || g.id, t('modelGroups.keysCount', formatNum(g.keyCount || 0)))));
+    if (cur && !modelGroupById(cur)) opts.push(opt(cur, cur));
+    const html = opts.join('');
+    if (sel._groupHtml !== html) {
+      sel._groupHtml = html;
+      sel.innerHTML = html;
+    }
+    sel.value = cur;
+    syncCustomSelect(sel);
+    if (cur !== (apiKeysQuery.modelGroup || '')) {
+      apiKeysQuery.modelGroup = cur;
+      apiKeysQuery.offset = 0;
+      loadApiKeys();
+    }
+  }
+
+  // ---- API Keys page tabs (same WAI-ARIA tabs pattern as the Top page) ----
+  function openApiKeysPage() {
+    showApiKeysTab(apiKeysTab, false);
+    loadApiKeys();
+    loadModelGroups();
+    ensureApiKeyPricing();
+  }
+
+  function showApiKeysTab(tab, load) {
+    if (!API_KEYS_TABS.includes(tab)) return;
+    apiKeysTab = tab;
+    writeListPref('kiro_apikeys_tab', tab);
+    qsa('#apiKeysTabs [data-ak-tab]').forEach(btn => {
+      const on = btn.dataset.akTab === tab;
+      btn.setAttribute('aria-selected', String(on));
+      btn.tabIndex = on ? 0 : -1;
+      const pane = $(btn.getAttribute('aria-controls'));
+      if (pane) pane.hidden = !on;
+    });
+    const keyActions = $('apiKeysActions');
+    if (keyActions) keyActions.classList.toggle('hidden', tab !== 'keys');
+    const groupActions = $('modelGroupsActions');
+    if (groupActions) groupActions.classList.toggle('hidden', tab !== 'groups');
+    if (load) loadModelGroups();
+  }
+
+  // ---- Group editor ----
+  function setModelGroupError(msg) {
+    const el = $('modelGroupForm_error');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.classList.toggle('hidden', !msg);
+  }
+
+  function openModelGroupModal(group) {
+    modelGroupEditingId = group ? group.id : '';
+    ensureApiKeyPricing();
+    const title = $('modelGroupModalTitle');
+    if (title) {
+      const key = group ? 'modelGroups.modalTitleEdit' : 'modelGroups.modalTitleCreate';
+      title.setAttribute('data-i18n', key);
+      title.textContent = t(key);
+    }
+    $('modelGroupForm_name').value = group ? (group.name || '') : '';
+    $('modelGroupForm_description').value = group ? (group.description || '') : '';
+    const models = modelGroupModels(group);
+    groupModelPicker.checked = new Set(models);
+    groupModelPicker.initial = new Set(models);
+    groupModelPicker.covered = new Map();
+    $('modelGroupForm_modelFilter').value = '';
+    setModelGroupError('');
+    modelGroupSubmitting = false;
+    $('modelGroupModalSaveBtn').disabled = false;
+    renderModelPicker(groupModelPicker);
+    openDialog('modelGroupModal');
+    loadApiKeyModelOptions();
+  }
+
+  function closeModelGroupModal() {
+    closeDialog('modelGroupModal');
+    modelGroupEditingId = '';
+    modelGroupSubmitting = false;
+    $('modelGroupModalSaveBtn').disabled = false;
+  }
+
+  // The server enforces the same limits; checking here keeps the dialog's own
+  // message next to the field instead of a round trip.
+  function modelGroupFormError(name, description, models) {
+    if (!name) return { msg: t('modelGroups.nameRequired'), focus: 'modelGroupForm_name' };
+    if (Array.from(name).length > 64) return { msg: t('modelGroups.nameTooLong', 64), focus: 'modelGroupForm_name' };
+    if (Array.from(description).length > 240) return { msg: t('modelGroups.descriptionTooLong', 240), focus: 'modelGroupForm_description' };
+    if (!models.length) return { msg: t('modelGroups.modelsRequired'), focus: 'modelGroupForm_modelFilter' };
+    return null;
+  }
+
+  async function submitModelGroupModal() {
+    if (modelGroupSubmitting) return;
+    // NFC first, so a name typed with combining marks (o + U+0302) and its
+    // precomposed twin (U+00F4) are one name to the server's uniqueness check.
+    const name = $('modelGroupForm_name').value.normalize('NFC').trim();
+    const description = $('modelGroupForm_description').value.normalize('NFC').trim();
+    const models = Array.from(groupModelPicker.checked).sort();
+    const invalid = modelGroupFormError(name, description, models);
+    if (invalid) {
+      setModelGroupError(invalid.msg);
+      const el = $(invalid.focus);
+      if (el) el.focus();
+      return;
+    }
+    setModelGroupError('');
+    modelGroupSubmitting = true;
+    const saveBtn = $('modelGroupModalSaveBtn');
+    saveBtn.disabled = true;
+    const editing = modelGroupEditingId;
+    try {
+      const res = await api(editing ? '/model-groups/' + encodeURIComponent(editing) : '/model-groups', {
+        method: editing ? 'PUT' : 'POST',
+        body: JSON.stringify({ name, description, models })
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || d.success === false) {
+        if (d.code === 'name_taken') {
+          setModelGroupError(t('modelGroups.nameTaken', name));
+          $('modelGroupForm_name').focus();
+          return;
+        }
+        throw new Error(d.error || t('common.saveFailed'));
+      }
+      const updated = Number(d.keysUpdated) || 0;
+      toast(!editing ? t('modelGroups.created')
+        : updated > 0 ? t('modelGroups.updatedKeys', formatNum(updated)) : t('modelGroups.updated'), 'success');
+      closeModelGroupModal();
+      await loadModelGroups();
+    } catch (e) {
+      setModelGroupError((e && e.message) || t('common.saveFailed'));
+    } finally {
+      modelGroupSubmitting = false;
+      saveBtn.disabled = false;
+    }
+  }
+
+  async function deleteModelGroup(id) {
+    const g = modelGroupById(id);
+    const name = g ? (g.name || id) : id;
+    const ok = await confirmAction(t('modelGroups.confirmDelete', name), {
+      title: t('apiKeys.actionDelete'),
+      confirmText: t('apiKeys.actionDelete'),
+      variant: 'danger'
+    });
+    if (!ok) return;
+    try {
+      const res = await api('/model-groups/' + encodeURIComponent(id), { method: 'DELETE' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || d.success === false) {
+        if (d.code === 'group_in_use') {
+          const n = d.keyCount != null ? d.keyCount : (g && g.keyCount) || 0;
+          throw new Error(t('modelGroups.inUse', name, formatNum(n)));
+        }
+        throw new Error(d.error || t('common.failed'));
+      }
+      toast(t('modelGroups.deleted'), 'success');
+    } catch (e) {
+      toast((e && e.message) || t('common.failed'), 'error');
+    }
+    // Refresh either way: a refusal means this tab's key count was stale.
+    await loadModelGroups();
+  }
+
+  // ---- Bulk assign ----
+  function setModelGroupAssignError(msg) {
+    const el = $('modelGroupAssignError');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.classList.toggle('hidden', !msg);
+  }
+
+  function renderModelGroupAssign() {
+    const summary = $('modelGroupAssignSummary');
+    if (summary) summary.textContent = t('modelGroups.assignSummary', formatNum(apiKeySelected.size));
+    const add = $('modelGroupAssignAdd');
+    if (add) add.innerHTML = groupChipsHtml(modelGroupAssign.add, ' data-assign="add"');
+    const remove = $('modelGroupAssignRemove');
+    if (remove) remove.innerHTML = groupChipsHtml(modelGroupAssign.remove, ' data-assign="remove"');
+    syncModelGroupAssignNote();
+  }
+
+  // A bulk add never narrows a key that allows every model: the server skips
+  // such keys and lists them in skippedOpen. While some are ticked (on any
+  // page) and a group is ticked to add, the dialog says they stay as they are.
+  // Removing groups leaves them as they are anyway, so it shows nothing.
+  function syncModelGroupAssignNote() {
+    const open = modelGroupAssign.add.size ? Array.from(apiKeySelected.values()).filter(s => s.open) : [];
+    const note = $('modelGroupAssignNote');
+    if (note) note.classList.toggle('hidden', !open.length);
+    const text = $('modelGroupAssignNoteText');
+    if (text) {
+      const names = open.map(s => s.name || t('apiKeys.unnamed'));
+      text.textContent = !open.length ? '' : t('modelGroups.assignOpenKept', formatNum(open.length)) + ' ' +
+        t('modelGroups.wouldUnrestrictKeys', names.slice(0, 5).join(', ') + (names.length > 5 ? ', …' : ''));
+    }
+    const save = $('modelGroupAssignSaveBtn');
+    if (save) save.disabled = modelGroupAssign.submitting;
+  }
+
+  function openModelGroupAssign() {
+    if (!apiKeySelected.size) return;
+    modelGroupAssign.add = new Set();
+    modelGroupAssign.remove = new Set();
+    modelGroupAssign.submitting = false;
+    setModelGroupAssignError('');
+    renderModelGroupAssign();
+    openDialog('modelGroupAssignModal');
+    loadModelGroups();
+  }
+
+  function closeModelGroupAssign() {
+    closeDialog('modelGroupAssignModal');
+    modelGroupAssign.submitting = false;
+    syncModelGroupAssignNote();
+  }
+
+  // A group is either added or removed, never both: ticking it in one list
+  // unticks it in the other. The boxes are updated in place so focus stays on
+  // the one just toggled.
+  function toggleModelGroupAssign(list, gid, on) {
+    if (list !== 'add' && list !== 'remove') return;
+    const mine = modelGroupAssign[list];
+    const other = modelGroupAssign[list === 'add' ? 'remove' : 'add'];
+    if (on) { mine.add(gid); other.delete(gid); } else mine.delete(gid);
+    qsa('#modelGroupAssignModal input[data-assign][data-group]').forEach(box => {
+      if (box.dataset.group === gid) box.checked = modelGroupAssign[box.dataset.assign].has(gid);
+    });
+    setModelGroupAssignError('');
+    syncModelGroupAssignNote();
+  }
+
+  async function submitModelGroupAssign() {
+    if (modelGroupAssign.submitting) return;
+    const keyIds = Array.from(apiKeySelected.keys());
+    const add = Array.from(modelGroupAssign.add).sort();
+    const remove = Array.from(modelGroupAssign.remove).sort();
+    if (!keyIds.length) { closeModelGroupAssign(); return; }
+    if (!add.length && !remove.length) { setModelGroupAssignError(t('modelGroups.assignPickOne')); return; }
+    modelGroupAssign.submitting = true;
+    syncModelGroupAssignNote();
+    try {
+      const res = await api('/model-groups/assign', { method: 'POST', body: JSON.stringify({ keyIds, add, remove }) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || d.success === false) {
+        if (d.code === 'would_unrestrict') {
+          const ids = Array.isArray(d.keyIds) ? d.keyIds : [];
+          const names = ids.map(id => (apiKeySelected.get(id) || {}).name || id);
+          let msg = t('modelGroups.wouldUnrestrict', formatNum(ids.length || keyIds.length));
+          if (names.length) {
+            msg += ' ' + t('modelGroups.wouldUnrestrictKeys', names.slice(0, 5).join(', ') + (names.length > 5 ? ', …' : ''));
+          }
+          setModelGroupAssignError(msg);
+          return;
+        }
+        if (d.code === 'unknown_keys') {
+          // Deleted elsewhere since they were ticked: drop them from the
+          // selection and let the operator apply again to the rest.
+          const gone = Array.isArray(d.keyIds) ? d.keyIds : [];
+          gone.forEach(id => apiKeySelected.delete(id));
+          loadApiKeys();
+          if (!apiKeySelected.size) {
+            closeModelGroupAssign();
+            toastWarning(t('modelGroups.assignKeysGone', formatNum(gone.length)));
+            return;
+          }
+          renderModelGroupAssign();
+          setModelGroupAssignError(t('modelGroups.assignKeysGone', formatNum(gone.length)) + '. ' +
+            t('modelGroups.assignRetry', formatNum(apiKeySelected.size)));
+          return;
+        }
+        throw new Error(d.error || t('common.saveFailed'));
+      }
+      const updated = formatNum(Number(d.updated) || 0);
+      const kept = Array.isArray(d.skippedOpen) ? d.skippedOpen.length : 0;
+      toast(kept ? t('modelGroups.assignedKeptOpen', updated, formatNum(kept)) : t('modelGroups.assigned', updated), 'success');
+      apiKeySelected.clear();
+      closeModelGroupAssign();
+      await Promise.all([loadApiKeys(), loadModelGroups()]);
+    } catch (e) {
+      setModelGroupAssignError((e && e.message) || t('common.saveFailed'));
+    } finally {
+      modelGroupAssign.submitting = false;
+      syncModelGroupAssignNote();
+    }
+  }
+
+  function bindModelGroupEvents() {
+    const tabs = $('apiKeysTabs');
+    if (tabs) {
+      tabs.addEventListener('click', e => {
+        const btn = e.target.closest('[data-ak-tab]');
+        if (btn) showApiKeysTab(btn.dataset.akTab, true);
+      });
+      tabs.addEventListener('keydown', e => {
+        const keys = { ArrowLeft: -1, ArrowRight: 1, Home: 'first', End: 'last' };
+        if (!(e.key in keys)) return;
+        e.preventDefault();
+        const i = API_KEYS_TABS.indexOf(apiKeysTab);
+        const step = keys[e.key];
+        const next = step === 'first' ? 0 : step === 'last' ? API_KEYS_TABS.length - 1
+          : (i + step + API_KEYS_TABS.length) % API_KEYS_TABS.length;
+        showApiKeysTab(API_KEYS_TABS[next], true);
+        const btn = tabs.querySelector('[data-ak-tab="' + API_KEYS_TABS[next] + '"]');
+        if (btn) btn.focus();
+      });
+    }
+    const addBtn = $('addModelGroupBtn');
+    if (addBtn) addBtn.addEventListener('click', () => openModelGroupModal(null));
+    const list = $('modelGroupsList');
+    if (list) list.addEventListener('click', e => {
+      const btn = e.target.closest('[data-group-action]');
+      if (!btn || !btn.dataset.id) return;
+      if (btn.dataset.groupAction === 'edit') {
+        const g = modelGroupById(btn.dataset.id);
+        if (g) openModelGroupModal(g);
+      } else if (btn.dataset.groupAction === 'delete') {
+        deleteModelGroup(btn.dataset.id);
+      }
+    });
+    bindModelPicker(groupModelPicker);
+    const saveBtn = $('modelGroupModalSaveBtn');
+    if (saveBtn) saveBtn.addEventListener('click', submitModelGroupModal);
+    const cancelBtn = $('modelGroupModalCancelBtn');
+    if (cancelBtn) cancelBtn.addEventListener('click', closeModelGroupModal);
+    const closeBtn = $('modelGroupModalClose');
+    if (closeBtn) closeBtn.addEventListener('click', closeModelGroupModal);
+    bindDialogBackdropClose('modelGroupModal', closeModelGroupModal);
+
+    // Key modal: ticking a group locks the models it grants in the list below.
+    const chips = $('apiKeyForm_groupList');
+    if (chips) chips.addEventListener('change', e => {
+      const box = e.target.closest('input[data-group]');
+      if (!box) return;
+      if (box.checked) apiKeyGroupChecked.add(box.dataset.group);
+      else apiKeyGroupChecked.delete(box.dataset.group);
+      syncApiKeyCovered();
+      renderModelPicker(apiKeyModelPicker);
+    });
+
+    // List selection and the bulk bar.
+    const selectAll = $('apiKeysSelectAll');
+    if (selectAll) selectAll.addEventListener('change', () => selectApiKeysOnPage(selectAll.checked));
+    const keys = $('apiKeysList');
+    if (keys) keys.addEventListener('change', e => {
+      const box = e.target.closest('input[data-apikey-select]');
+      if (!box || !box.dataset.id) return;
+      const entry = apiKeysCache.find(x => x.id === box.dataset.id);
+      if (box.checked) apiKeySelected.set(box.dataset.id, apiKeySelectionInfo(entry));
+      else apiKeySelected.delete(box.dataset.id);
+      syncApiKeySelection();
+    });
+    const clearSel = $('apiKeysClearSelectionBtn');
+    if (clearSel) clearSel.addEventListener('click', () => { apiKeySelected.clear(); renderApiKeys(); });
+    const assignBtn = $('apiKeysAssignGroupsBtn');
+    if (assignBtn) assignBtn.addEventListener('click', openModelGroupAssign);
+    const assignBody = $('modelGroupAssignModal');
+    if (assignBody) assignBody.addEventListener('change', e => {
+      const box = e.target.closest('input[data-assign][data-group]');
+      if (box) toggleModelGroupAssign(box.dataset.assign, box.dataset.group, box.checked);
+    });
+    const assignSave = $('modelGroupAssignSaveBtn');
+    if (assignSave) assignSave.addEventListener('click', submitModelGroupAssign);
+    const assignCancel = $('modelGroupAssignCancelBtn');
+    if (assignCancel) assignCancel.addEventListener('click', closeModelGroupAssign);
+    const assignClose = $('modelGroupAssignClose');
+    if (assignClose) assignClose.addEventListener('click', closeModelGroupAssign);
+    bindDialogBackdropClose('modelGroupAssignModal', closeModelGroupAssign);
+  }
+
   function bindApiKeyEvents() {
     const list = $('apiKeysList');
     if (list) {
@@ -3412,20 +4160,7 @@
     if (amountEl) amountEl.addEventListener('input', syncApiKeyCreditHelper);
     const modelScope = $('apiKeyForm_modelScope');
     if (modelScope) modelScope.addEventListener('change', syncModelScopeUI);
-    const modelFilter = $('apiKeyForm_modelFilter');
-    if (modelFilter) modelFilter.addEventListener('input', renderApiKeyModelList);
-    const modelsAll = $('apiKeyForm_modelsAll');
-    if (modelsAll) modelsAll.addEventListener('click', () => setVisibleApiKeyModels(true));
-    const modelsNone = $('apiKeyForm_modelsNone');
-    if (modelsNone) modelsNone.addEventListener('click', () => setVisibleApiKeyModels(false));
-    const modelList = $('apiKeyForm_modelList');
-    if (modelList) modelList.addEventListener('change', e => {
-      const box = e.target.closest('input[data-model]');
-      if (!box) return;
-      if (box.checked) apiKeyModelChecked.add(box.dataset.model);
-      else apiKeyModelChecked.delete(box.dataset.model);
-      syncApiKeyModelCount();
-    });
+    bindModelPicker(apiKeyModelPicker);
     const presets = $('apiKeyForm_presets');
     if (presets) presets.addEventListener('click', e => {
       const btn = e.target.closest('[data-preset]');
@@ -3436,11 +4171,12 @@
       });
       syncApiKeyCreditHelper();
     });
-    ['apiKeysSearch', 'apiKeysFilterStatus', 'apiKeysFilterQuota', 'apiKeysFilterUsage', 'apiKeysSort'].forEach(id => {
+    ['apiKeysSearch', 'apiKeysFilterGroup', 'apiKeysFilterStatus', 'apiKeysFilterQuota', 'apiKeysFilterUsage', 'apiKeysSort'].forEach(id => {
       const el = $(id);
       if (!el) return;
       const apply = () => {
         apiKeysQuery.q = $('apiKeysSearch') ? $('apiKeysSearch').value.trim() : '';
+        apiKeysQuery.modelGroup = $('apiKeysFilterGroup') ? $('apiKeysFilterGroup').value : '';
         apiKeysQuery.status = $('apiKeysFilterStatus') ? $('apiKeysFilterStatus').value : '';
         apiKeysQuery.quota = $('apiKeysFilterQuota') ? $('apiKeysFilterQuota').value : '';
         apiKeysQuery.usage = $('apiKeysFilterUsage') ? $('apiKeysFilterUsage').value : '';
@@ -3467,6 +4203,7 @@
     if (batchClose) batchClose.addEventListener('click', closeBatchResultModal);
     const batchCloseX = $('apiKeyBatchResultClose');
     if (batchCloseX) batchCloseX.addEventListener('click', closeBatchResultModal);
+    bindModelGroupEvents();
   }
 
   async function rotateApiKeyEntry(id, name) {
@@ -14822,7 +15559,7 @@
     },
     { id: 'settings', labelKey: 'tabs.settings', icon: 'fa-sliders', panel: 'tabSettings', key: 's' },
     { id: 'api', labelKey: 'tabs.api', icon: 'fa-plug', panel: 'tabApi', key: 'i' },
-    { id: 'apikeys', labelKey: 'tabs.apikeys', icon: 'fa-key', panel: 'tabApikeys', key: 'k', enter: () => { loadApiKeys(); ensureApiKeyPricing(); } },
+    { id: 'apikeys', labelKey: 'tabs.apikeys', icon: 'fa-key', panel: 'tabApikeys', key: 'k', enter: () => openApiKeysPage() },
     { id: 'pricing', labelKey: 'tabs.pricing', icon: 'fa-tags', panel: 'tabPricing', key: 'b', enter: () => loadPricing() },
     {
       id: 'forwarding', labelKey: 'tabs.forwarding', icon: 'fa-diagram-project', children: [
