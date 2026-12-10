@@ -40,13 +40,19 @@
     return null;
   }
 
-  // The page is for Vietnamese buyers first: ?lang= wins, then the saved
-  // choice shared with the usage portal, then Vietnamese.
+  // ?lang= wins, then the choice saved on any of the app's pages, then the
+  // browser's preferred languages in order, then English.
   function pickLang() {
     const q = new URLSearchParams(location.search).get('lang');
     if (SUPPORTED.includes(q)) return q;
     const saved = store('kiro_lang');
-    return SUPPORTED.includes(saved) ? saved : 'vi';
+    if (SUPPORTED.includes(saved)) return saved;
+    const prefs = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language];
+    for (const tag of prefs) {
+      const l = String(tag || '').slice(0, 2).toLowerCase();
+      if (SUPPORTED.includes(l)) return l;
+    }
+    return 'en';
   }
 
   function t(key, ...args) {
@@ -56,7 +62,7 @@
   }
 
   async function loadDict(lang) {
-    for (const l of lang === 'vi' ? ['vi'] : [lang, 'vi']) {
+    for (const l of lang === 'en' ? ['en'] : [lang, 'en']) {
       try {
         const res = await fetch('/locales/pricing/' + l + '.json?v=' + ASSET_VERSION);
         if (!res.ok) continue;

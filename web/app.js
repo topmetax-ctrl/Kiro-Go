@@ -12,8 +12,18 @@
   }
   let password = sessionStorage.getItem('admin_password') || localStorage.getItem('admin_password') || '';
   const supportedLangs = ['zh', 'en', 'vi'];
-  let currentLang = localStorage.getItem('kiro_lang') || 'zh';
-  if (!supportedLangs.includes(currentLang)) currentLang = 'zh';
+  // A language picked in the app is kept. Until then the page follows the
+  // browser's preferred languages, in order, and falls back to English.
+  function browserLang() {
+    const prefs = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language];
+    for (const tag of prefs) {
+      const l = String(tag || '').slice(0, 2).toLowerCase();
+      if (supportedLangs.includes(l)) return l;
+    }
+    return 'en';
+  }
+  let currentLang = localStorage.getItem('kiro_lang');
+  if (!supportedLangs.includes(currentLang)) currentLang = browserLang();
   const dict = { en: null, zh: null, vi: null };
   let accountsData = [];
   const selectedAccounts = new Set();
@@ -137,7 +147,7 @@
   }
   function t(key, ...args) {
     const active = dict[currentLang] || {};
-    const fallback = dict.zh || {};
+    const fallback = dict.en || {};
     let text = active[key] || fallback[key] || key;
     args.forEach((arg, idx) => { text = text.replace('{' + idx + '}', () => arg); });
     return text;
@@ -154,7 +164,7 @@
     refreshCustomSelects();
   }
   async function setLang(lang) {
-    if (!supportedLangs.includes(lang)) lang = 'zh';
+    if (!supportedLangs.includes(lang)) lang = 'en';
     currentLang = lang;
     localStorage.setItem('kiro_lang', lang);
     await loadLocale(lang);
@@ -19168,7 +19178,7 @@
     if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
     initTheme();
     await loadLocale(currentLang);
-    if (currentLang !== 'zh') await loadLocale('zh');
+    if (currentLang !== 'en') await loadLocale('en');
     renderNav();
     applyTranslations();
     initCustomSelectObserver();

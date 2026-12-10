@@ -106,8 +106,19 @@
   };
 
   const dict = {};
-  let lang = localStorage.getItem('kiro_lang') || (navigator.language || 'en').slice(0, 2);
-  if (!SUPPORTED.includes(lang)) lang = 'en';
+  // A language picked on any of the app's pages is kept. Until then the page
+  // follows the browser's preferred languages, in order, and falls back to
+  // English.
+  function browserLang() {
+    const prefs = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language];
+    for (const tag of prefs) {
+      const l = String(tag || '').slice(0, 2).toLowerCase();
+      if (SUPPORTED.includes(l)) return l;
+    }
+    return 'en';
+  }
+  let lang = localStorage.getItem('kiro_lang');
+  if (!SUPPORTED.includes(lang)) lang = browserLang();
 
   function t(key, ...args) {
     let text = dict[key] || key;
