@@ -10,19 +10,22 @@ func ValidatePublicEvent(ev PublicEvent) error {
 		return fmt.Errorf("missing requestId")
 	}
 	switch ev.Status {
-	case OutcomeSuccess, OutcomeFailed, OutcomeCancelled, OutcomeRejected:
+	case OutcomeSuccess, OutcomeRefused, OutcomeFailed, OutcomeCancelled, OutcomeRejected:
 	default:
 		return fmt.Errorf("invalid status %q", ev.Status)
 	}
 	if ev.Endpoint == "" {
 		return fmt.Errorf("missing endpoint")
 	}
-	if ev.Status == OutcomeSuccess {
+	// A refusal is an answer from the model, not an error: like a success it
+	// names a model and carries no error code.
+	served := ev.Status == OutcomeSuccess || ev.Status == OutcomeRefused
+	if served {
 		if ev.ClientModel == "" && ev.EffectiveModel == "" && ev.Model == "" {
-			return fmt.Errorf("success missing client/effective model")
+			return fmt.Errorf("%s missing client/effective model", ev.Status)
 		}
 	}
-	if ev.Status != OutcomeSuccess {
+	if !served {
 		if ev.ErrorCode == "" {
 			return fmt.Errorf("%s missing errorCode", ev.Status)
 		}

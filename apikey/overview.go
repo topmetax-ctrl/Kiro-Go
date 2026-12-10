@@ -53,9 +53,11 @@ func (s *Service) OverviewReadable() bool {
 }
 
 // UsageTotals is the usage_hourly figure set summed over hours or keys, or
-// the same figures counted from raw events. Requests counts success, failed
-// and cancelled requests (the quota-consuming ones), like usage_hourly's
-// requests column; Rejected is separate. InputTokens is the normalized total
+// the same figures counted from raw events. Requests counts success, refused,
+// failed and cancelled requests (the quota-consuming ones), like
+// usage_hourly's requests column; Rejected is separate. Refused requests were
+// served by the provider but declined by the model: they are in Requests and
+// not in Success. InputTokens is the normalized total
 // input, cache reads and writes included. CacheInputTokens is the input of
 // the requests that reported cache figures, the denominator of a cache-read
 // ratio.
@@ -72,6 +74,7 @@ type UsageTotals struct {
 	CacheReadTokens  int64
 	CacheWriteTokens int64
 	CacheInputTokens int64
+	Refused          int64
 }
 
 // Add folds o into t.
@@ -88,6 +91,7 @@ func (t *UsageTotals) Add(o UsageTotals) {
 	t.CacheReadTokens += o.CacheReadTokens
 	t.CacheWriteTokens += o.CacheWriteTokens
 	t.CacheInputTokens += o.CacheInputTokens
+	t.Refused += o.Refused
 }
 
 // Recorded reports whether anything at all was recorded, rejections included.
@@ -104,12 +108,12 @@ type HourUsage struct {
 
 const usageSumCols = `SUM(requests), SUM(requests_success), SUM(requests_failed), SUM(requests_cancelled), SUM(requests_rejected),
 		SUM(input_tokens), SUM(output_tokens), SUM(total_tokens), SUM(credits),
-		SUM(cache_read_tokens), SUM(cache_write_tokens), SUM(cache_input_tokens)`
+		SUM(cache_read_tokens), SUM(cache_write_tokens), SUM(cache_input_tokens), SUM(requests_refused)`
 
 func usageSumDest(t *UsageTotals) []interface{} {
 	return []interface{}{&t.Requests, &t.Success, &t.Failed, &t.Cancelled, &t.Rejected,
 		&t.InputTokens, &t.OutputTokens, &t.TotalTokens, &t.Credits,
-		&t.CacheReadTokens, &t.CacheWriteTokens, &t.CacheInputTokens}
+		&t.CacheReadTokens, &t.CacheWriteTokens, &t.CacheInputTokens, &t.Refused}
 }
 
 // UsageHours sums usage_hourly across keys per hour, for the hours whose start
@@ -305,13 +309,14 @@ func (s *Service) UsageByKey(fromHour, toHour, creditsFromHour int64, rates []Ra
 	// key up once per hourly row.
 	rows, err := s.ro.Query(`SELECT g.key_id, COALESCE(k.name, ''), g.amount,
 		g.requests, g.success, g.failed, g.cancelled, g.rejected, g.input, g.output, g.total, g.credits,
-		g.cache_read, g.cache_write, g.cache_input
+		g.cache_read, g.cache_write, g.cache_input, g.refused
 		FROM (SELECT key_id, `+amountExpr+` AS amount,
 			SUM(requests) AS requests, SUM(requests_success) AS success, SUM(requests_failed) AS failed,
 			SUM(requests_cancelled) AS cancelled, SUM(requests_rejected) AS rejected,
 			SUM(input_tokens) AS input, SUM(output_tokens) AS output, SUM(total_tokens) AS total,
 			SUM(CASE WHEN hour_utc >= ? THEN credits ELSE 0 END) AS credits,
-			SUM(cache_read_tokens) AS cache_read, SUM(cache_write_tokens) AS cache_write, SUM(cache_input_tokens) AS cache_input
+			SUM(cache_read_tokens) AS cache_read, SUM(cache_write_tokens) AS cache_write, SUM(cache_input_tokens) AS cache_input,
+			SUM(requests_refused) AS refused
 			FROM usage_hourly WHERE hour_utc >= ? AND hour_utc <= ? GROUP BY key_id) g
 		LEFT JOIN api_keys k ON k.id = g.key_id`, args...)
 	if err != nil {
@@ -732,11 +737,12 @@ func (s *Service) queryRawSpan(ctx context.Context, from, to, pricingStart int64
 	rows, err := tx.QueryContext(ctx, `SELECT ts/3600*3600 AS hour,
 		CASE WHEN client_model<>'' THEN client_model ELSE effective_model END AS model_name,
 		COALESCE(price_version, 0) AS version,
-		SUM(status IN ('success','failed','cancelled')), SUM(status='success'), SUM(status='failed'),
+		SUM(status IN ('success','refused','failed','cancelled')), SUM(status='success'), SUM(status='failed'),
 		SUM(status='cancelled'), SUM(status='rejected'),
 		SUM(input_tokens), SUM(output_tokens), SUM(total_tokens), SUM(credits),
 		COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0),
 		SUM(CASE WHEN cache_read_tokens IS NOT NULL OR cache_write_tokens IS NOT NULL THEN input_tokens ELSE 0 END),
+		SUM(status='refused'),
 		COALESCE(SUM(cache_write_1h_tokens),0),
 		SUM(CASE WHEN cache_write_1h_tokens IS NOT NULL THEN MAX(COALESCE(cache_write_tokens,0) - cache_write_1h_tokens, 0) ELSE 0 END),
 		SUM(cache_write_1h_tokens IS NOT NULL),
@@ -985,11 +991,12 @@ func (s *Service) RawUsageByKey(ctx context.Context, from, to int64) ([]KeyVersi
 		return nil, err
 	}
 	rows, err := db.QueryContext(ctx, `SELECT e.key_id, COALESCE(k.name, ''), COALESCE(e.price_version, 0) AS version,
-		SUM(e.status IN ('success','failed','cancelled')), SUM(e.status='success'), SUM(e.status='failed'),
+		SUM(e.status IN ('success','refused','failed','cancelled')), SUM(e.status='success'), SUM(e.status='failed'),
 		SUM(e.status='cancelled'), SUM(e.status='rejected'),
 		SUM(e.input_tokens), SUM(e.output_tokens), SUM(e.total_tokens), SUM(e.credits),
 		COALESCE(SUM(e.cache_read_tokens),0), COALESCE(SUM(e.cache_write_tokens),0),
-		SUM(CASE WHEN e.cache_read_tokens IS NOT NULL OR e.cache_write_tokens IS NOT NULL THEN e.input_tokens ELSE 0 END)
+		SUM(CASE WHEN e.cache_read_tokens IS NOT NULL OR e.cache_write_tokens IS NOT NULL THEN e.input_tokens ELSE 0 END),
+		SUM(e.status='refused')
 		FROM request_events e LEFT JOIN api_keys k ON k.id = e.key_id
 		WHERE e.id >= ? AND e.id < ? AND e.ts >= ? AND e.ts < ?
 		GROUP BY e.key_id, version`, lo, hi, from, to)

@@ -554,6 +554,7 @@ func usageResetChanges(u Usage) *changeSet {
 	c.put("requestsFailed", u.RequestsFailed, int64(0))
 	c.put("requestsCancelled", u.RequestsCancelled, int64(0))
 	c.put("requestsRejected", u.RequestsRejected, int64(0))
+	c.put("requestsRefused", u.RequestsRefused, int64(0))
 	c.put("inputTokens", u.InputTokens, int64(0))
 	c.put("outputTokens", u.OutputTokens, int64(0))
 	c.put("tokensUsed", u.TotalTokens, int64(0))

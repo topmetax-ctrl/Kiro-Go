@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"kiro-go/apikey"
 	"kiro-go/config"
 	"kiro-go/logger"
 	"net/http"
@@ -125,7 +126,7 @@ func (h *Handler) runWebSearchLoop(ctx context.Context, w http.ResponseWriter, r
 			h.pool.UpdateStats(lastAccountID, inputTokens+outputTokens, totalCredits)
 		}
 		h.recordSuccessForApiKey(ctx, apiKeyID, inputTokens, outputTokens, totalCredits)
-		h.recordSuccessLogSplit(ctx, "claude", req.Model, lastAccountID, inputTokens, outputTokens, totalCredits, time.Since(reqStart).Milliseconds())
+		h.recordSuccessLogSplit(ctx, "claude", req.Model, lastAccountID, inputTokens, outputTokens, totalCredits, time.Since(reqStart).Milliseconds(), apikey.Finish{})
 
 		if req.Stream {
 			h.renderWebSearchLoopSSE(w, req.Model, content, stopReason, inputTokens, outputTokens)

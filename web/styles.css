@@ -4072,6 +4072,19 @@ img.brand-icon {
   background: rgba(239, 68, 68, 0.15);
   color: #ef4444;
 }
+/* Served, but the model refused: not a success and not a provider error. */
+.fwd-badge--refused {
+  background: rgba(234, 88, 12, 0.15);
+  color: #ea580c;
+}
+.fwd-result-hint {
+  margin-left: 0.4rem;
+  font-size: 0.72rem;
+  color: var(--muted-foreground);
+}
+.fwd-result-hint--refused {
+  color: #ea580c;
+}
 /* Screen-reader-only label (used for the events table's chevron column). */
 .sr-only {
   position: absolute;
@@ -6056,6 +6069,7 @@ body.modal-open .scroll-nav {
 .bc-wun,
 .bc-unc { --bc: var(--muted-foreground); }
 .bc-fail { --bc: var(--destructive); }
+.bc-refused { --bc: #ea580c; }
 .bc-cancel { --bc: var(--muted-foreground); }
 .bc-in { --bc: var(--info); }
 .bc-out { --bc: var(--brand-purple); }

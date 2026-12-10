@@ -296,6 +296,8 @@ func (h *Handler) handleResponsesNonStream(
 		h.recordAccountedSuccess(ctx, apiKeyID, accountedInput, accountedOutput, credits, upstreamInput, outputTokens)
 		h.pool.RecordSuccess(account.ID)
 		h.pool.UpdateStats(account.ID, accountedInput+accountedOutput, credits)
+		finish := kiroFinish(upstreamStopReason, len(toolUses))
+		noteAPIKeyFinish(ctx, finish)
 		// The responses path keeps no RequestLog entry (it predates that ring),
 		// but it must still reach the metrics dashboard like every other endpoint.
 		recordKiroMetric(kiroMetric{
@@ -313,6 +315,7 @@ func (h *Handler) handleResponsesNonStream(
 			OutputTokens: accountedOutput,
 			Credits:      credits,
 			DurationMs:   time.Since(reqStart).Milliseconds(),
+			Finish:       finish,
 		})
 
 		respObj := buildResponsesObject(respID, model, finalContent, toolUses, clientInput, clientOutput, req, upstreamStopReason)
@@ -703,6 +706,8 @@ func (h *Handler) handleResponsesStream(
 		h.recordAccountedSuccess(ctx, apiKeyID, accountedInput, accountedOutput, credits, upstreamInput, outputTokens)
 		h.pool.RecordSuccess(account.ID)
 		h.pool.UpdateStats(account.ID, accountedInput+accountedOutput, credits)
+		finish := kiroFinish(upstreamStopReason, len(toolUses))
+		noteAPIKeyFinish(ctx, finish)
 		// The responses path keeps no RequestLog entry (it predates that ring),
 		// but it must still reach the metrics dashboard like every other endpoint.
 		recordKiroMetric(kiroMetric{
@@ -720,6 +725,7 @@ func (h *Handler) handleResponsesStream(
 			OutputTokens: accountedOutput,
 			Credits:      credits,
 			DurationMs:   time.Since(reqStart).Milliseconds(),
+			Finish:       finish,
 		})
 
 		respObj := buildResponsesObject(respID, model, finalContent, toolUses, clientInput, clientOutput, req, upstreamStopReason)

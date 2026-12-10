@@ -4356,6 +4356,7 @@
     requests: 'apiKeys.fieldRequestsUsed', requestsCount: 'apiKeys.fieldRequestsUsed', requestsTotal: 'apiKeys.fieldRequestsUsed',
     requestsSuccess: 'apiKeys.fieldRequestsSuccess', requestsFailed: 'apiKeys.fieldRequestsFailed',
     requestsCancelled: 'apiKeys.fieldRequestsCancelled', requestsRejected: 'apiKeys.fieldRequestsRejected',
+    requestsRefused: 'apiKeys.fieldRequestsRefused',
     inputTokens: 'apiKeys.fieldInputTokens', outputTokens: 'apiKeys.fieldOutputTokens'
   };
   const API_KEY_POLICY_LABELS = { lifetime: 'apiKeys.resetLifetime', daily: 'apiKeys.resetDaily', weekly: 'apiKeys.resetWeekly', monthly: 'apiKeys.resetMonthly' };
@@ -14130,6 +14131,16 @@
     return [e.time, e.providerId, e.accountId, e.clientModel, e.status, e.latencyMs].join('|');
   }
 
+  // fwdResultLabel names what the model did with a served request: answered,
+  // stopped at a limit, or refused (with the category the provider named).
+  function fwdResultLabel(e) {
+    if (e.result === 'refused') {
+      return e.refusalCategory ? t('forward.resultRefusedCat', e.refusalCategory) : t('forward.resultRefused');
+    }
+    if (e.result === 'incomplete') return t('forward.resultIncomplete');
+    return e.result === 'success' ? t('forward.resultSuccess') : (e.result || '');
+  }
+
   function fwdEventRow(e) {
     const uid = 'ev' + (++fwdEventSeq);
     fwdEventStore[uid] = e;
@@ -14141,14 +14152,22 @@
       ? modelName(e.clientModel) + ' <span class="fwd-model-to"><span class="muted-text">&rarr;</span> ' + modelName(e.targetModel) + '</span>'
       : modelName(e.clientModel || '');
     const prov = escapeHtml(e.providerName || fwdProviderNames[e.providerId] || e.providerId || '');
-    const badge = e.ok
-      ? '<span class="fwd-badge fwd-badge--ok">' + (e.status || 200) + '</span>'
-      : '<span class="fwd-badge fwd-badge--err">' + (e.status || 'ERR') + '</span>';
+    // The badge carries the HTTP status (the transport); a served request whose
+    // model refused it gets its own colour and the refusal category inline, so
+    // it reads neither as a success nor as a provider error.
+    const refused = e.ok && e.result === 'refused';
+    const badge = refused
+      ? '<span class="fwd-badge fwd-badge--refused">' + (e.status || 200) + '</span>'
+      : e.ok
+        ? '<span class="fwd-badge fwd-badge--ok">' + (e.status || 200) + '</span>'
+        : '<span class="fwd-badge fwd-badge--err">' + (e.status || 'ERR') + '</span>';
     // Failures are the reason to open a row, so surface a truncated reason inline
     // and keep the full text for the panel.
-    const hint = !e.ok && e.errorMsg
+    let hint = !e.ok && e.errorMsg
       ? ' <span class="fwd-err-hint" title="' + escapeHtml(e.errorMsg) + '">' + escapeHtml(fwdTruncate(e.errorMsg, 48)) + '</span>'
       : '';
+    if (refused) hint = ' <span class="fwd-result-hint fwd-result-hint--refused">' + escapeHtml(fwdResultLabel(e)) + '</span>';
+    else if (e.ok && e.result === 'incomplete') hint = ' <span class="fwd-result-hint">' + escapeHtml(t('forward.resultIncomplete')) + '</span>';
     return '<tr class="fwd-event-row" data-fwd-event="' + uid + '" tabindex="0" role="button" aria-expanded="false">' +
       '<td class="font-mono text-xs">' + escapeHtml(fwdFmtTime(e.time)) + '</td>' +
       '<td class="font-mono text-xs">' + model + '</td>' +
@@ -14334,6 +14353,8 @@
     // ---- Overview ----
     overview.add(t('forward.detailWhen'), escapeHtml(fwdFmtWhen(e.time)));
     overview.add(t('forward.detailStatus'), escapeHtml(String(e.status || '—')));
+    if (e.result) overview.add(t('forward.detailResult'), escapeHtml(fwdResultLabel(e)));
+    if (e.stopReason) overview.add(t('forward.detailStopReason'), mono(e.stopReason));
     const route = e.targetModel && e.targetModel !== e.clientModel
       ? escapeHtml(e.clientModel || '—') + ' <span class="muted-text">&rarr;</span> ' + escapeHtml(e.targetModel)
       : escapeHtml(e.clientModel || '—');
@@ -17335,13 +17356,17 @@
         escapeAttr(t('overview.failedLinkHint')) + '">' + escapeHtml(t('overview.srFailed', formatNum(sr.failed))) +
         '<span class="sr-only"> — ' + escapeHtml(t('overview.failedLinkHint')) + '</span></a>');
     }
+    if (ovNum(sr.refused)) {
+      srSub.push('<a class="ov-inline-link" href="' + escapeAttr(routeHref('forwarding/activity', ovLinkParams({ status: 'refused' }))) + '">' +
+        escapeHtml(t('overview.srRefused', formatNum(sr.refused))) + '</a>');
+    }
     if (ovNum(sr.cancelled)) srSub.push(ovFigure(t('overview.srCancelled', formatNum(sr.cancelled)), formatInt(sr.cancelled)));
     if (ovNum(sr.rejected)) srSub.push(ovFigure(t('overview.srRejected', formatNum(sr.rejected)), formatInt(sr.rejected)));
     ovSetKpi('successRate', {
       pending, label: t('overview.kpi.successRate'), hint: t('overview.kpi.successRateHint'), href: statsHref,
       value: ovDash(sr.value, fwdFmtPct),
       exact: ovNum(sr.success) !== null && ovNum(sr.failed) !== null
-        ? t('overview.srExact', formatInt(sr.success), formatInt(sr.success + sr.failed)) : '',
+        ? t('overview.srExact', formatInt(sr.success), formatInt(sr.success + (ovNum(sr.refused) || 0) + sr.failed)) : '',
       delta: ovDeltaHtml(sr.value, sr.prev, 'pp', fwdFmtPct),
       sub: srSub.join(' · '),
       note: ovSinceHtml(logicalFrom)
@@ -17481,9 +17506,10 @@
     return {
       segments: [
         fwdSeg('ok', t('chart.segOk'), 'bc-ok', p => p.success),
+        fwdSeg('refused', t('chart.segRefused'), 'bc-refused', p => p.refused),
         fwdSeg('failed', t('chart.segFailed'), 'bc-fail', p => p.failed),
         // Cancelled and rejected requests are neither; named so the columns add up.
-        fwdSeg('other', t('overview.segOther'), 'bc-cancel', p => Math.max(0, (p.requests || 0) - (p.success || 0) - (p.failed || 0)))
+        fwdSeg('other', t('overview.segOther'), 'bc-cancel', p => Math.max(0, (p.requests || 0) - (p.success || 0) - (p.refused || 0) - (p.failed || 0)))
       ],
       yFormat: formatNum, tipFormat: formatInt, unitLabel: per(t('overview.unitRequests')),
       total: p => ovNum(p.requests) || 0, fmtTotal: formatNum,

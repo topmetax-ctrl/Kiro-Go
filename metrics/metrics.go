@@ -128,6 +128,9 @@ type EventReasoning struct {
 // For forwarded requests ProviderID is the UpstreamProvider id; for Kiro-pool
 // requests it is KiroPoolID and AccountID/AccountLabel identify the account that
 // served the request.
+// ResultRefused is the Event.Result of a request the model declined.
+const ResultRefused = "refused"
+
 type Event struct {
 	TimeMs         int64  `json:"time"`
 	ClientModel    string `json:"clientModel"`
@@ -187,6 +190,19 @@ type Event struct {
 	// ended with response.failed records Ok=false, and this field says why.
 	// Low cardinality by construction — three wire-defined values plus empty.
 	StreamOutcome string `json:"streamOutcome,omitempty"`
+	// Result is what the model did with an answered request: "success",
+	// "incomplete" (a limit ended the turn) or "refused" (the model declined
+	// under a content policy). It is the same classification the key history
+	// stores, from the same parsers. Ok stays the technical dimension: a
+	// refused request is Ok, because the provider served it correctly, and it
+	// never counts against provider health. Empty for requests that failed and
+	// for events recorded before the field existed.
+	Result string `json:"result,omitempty"`
+	// StopReason and RefusalCategory are the provider's own end-of-turn
+	// signal ("end_turn", "refusal", "content_filter"; "cyber", ...), short
+	// sanitized tokens. Empty when the response did not say.
+	StopReason      string `json:"stopReason,omitempty"`
+	RefusalCategory string `json:"refusalCategory,omitempty"`
 	// Attempt is the zero-based index of this try within a route's ranked target
 	// list. 0 means the route's preferred provider served it; >0 means a failover
 	// happened, which is the signal that a higher-priority target is unhealthy.
@@ -2073,7 +2089,13 @@ func (f EventFilter) matches(e Event, model string) bool {
 	}
 	switch f.Status {
 	case "success":
-		if !e.Ok {
+		// A refusal was served (Ok) but is not a success for the client; it
+		// has its own filter value.
+		if !e.Ok || e.Result == ResultRefused {
+			return false
+		}
+	case ResultRefused:
+		if e.Result != ResultRefused {
 			return false
 		}
 	case "error":

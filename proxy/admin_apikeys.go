@@ -36,6 +36,7 @@ type apiKeyView struct {
 	RequestsFailed        int64    `json:"requestsFailed,omitempty"`
 	RequestsCancelled     int64    `json:"requestsCancelled,omitempty"`
 	RequestsRejected      int64    `json:"requestsRejected,omitempty"`
+	RequestsRefused       int64    `json:"requestsRefused,omitempty"`
 	RequestsAttempted     int64    `json:"requestsAttempted,omitempty"`
 	RequestsQuotaConsumed int64    `json:"requestsQuotaConsumed,omitempty"`
 	TokenEnforcement      string   `json:"tokenEnforcement,omitempty"`
@@ -139,6 +140,7 @@ func toApiKeyViewRecord(rec apikey.Record, hasPortal bool, lifetime *apikey.Usag
 		RequestsFailed:        rec.Usage.RequestsFailed,
 		RequestsCancelled:     rec.Usage.RequestsCancelled,
 		RequestsRejected:      rec.Usage.RequestsRejected,
+		RequestsRefused:       rec.Usage.RequestsRefused,
 		RequestsAttempted:     rec.Usage.RequestsAttempted(),
 		RequestsQuotaConsumed: rec.Usage.RequestsQuotaConsumed(),
 		TokenEnforcement:      apikey.TokenCreditEnforcementFor(rec.Quota.EnforcementMode),

@@ -23,6 +23,7 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"kiro-go/apikey"
 	"kiro-go/providererr"
 	"strings"
 	"sync/atomic"
@@ -71,6 +72,9 @@ type usageCounts struct {
 	// any provider speaking a known dialect is covered without per-name hacks.
 	// Empty until the first usage frame is seen.
 	Protocol string
+	// Finish is how the model ended its turn, as the response itself said
+	// (see upstream_finish.go). The zero value means it did not say.
+	Finish apikey.Finish
 }
 
 func (u usageCounts) known() bool { return u.Input != nil || u.Output != nil }
@@ -375,25 +379,79 @@ func usageFromJSONBody(body []byte) usageCounts {
 	if len(body) == 0 {
 		return usageCounts{}
 	}
+	// The end-of-turn fields of every dialect ride in the same decode as the
+	// usage: the field sets do not collide, and fields a body lacks cost
+	// nothing.
 	var envelope struct {
 		Usage usageEnvelope `json:"usage"`
 		Model string        `json:"model"`
+		// Anthropic Messages.
+		StopReason  string                `json:"stop_reason"`
+		StopDetails *anthropicStopDetails `json:"stop_details"`
+		// OpenAI Chat Completions.
+		Choices []struct {
+			Index        int    `json:"index"`
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
+				Refusal *string `json:"refusal"`
+			} `json:"message"`
+		} `json:"choices"`
+		// OpenAI Responses.
+		Object            string `json:"object"`
+		Status            string `json:"status"`
+		IncompleteDetails *struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
+		Output []struct {
+			Content []struct {
+				Type string `json:"type"`
+			} `json:"content"`
+		} `json:"output"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return usageCounts{}
 	}
 	c := envelope.Usage.normalize()
 	c.Model = capUpstreamModel(envelope.Model)
+	switch {
+	case envelope.StopReason != "":
+		c.Finish = anthropicFinish(envelope.StopReason, envelope.StopDetails)
+	case len(envelope.Choices) > 0:
+		var cf choiceFinish
+		for _, ch := range envelope.Choices {
+			cf.note(protocolOpenAI, ch.Index, ch.FinishReason, openAIChoiceRefused(ch.FinishReason, ch.Message.Refusal))
+		}
+		c.Finish = cf.finish()
+	case envelope.Object == "response":
+		refused := false
+		for _, item := range envelope.Output {
+			for _, part := range item.Content {
+				refused = refused || part.Type == "refusal"
+			}
+		}
+		reason := ""
+		if envelope.IncompleteDetails != nil {
+			reason = envelope.IncompleteDetails.Reason
+		}
+		c.Finish = responsesFinish(envelope.Status, reason, refused)
+	}
 	if c.Protocol == "" {
-		// Non-stream Gemini bodies nest usage under "usageMetadata" instead.
+		// Non-stream Gemini bodies nest usage under "usageMetadata" instead,
+		// and say how the turn ended per candidate.
 		var gem struct {
-			UsageMetadata usageEnvelope `json:"usageMetadata"`
+			UsageMetadata  usageEnvelope           `json:"usageMetadata"`
+			Candidates     []geminiCandidateFinish `json:"candidates"`
+			PromptFeedback *geminiPromptFeedback   `json:"promptFeedback"`
 		}
 		if json.Unmarshal(body, &gem) == nil {
 			g := gem.UsageMetadata.normalize()
 			if g.Protocol != "" {
 				g.Protocol = protocolGemini
 				g.Model = c.Model
+				var cf choiceFinish
+				var block apikey.Finish
+				noteGemini(&cf, &block, gem.Candidates, gem.PromptFeedback)
+				g.Finish = finalFinish(block, &cf)
 				return g
 			}
 		}
@@ -464,7 +522,9 @@ func terminalFromTypeName(name string) (streamTerminalKind, bool) {
 // chat-completions dialects' equivalent of Responses'
 // incomplete_details.reason=max_output_tokens: the provider is healthy, the
 // turn simply reached its cap. They map to terminalIncomplete, everything else
-// maps to terminalCompleted.
+// maps to terminalCompleted. This labels the transport's terminal only; the
+// model result (refused, incomplete) comes from the finish (upstream_finish.go)
+// and apikey.ResultFor.
 var limitStopReasons = map[string]bool{
 	"max_tokens":     true, // Anthropic
 	"length":         true, // OpenAI chat
@@ -572,6 +632,13 @@ type usageScanner struct {
 	// tool-call arguments), so a stream that reports no usage can still be
 	// charged for its output. Content inside an oversized line is not counted.
 	output approxTokenCounter
+	// finish and choices collect how the model ended its turn: finish for
+	// the dialects with one signal per turn, choices for those that finish
+	// each parallel choice separately. Read once, by Counts.
+	finish  apikey.Finish
+	choices choiceFinish
+	// frame is scanFrameMarkers' decode buffer, reused across data lines.
+	frame markerFrame
 }
 
 // noteTerminal settles the turn with the given outcome, keeping the first
@@ -1073,6 +1140,65 @@ func mergeUsage(dst *usageCounts, env usageEnvelope) {
 	}
 }
 
+// markerFrame is the part of a data frame that scanFrameMarkers reads.
+type markerFrame struct {
+	Type  string `json:"type"`
+	Delta struct {
+		Type        string `json:"type"`
+		Text        string `json:"text"`
+		Thinking    string `json:"thinking"`
+		PartialJSON string `json:"partial_json"`
+		StopReason  string `json:"stop_reason"`
+		// StopDetails carries a refusal's category beside stop_reason.
+		StopDetails *anthropicStopDetails `json:"stop_details"`
+	} `json:"delta"`
+	// StopDetails at the root is read too, in case a relay hoists it out
+	// of the delta.
+	StopDetails  *anthropicStopDetails `json:"stop_details"`
+	ContentBlock struct {
+		Type string `json:"type"`
+	} `json:"content_block"`
+	// Error carries the upstream's own error identity from a mid-stream
+	// failure frame — Anthropic's {type:"error",error:{type:…}}, or OpenAI
+	// chat's top-level {"error":{code,type}}. Only the short type/code
+	// strings are read, never the message. A pointer, so a root "error"
+	// carrying neither type nor code is still seen as present.
+	Error *struct {
+		Type string `json:"type"`
+		Code string `json:"code"`
+	} `json:"error"`
+	// Response re-reads the Responses envelope far enough to catch
+	// response.failed's error identity, which nests under response.error.
+	Response struct {
+		Error struct {
+			Type string `json:"type"`
+			Code string `json:"code"`
+		} `json:"error"`
+		Status            string `json:"status"`
+		IncompleteDetails *struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
+	} `json:"response"`
+	// Gemini chunks: how each candidate ended, and a blocked prompt.
+	Candidates     []geminiCandidateFinish `json:"candidates"`
+	PromptFeedback *geminiPromptFeedback   `json:"promptFeedback"`
+	Choices        []struct {
+		Index        int    `json:"index"`
+		FinishReason string `json:"finish_reason"`
+		Delta        struct {
+			Content   string          `json:"content"`
+			Refusal   *string         `json:"refusal"`
+			ToolCalls json.RawMessage `json:"tool_calls"`
+			// Reasoning text from OpenAI-compatible reasoning models:
+			// reasoning_content (DeepSeek style) or reasoning (OpenRouter
+			// style). Raw, so a provider that sends an object there
+			// cannot fail the whole frame's decode.
+			ReasoningContent json.RawMessage `json:"reasoning_content"`
+			Reasoning        json.RawMessage `json:"reasoning"`
+		} `json:"delta"`
+	} `json:"choices"`
+}
+
 // scanFrameMarkers decodes one data frame far enough to tell whether it carried
 // client-visible content or ended the turn. It is best-effort in the same way as
 // the usage decode: an unrecognized or malformed shape simply sets nothing.
@@ -1082,55 +1208,18 @@ func mergeUsage(dst *usageCounts, env usageEnvelope) {
 func (s *usageScanner) scanFrameMarkers(payload []byte) {
 	// Pre-filter: only frames mentioning one of these keys can move either flag,
 	// which skips the decode for keep-alive pings and similar noise.
+	// Gemini chunks carry none of these; their end of turn is a finishReason
+	// or blockReason, checked last so other dialects never pay for it.
 	if !bytes.Contains(payload, []byte("type")) && !bytes.Contains(payload, []byte("choices")) &&
-		!bytes.Contains(payload, []byte(`"error"`)) {
+		!bytes.Contains(payload, []byte(`"error"`)) && !bytes.Contains(payload, []byte(`Reason"`)) {
 		return
 	}
 
-	var frame struct {
-		Type  string `json:"type"`
-		Delta struct {
-			Type        string `json:"type"`
-			Text        string `json:"text"`
-			Thinking    string `json:"thinking"`
-			PartialJSON string `json:"partial_json"`
-			StopReason  string `json:"stop_reason"`
-		} `json:"delta"`
-		ContentBlock struct {
-			Type string `json:"type"`
-		} `json:"content_block"`
-		// Error carries the upstream's own error identity from a mid-stream
-		// failure frame — Anthropic's {type:"error",error:{type:…}}, or OpenAI
-		// chat's top-level {"error":{code,type}}. Only the short type/code
-		// strings are read, never the message. A pointer, so a root "error"
-		// carrying neither type nor code is still seen as present.
-		Error *struct {
-			Type string `json:"type"`
-			Code string `json:"code"`
-		} `json:"error"`
-		// Response re-reads the Responses envelope far enough to catch
-		// response.failed's error identity, which nests under response.error.
-		Response struct {
-			Error struct {
-				Type string `json:"type"`
-				Code string `json:"code"`
-			} `json:"error"`
-		} `json:"response"`
-		Choices []struct {
-			FinishReason string `json:"finish_reason"`
-			Delta        struct {
-				Content   string          `json:"content"`
-				ToolCalls json.RawMessage `json:"tool_calls"`
-				// Reasoning text from OpenAI-compatible reasoning models:
-				// reasoning_content (DeepSeek style) or reasoning (OpenRouter
-				// style). Raw, so a provider that sends an object there
-				// cannot fail the whole frame's decode.
-				ReasoningContent json.RawMessage `json:"reasoning_content"`
-				Reasoning        json.RawMessage `json:"reasoning"`
-			} `json:"delta"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal(payload, &frame); err != nil {
+	// The frame is decoded into the scanner's own buffer, zeroed first, so a
+	// long stream does not allocate one frame struct per data line.
+	frame := &s.frame
+	*frame = markerFrame{}
+	if err := json.Unmarshal(payload, frame); err != nil {
 		return
 	}
 
@@ -1149,6 +1238,10 @@ func (s *usageScanner) scanFrameMarkers(payload []byte) {
 		s.noteTerminal(terminalCompleted)
 	case "response.completed":
 		s.noteTerminal(terminalCompleted)
+		mergeFinish(&s.finish, responsesFinish(frame.Response.Status, "", false))
+	case "response.refusal.delta", "response.refusal.done":
+		// The model is writing a refusal instead of an answer.
+		mergeFinish(&s.finish, responsesFinish("", "", true))
 	case "error", "response.failed":
 		// A terminal failure frame settles the turn: the client is being told
 		// the upstream's own error, which is a complete (if unhappy) outcome,
@@ -1168,15 +1261,27 @@ func (s *usageScanner) scanFrameMarkers(payload []byte) {
 		// max_output_tokens). The provider enforced its own configured cap —
 		// that is healthy behavior, never an outage.
 		s.noteTerminal(terminalIncomplete)
+		reason := ""
+		if frame.Response.IncompleteDetails != nil {
+			reason = frame.Response.IncompleteDetails.Reason
+		}
+		mergeFinish(&s.finish, responsesFinish("incomplete", reason, false))
 	case "message_delta":
 		// stop_reason on a message_delta is Anthropic's real end-of-turn signal.
-		// max_tokens is the limit-triggered flavor: incomplete, not failed.
+		// max_tokens is the limit-triggered flavor: incomplete, not failed. A
+		// refusal still ended the transport cleanly (completed); the model
+		// result is carried separately by the finish.
 		if strings.TrimSpace(frame.Delta.StopReason) != "" {
 			if limitStopReasons[strings.TrimSpace(frame.Delta.StopReason)] {
 				s.noteTerminal(terminalIncomplete)
 			} else {
 				s.noteTerminal(terminalCompleted)
 			}
+			details := frame.Delta.StopDetails
+			if details == nil {
+				details = frame.StopDetails
+			}
+			mergeFinish(&s.finish, anthropicFinish(frame.Delta.StopReason, details))
 		}
 	case "content_block_start":
 		// A tool call is client-visible output even though it carries no text.
@@ -1201,8 +1306,15 @@ func (s *usageScanner) scanFrameMarkers(payload []byte) {
 		}
 	}
 
+	if len(frame.Candidates) > 0 || frame.PromptFeedback != nil {
+		noteGemini(&s.choices, &s.finish, frame.Candidates, frame.PromptFeedback)
+	}
+
 	for i := range frame.Choices {
 		c := &frame.Choices[i]
+		if c.FinishReason != "" || c.Delta.Refusal != nil {
+			s.choices.note(protocolOpenAI, c.Index, c.FinishReason, openAIChoiceRefused(c.FinishReason, c.Delta.Refusal))
+		}
 		if strings.TrimSpace(c.FinishReason) != "" {
 			// length/content_filter mirror Responses' incomplete: the turn hit
 			// a configured limit, which is not a provider failure.
@@ -1322,10 +1434,13 @@ func (s *usageScanner) noteStreamErrCode(errType, errCode string) {
 }
 
 // Counts returns the usage seen so far, after flushing any trailing partial line
-// that arrived without a final newline.
+// that arrived without a final newline, with the turn's end as the stream
+// reported it.
 func (s *usageScanner) Counts() usageCounts {
 	s.flushPartial()
-	return s.counts
+	c := s.counts
+	c.Finish = finalFinish(s.finish, &s.choices)
+	return c
 }
 
 // Truncated reports whether the relayed stream ended without any terminal frame.

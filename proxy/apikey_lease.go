@@ -364,6 +364,18 @@ func mergeCommitUsage(dst *apikey.CommitInput, src apikey.CommitInput) {
 	dst.CacheReadTokens = maxInt64Ptr(dst.CacheReadTokens, src.CacheReadTokens)
 	dst.CacheWriteTokens = maxInt64Ptr(dst.CacheWriteTokens, src.CacheWriteTokens)
 	dst.CacheWrite1hTokens = maxInt64Ptr(dst.CacheWrite1hTokens, src.CacheWrite1hTokens)
+	// The end-of-turn signal merges like usage: a later note (a sticky
+	// success merging in its finish) fills it, and a refusal is never undone.
+	mergeFinish(&dst.Finish, src.Finish)
+}
+
+// noteAPIKeyFinish records how the model ended the request's turn, without
+// changing its outcome. Settlement reads it to store the model result.
+func noteAPIKeyFinish(ctx context.Context, f apikey.Finish) {
+	if !f.Known() || leaseFromContext(ctx) == nil {
+		return
+	}
+	noteAPIKeyOutcome(ctx, apikey.CommitInput{Finish: f})
 }
 
 // maxInt64Ptr keeps the larger reported figure, like the token totals above;
@@ -435,7 +447,7 @@ func (h *Handler) settleAPIKeyLease(ctx context.Context) {
 	if book == nil {
 		book = h.priceBook()
 	}
-	applyPricing(book, &in)
+	settleCommit(book, &in)
 	if err := h.keys.Commit(l.keyID, in); err != nil {
 		logger.Warnf("[ApiKey] settle %s for key %s: %v", in.Outcome, l.keyID, err)
 	}

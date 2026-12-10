@@ -128,9 +128,9 @@ func firstQuery(values url.Values, keys ...string) string {
 func validateEventQuery(q EventQuery) error {
 	if q.Status != "" {
 		switch q.Status {
-		case OutcomeSuccess, OutcomeFailed, OutcomeCancelled, OutcomeRejected:
+		case OutcomeSuccess, OutcomeRefused, OutcomeFailed, OutcomeCancelled, OutcomeRejected, ResultIncomplete:
 		default:
-			return errInvalidFilter("status must be success, failed, cancelled, or rejected")
+			return errInvalidFilter("status must be success, incomplete, refused, failed, cancelled, or rejected")
 		}
 	}
 	if q.ErrorCode != "" && !KnownErrorCode(q.ErrorCode) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"kiro-go/apikey"
 	"kiro-go/metrics"
 )
 
@@ -47,7 +48,7 @@ func TestRecordSuccessLogSplitFeedsMetrics(t *testing.T) {
 	metrics.Reset()
 	h := &Handler{}
 
-	h.recordSuccessLogSplit(context.Background(), "claude", "claude-sonnet-4", "acct-1", 1200, 340, 2.5, 1500)
+	h.recordSuccessLogSplit(context.Background(), "claude", "claude-sonnet-4", "acct-1", 1200, 340, 2.5, 1500, apikey.Finish{})
 
 	d, ok := metrics.ProviderDetailFor(metrics.KiroPoolID, 60)
 	if !ok {
@@ -117,7 +118,7 @@ func TestRecordFailureWithNilErrorIsNotCounted(t *testing.T) {
 func TestKiroPoolAppearsAlongsideForwardProviders(t *testing.T) {
 	metrics.Reset()
 	h := &Handler{}
-	h.recordSuccessLogSplit(context.Background(), "claude", "m", "acct", 10, 5, 0, 100)
+	h.recordSuccessLogSplit(context.Background(), "claude", "m", "acct", 10, 5, 0, 100, apikey.Finish{})
 	metrics.Record(metrics.Event{
 		ProviderID: "up-1", ProviderName: "some-upstream", Ok: true, Status: 200, LatencyMs: 50,
 	})

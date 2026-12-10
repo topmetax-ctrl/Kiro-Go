@@ -304,6 +304,7 @@ func portalSummaryJSON(sum apikey.Summary, book *billing.Book) map[string]interf
 		"requestsFailed":        rec.Usage.RequestsFailed,
 		"requestsCancelled":     rec.Usage.RequestsCancelled,
 		"requestsRejected":      rec.Usage.RequestsRejected,
+		"requestsRefused":       rec.Usage.RequestsRefused,
 		"requestsAttempted":     rec.Usage.RequestsAttempted(),
 		"requestsQuotaConsumed": rec.Usage.RequestsQuotaConsumed(),
 		"tokenEnforcement":      apikey.TokenCreditEnforcementFor(rec.Quota.EnforcementMode),

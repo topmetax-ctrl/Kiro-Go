@@ -1906,7 +1906,7 @@ func (h *Handler) handleClaudeStream(ctx context.Context, w http.ResponseWriter,
 		// Pool metrics must use the accounted values, not the raw upstream vars:
 		// Kiro reports no token counts, so inputTokens/outputTokens are 0 on this
 		// path and the dashboard would show every pool request as 0 in / 0 out.
-		h.recordSuccessLogSplit(ctx, "claude", model, account.ID, accountedInput, accountedOutput, credits, time.Since(reqStart).Milliseconds())
+		h.recordSuccessLogSplit(ctx, "claude", model, account.ID, accountedInput, accountedOutput, credits, time.Since(reqStart).Milliseconds(), kiroFinish(upstreamStopReason, len(toolUses)))
 		if usedRunner {
 			recordToolUsageFromRunner(ctx, runnerRes, "")
 		}
@@ -2103,7 +2103,7 @@ func (h *Handler) recordKeySuccess(ctx context.Context, apiKeyID string, in apik
 		return
 	}
 	if h.keys != nil {
-		applyPricing(h.priceBook(), &in)
+		settleCommit(h.priceBook(), &in)
 		if err := h.keys.Commit(apiKeyID, in); err != nil {
 			logger.Warnf("[ApiKey] commit usage for key %s: %v", apiKeyID, err)
 		}
@@ -2134,7 +2134,7 @@ func (h *Handler) commitAPIKeyInput(ctx context.Context, in apikey.CommitInput) 
 	if noteAPIKeyOutcome(ctx, in) {
 		return
 	}
-	applyPricing(h.priceBook(), &in)
+	settleCommit(h.priceBook(), &in)
 	if err := h.keys.Commit(id, in); err != nil {
 		logger.Warnf("[ApiKey] commit %s for key %s: %v", in.Outcome, id, err)
 	}
@@ -2258,7 +2258,11 @@ func recordToolUsageForward(requestID string, upstreamExec *upstreamToolUsage, p
 	metrics.RecordToolUsage(u)
 }
 
-func (h *Handler) recordSuccessLogSplit(ctx context.Context, endpoint, model, accountID string, inputTokens, outputTokens int, credits float64, durationMs int64) {
+// recordSuccessLogSplit logs and meters a finished Kiro request. finish is how
+// the model ended the turn; it is noted on the request's key lease too, so the
+// key history and Activity read the same result.
+func (h *Handler) recordSuccessLogSplit(ctx context.Context, endpoint, model, accountID string, inputTokens, outputTokens int, credits float64, durationMs int64, finish apikey.Finish) {
+	noteAPIKeyFinish(ctx, finish)
 	entry := RequestLog{
 		Time:      time.Now().Unix(),
 		Endpoint:  endpoint,
@@ -2287,6 +2291,7 @@ func (h *Handler) recordSuccessLogSplit(ctx context.Context, endpoint, model, ac
 		ApiKeyName:   apiKeyNameFromContext(ctx),
 		RequestID:    requestIDFromContext(ctx),
 		Reasoning:    eventReasoningFromContext(ctx),
+		Finish:       finish,
 	})
 }
 
@@ -2523,7 +2528,7 @@ func (h *Handler) handleClaudeNonStream(ctx context.Context, w http.ResponseWrit
 		// Pool metrics must use the accounted values, not the raw upstream vars:
 		// Kiro reports no token counts, so inputTokens/outputTokens are 0 on this
 		// path and the dashboard would show every pool request as 0 in / 0 out.
-		h.recordSuccessLogSplit(ctx, "claude", model, account.ID, accountedInput, accountedOutput, credits, time.Since(reqStart).Milliseconds())
+		h.recordSuccessLogSplit(ctx, "claude", model, account.ID, accountedInput, accountedOutput, credits, time.Since(reqStart).Milliseconds(), kiroFinish(upstreamStopReason, len(toolUses)))
 		if runnerRes != nil {
 			recordToolUsageFromRunner(ctx, runnerRes, "")
 		}
@@ -3100,7 +3105,7 @@ func (h *Handler) handleOpenAIStream(ctx context.Context, w http.ResponseWriter,
 		h.pool.RecordSuccess(account.ID)
 		h.pool.UpdateStats(account.ID, accountedInput+accountedOutput, credits)
 		// See the claude tails: accounted values, not the always-0 upstream vars.
-		h.recordSuccessLogSplit(ctx, "openai", model, account.ID, accountedInput, accountedOutput, credits, time.Since(reqStart).Milliseconds())
+		h.recordSuccessLogSplit(ctx, "openai", model, account.ID, accountedInput, accountedOutput, credits, time.Since(reqStart).Milliseconds(), kiroFinish(upstreamStopReason, len(toolCalls)))
 		finishReason := mapOpenAIFinishReason(upstreamStopReason, len(toolCalls))
 
 		chunk := map[string]interface{}{
@@ -3265,7 +3270,7 @@ func (h *Handler) handleOpenAINonStream(ctx context.Context, w http.ResponseWrit
 		h.pool.RecordSuccess(account.ID)
 		h.pool.UpdateStats(account.ID, accountedInput+accountedOutput, credits)
 		// See the claude tails: accounted values, not the always-0 upstream vars.
-		h.recordSuccessLogSplit(ctx, "openai", model, account.ID, accountedInput, accountedOutput, credits, time.Since(reqStart).Milliseconds())
+		h.recordSuccessLogSplit(ctx, "openai", model, account.ID, accountedInput, accountedOutput, credits, time.Since(reqStart).Milliseconds(), kiroFinish(upstreamStopReason, len(toolUses)))
 
 		thinkingFormat := config.GetThinkingConfig().OpenAIFormat
 		resp := KiroToOpenAIResponseWithReasoning(finalContent, reasoningContent, toolUses, clientInput, clientOutput, model, thinkingFormat, upstreamStopReason)
@@ -6862,6 +6867,7 @@ func (h *Handler) apiExportForwardEvents(w http.ResponseWriter, r *http.Request)
 		"time", "provider", "account", "apiKey", "endpoint", "clientModel", "targetModel",
 		"status", "ok", "canceled", "stream", "latencyMs", "ttfbMs",
 		"inputTokens", "outputTokens", "costUsd", "error",
+		"result", "stopReason", "refusalCategory",
 	})
 	for _, e := range items {
 		_ = cw.Write([]string{
@@ -6882,6 +6888,9 @@ func (h *Handler) apiExportForwardEvents(w http.ResponseWriter, r *http.Request)
 			strconv.FormatInt(e.OutputTokens, 10),
 			strconv.FormatFloat(e.CostUSD, 'f', -1, 64),
 			e.ErrorMsg,
+			e.Result,
+			e.StopReason,
+			e.RefusalCategory,
 		})
 	}
 }

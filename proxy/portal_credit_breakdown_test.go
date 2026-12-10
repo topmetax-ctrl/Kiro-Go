@@ -279,3 +279,104 @@ func TestPortalSSECarriesCreditBreakdown(t *testing.T) {
 		t.Fatalf("live event %+v (frames %+v)", live, frames)
 	}
 }
+
+func TestExplainCreditsShowsWaivedRefusalPrice(t *testing.T) {
+	book := billing.Default()
+	book.Version = 5
+	book.Prepare()
+	ev := apikey.PublicEvent{
+		ClientModel: "claude-sonnet-5-5", InputTokens: 2000, OutputTokens: 0,
+		CacheReadTokens: i64p(1000), CacheWriteTokens: i64p(500), PriceVersion: 5,
+		CreditsWaived: true,
+	}
+	// 500 + 1000 × 0.05 + 500 × 1.25 = 1,175 priced, nothing charged.
+	got := explainCredits(&book, ev)
+	if got == nil || !got.Waived || got.Credits != 1175 {
+		t.Fatalf("waived refusal breakdown: %+v", got)
+	}
+	// Only a waived event may differ from its explanation, and only down to 0.
+	for name, mutate := range map[string]func(*apikey.PublicEvent){
+		"not waived":     func(e *apikey.PublicEvent) { e.CreditsWaived = false },
+		"partly charged": func(e *apikey.PublicEvent) { e.Credits = 100 },
+	} {
+		e := ev
+		mutate(&e)
+		if got := explainCredits(&book, e); got != nil {
+			t.Fatalf("%s: breakdown %+v must be hidden", name, got)
+		}
+	}
+	charged := ev
+	charged.CreditsWaived = false
+	charged.Credits = 1175
+	if got := explainCredits(&book, charged); got == nil || got.Waived {
+		t.Fatalf("charged refusal must explain without the waiver: %+v", got)
+	}
+}
+
+func TestPortalEventsMarkWaivedRefusals(t *testing.T) {
+	h, svc := testKeyHandler(t)
+	key, secret, err := svc.Create(apikey.CreateInput{Name: "buyer", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1, err := svc.SavePriceBook(billing.Default(), "test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.pricing = billing.NewCatalog(v1)
+
+	refusal := func(id, category string) apikey.CommitInput {
+		return apikey.CommitInput{
+			RequestID: id, Outcome: apikey.OutcomeSuccess, Endpoint: "claude", StatusCode: 200,
+			ClientModel: "claude-sonnet-5-5", InputTokens: 2000, OutputTokens: 0,
+			Finish: apikey.Finish{Protocol: billing.ProtocolAnthropic, StopReason: "refusal", Category: category, Refused: true},
+		}
+	}
+	for _, in := range []apikey.CommitInput{refusal("cyber", "cyber"), refusal("bio", "bio")} {
+		settleCommit(h.priceBook(), &in)
+		if err := svc.Commit(key.Key.ID, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rec := portalGet(t, h, portalCookie(t, h, secret), "/portal/api/events?range=24H")
+	var page struct {
+		Items []struct {
+			RequestID       string  `json:"requestId"`
+			Status          string  `json:"status"`
+			Result          string  `json:"result"`
+			StopReason      string  `json:"stopReason"`
+			RefusalCategory string  `json:"refusalCategory"`
+			CreditsWaived   bool    `json:"creditsWaived"`
+			Credits         float64 `json:"credits"`
+			Credit          *struct {
+				Credits int64 `json:"credits"`
+				Waived  bool  `json:"waived"`
+			} `json:"credit"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 2 {
+		t.Fatalf("want 2 events, got %s", rec.Body.String())
+	}
+	for _, ev := range page.Items {
+		if ev.Status != apikey.OutcomeRefused || ev.Result != apikey.OutcomeRefused || ev.StopReason != "refusal" || ev.RefusalCategory != ev.RequestID {
+			t.Fatalf("%s: result fields %+v", ev.RequestID, ev)
+		}
+		if ev.Credit == nil || ev.Credit.Credits <= 0 {
+			t.Fatalf("%s: priced usage must stay explained: %+v", ev.RequestID, ev)
+		}
+		switch ev.RequestID {
+		case "cyber":
+			if !ev.CreditsWaived || ev.Credits != 0 || !ev.Credit.Waived {
+				t.Fatalf("cyber pre-output refusal must be waived: %+v", ev)
+			}
+		case "bio":
+			if ev.CreditsWaived || ev.Credit.Waived || ev.Credits != float64(ev.Credit.Credits) {
+				t.Fatalf("bio refusal must be charged: %+v", ev)
+			}
+		}
+	}
+}

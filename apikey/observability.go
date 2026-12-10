@@ -20,6 +20,7 @@ var (
 	settlementsFailed          atomic.Int64
 	settlementsCancelled       atomic.Int64
 	settlementsRejected        atomic.Int64
+	settlementsRefused         atomic.Int64
 	unsettledReservations      atomic.Int64
 	eventPersistErrors         atomic.Int64
 	portalSessionsActive       atomic.Int64
@@ -83,6 +84,8 @@ func IncSettlement(outcome string) {
 		settlementsCancelled.Add(1)
 	case OutcomeRejected:
 		settlementsRejected.Add(1)
+	case OutcomeRefused:
+		settlementsRefused.Add(1)
 	}
 }
 
@@ -184,6 +187,9 @@ func SettlementTotals() (success, failed, cancelled, rejected int64) {
 		settlementsCancelled.Load(), settlementsRejected.Load()
 }
 
+// SettlementsRefused counts requests settled as refused by the model.
+func SettlementsRefused() int64 { return settlementsRefused.Load() }
+
 // Snapshot is a low-cardinality dump for tests and diagnostics. No key IDs.
 type Snapshot struct {
 	AuthOK, AuthFail            int64
@@ -247,6 +253,7 @@ func ResetObservabilityForTest() {
 	settlementsFailed.Store(0)
 	settlementsCancelled.Store(0)
 	settlementsRejected.Store(0)
+	settlementsRefused.Store(0)
 	unsettledReservations.Store(0)
 	eventPersistErrors.Store(0)
 	portalSessionsActive.Store(0)

@@ -3,6 +3,7 @@ package apikey
 import (
 	"database/sql"
 	"kiro-go/providererr"
+	"sort"
 	"strings"
 	"time"
 )
@@ -29,7 +30,18 @@ func sanitizeError(s string) string {
 
 const eventSelectCols = `id,request_id,key_id,ts,endpoint,client_model,effective_model,status_code,status,
 		input_tokens,output_tokens,total_tokens,credits,latency_ms,ttfb_ms,ttfb_known,stream,error_code,usage_source,usage_estimated,
-		cache_read_tokens,cache_write_tokens,cache_write_1h_tokens,price_version`
+		cache_read_tokens,cache_write_tokens,cache_write_1h_tokens,price_version,stop_reason,refusal_category`
+
+// limitStopReasonList is limitStopReasons as an SQL list, for the incomplete
+// filter. Built once from the same map so the two never drift.
+var limitStopReasonList = func() string {
+	parts := make([]string, 0, len(limitStopReasons))
+	for r := range limitStopReasons {
+		parts = append(parts, "'"+r+"'")
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ",")
+}()
 
 func (q EventQuery) where(keyID string) (string, []interface{}) {
 	var parts []string
@@ -52,7 +64,12 @@ func (q EventQuery) where(keyID string) (string, []interface{}) {
 		parts = append(parts, "endpoint=?")
 		args = append(args, q.Endpoint)
 	}
-	if q.Status != "" {
+	switch q.Status {
+	case "":
+	case ResultIncomplete:
+		// Incomplete is a display result (ResultFor), not a stored status.
+		parts = append(parts, "status='success' AND stop_reason IN ("+limitStopReasonList+")")
+	default:
 		parts = append(parts, "status=?")
 		args = append(args, q.Status)
 	}
@@ -155,9 +172,12 @@ func scanEvent(sc eventScanner) (PublicEvent, error) {
 	var cacheRead, cacheWrite, cacheWrite1h, priceVersion sql.NullInt64
 	if err := sc.Scan(&ev.EventID, &ev.RequestID, &keyID, &ts, &ev.Endpoint, &ev.ClientModel, &ev.EffectiveModel, &ev.StatusCode, &ev.Status,
 		&ev.InputTokens, &ev.OutputTokens, &ev.TotalTokens, &ev.Credits, &ev.LatencyMs, &ttfb, &ttfbKnown, &stream, &ev.ErrorCode,
-		&ev.UsageSource, &estimated, &cacheRead, &cacheWrite, &cacheWrite1h, &priceVersion); err != nil {
+		&ev.UsageSource, &estimated, &cacheRead, &cacheWrite, &cacheWrite1h, &priceVersion,
+		&ev.StopReason, &ev.RefusalCategory); err != nil {
 		return PublicEvent{}, err
 	}
+	ev.Result = ResultFor(ev.Status, ev.StopReason)
+	ev.CreditsWaived = ev.Status == OutcomeRefused && ev.Credits == 0 && priceVersion.Valid
 	if cacheRead.Valid {
 		v := cacheRead.Int64
 		ev.CacheReadTokens = &v
@@ -248,9 +268,9 @@ func (s *Service) UsageSeries(keyID string, q EventQuery) (SeriesResult, error) 
 const MaxModelUsageRows = 20
 
 // ModelUsage is one requested model's share of a key's usage over a range.
-// Requests counts the requests that consumed quota (success, failed and
-// cancelled), like the series' requestsQuotaConsumed; rejected requests are
-// never charged and are left out.
+// Requests counts the requests that consumed quota (success, refused, failed
+// and cancelled), like the series' requestsQuotaConsumed; rejected requests
+// are never charged and are left out.
 type ModelUsage struct {
 	Model        string  `json:"model"`
 	Requests     int64   `json:"requests"`
@@ -305,7 +325,7 @@ func (s *Service) UsageByModel(keyID string, q EventQuery, now time.Time) (Model
 	// The requested model is client_model; a row that never recorded one
 	// falls back to the model that served it.
 	rows, err := s.reader().Query(`SELECT CASE WHEN client_model<>'' THEN client_model ELSE effective_model END AS model_name,
-		SUM(CASE WHEN status IN ('success','failed','cancelled') THEN 1 ELSE 0 END) AS request_count,
+		SUM(CASE WHEN status IN ('success','refused','failed','cancelled') THEN 1 ELSE 0 END) AS request_count,
 		SUM(credits) AS credit_sum,
 		SUM(input_tokens), SUM(output_tokens), SUM(total_tokens)
 		FROM request_events WHERE `+where+`
@@ -332,7 +352,7 @@ func (s *Service) UsageByModel(keyID string, q EventQuery, now time.Time) (Model
 func (s *Service) seriesFromHourly(keyID string, from, to time.Time) ([]SeriesPoint, error) {
 	rows, err := s.db.Query(`SELECT hour_utc,requests,requests_success,requests_failed,requests_cancelled,requests_rejected,
 		input_tokens,output_tokens,total_tokens,credits,latency_ms_sum,ttfb_ms_sum,ttfb_count,
-		cache_read_tokens,cache_write_tokens,cache_input_tokens
+		cache_read_tokens,cache_write_tokens,cache_input_tokens,requests_refused
 		FROM usage_hourly WHERE key_id=? AND hour_utc>=? AND hour_utc<=? ORDER BY hour_utc ASC`,
 		keyID, from.Truncate(time.Hour).Unix(), to.Unix())
 	if err != nil {
@@ -341,14 +361,14 @@ func (s *Service) seriesFromHourly(keyID string, from, to time.Time) ([]SeriesPo
 	defer rows.Close()
 	var out []SeriesPoint
 	for rows.Next() {
-		var hour, req, succ, fail, cancel, rej, in, outTok, tot, latSum, ttfbSum, ttfbN int64
+		var hour, req, succ, fail, cancel, rej, refused, in, outTok, tot, latSum, ttfbSum, ttfbN int64
 		var credits float64
 		var c cacheSums
 		if err := rows.Scan(&hour, &req, &succ, &fail, &cancel, &rej, &in, &outTok, &tot, &credits, &latSum, &ttfbSum, &ttfbN,
-			&c.read, &c.write, &c.input); err != nil {
+			&c.read, &c.write, &c.input, &refused); err != nil {
 			return nil, err
 		}
-		out = append(out, c.apply(packPoint(hour, req, succ, fail, cancel, rej, in, outTok, tot, credits, latSum, ttfbSum, ttfbN)))
+		out = append(out, c.apply(packPoint(hour, req, succ, refused, fail, cancel, rej, in, outTok, tot, credits, latSum, ttfbSum, ttfbN)))
 	}
 	return out, rows.Err()
 }
@@ -362,8 +382,9 @@ func (s *Service) seriesFromEvents(keyID string, q EventQuery, from, to time.Tim
 	where, args := q.where(keyID)
 	rows, err := s.reader().Query(`SELECT (ts / ?) * ? AS bucket,
 		COUNT(*),
-		SUM(CASE WHEN status IN ('success','failed','cancelled') THEN 1 ELSE 0 END),
+		SUM(CASE WHEN status IN ('success','refused','failed','cancelled') THEN 1 ELSE 0 END),
 		SUM(CASE WHEN status='success' THEN 1 ELSE 0 END),
+		SUM(CASE WHEN status='refused' THEN 1 ELSE 0 END),
 		SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END),
 		SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END),
 		SUM(CASE WHEN status='rejected' THEN 1 ELSE 0 END),
@@ -381,24 +402,29 @@ func (s *Service) seriesFromEvents(keyID string, q EventQuery, from, to time.Tim
 	defer rows.Close()
 	var out []SeriesPoint
 	for rows.Next() {
-		var bucketT, attempted, quota, succ, fail, cancel, rej, in, outTok, tot, latSum, ttfbSum, ttfbN int64
+		var bucketT, attempted, quota, succ, refused, fail, cancel, rej, in, outTok, tot, latSum, ttfbSum, ttfbN int64
 		var credits float64
 		var c cacheSums
-		if err := rows.Scan(&bucketT, &attempted, &quota, &succ, &fail, &cancel, &rej, &in, &outTok, &tot, &credits, &latSum, &ttfbSum, &ttfbN,
+		if err := rows.Scan(&bucketT, &attempted, &quota, &succ, &refused, &fail, &cancel, &rej, &in, &outTok, &tot, &credits, &latSum, &ttfbSum, &ttfbN,
 			&c.read, &c.write, &c.input); err != nil {
 			return nil, err
 		}
 		_ = attempted
-		out = append(out, c.apply(packPoint(bucketT, quota, succ, fail, cancel, rej, in, outTok, tot, credits, latSum, ttfbSum, ttfbN)))
+		out = append(out, c.apply(packPoint(bucketT, quota, succ, refused, fail, cancel, rej, in, outTok, tot, credits, latSum, ttfbSum, ttfbN)))
 	}
 	return out, rows.Err()
 }
 
-func packPoint(t, quota, succ, fail, cancel, rej, in, out, tot int64, credits float64, latSum, ttfbSum, ttfbN int64) SeriesPoint {
+// packPoint builds one series point. quota counts every request that
+// consumed quota, refused included, so the success rate keeps refusals in
+// its denominator but not its numerator: a refused request was served but did
+// not succeed for the client.
+func packPoint(t, quota, succ, refused, fail, cancel, rej, in, out, tot int64, credits float64, latSum, ttfbSum, ttfbN int64) SeriesPoint {
 	p := SeriesPoint{
 		T:                     t,
 		RequestsQuotaConsumed: quota,
 		RequestsSuccess:       succ,
+		RequestsRefused:       refused,
 		RequestsFailed:        fail,
 		RequestsCancelled:     cancel,
 		RequestsRejected:      rej,

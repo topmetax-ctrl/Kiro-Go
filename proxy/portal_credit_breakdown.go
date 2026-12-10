@@ -21,10 +21,15 @@ type portalEvent struct {
 // portalCredit explains one charge with the price book version that made it.
 // UnitPrice (the list price of one million credits) and Currency are set only
 // when that version was published, the same rule as the summary's creditPrice.
+//
+// Waived is set on a refusal whose charge the billing policy waived: the
+// explanation then prices the usage as it would have been charged, and the
+// request's credits are 0.
 type portalCredit struct {
 	billing.Explanation
 	UnitPrice float64 `json:"unitPrice,omitempty"`
 	Currency  string  `json:"currency,omitempty"`
+	Waived    bool    `json:"waived,omitempty"`
 }
 
 // portalBookCacheCap bounds how many old price book versions the portal keeps
@@ -63,16 +68,22 @@ func (h *Handler) portalEventView(ev apikey.PublicEvent) portalEvent {
 // returns the steps, or nil when they cannot be shown exactly: the request
 // was not priced, its version cannot be read, or re-pricing does not give the
 // stored credits. A breakdown that does not add up to the charge is never sent.
+// A waived refusal (stored credits 0) is explained with the charge it was
+// spared and marked Waived.
 func explainCredits(book *billing.Book, ev apikey.PublicEvent) *portalCredit {
 	if book == nil || ev.PriceVersion <= 0 || book.Version != ev.PriceVersion {
 		return nil
 	}
 	usage := billing.UsageFromTotals(ev.InputTokens, ev.OutputTokens, ev.CacheReadTokens, ev.CacheWriteTokens, ev.CacheWrite1hTokens)
 	ex, err := book.Explain(ev.ClientModel, usage)
-	if err != nil || float64(ex.Credits) != ev.Credits {
+	if err != nil {
 		return nil
 	}
-	pc := &portalCredit{Explanation: ex}
+	waived := ev.CreditsWaived && ev.Credits == 0 && ex.Credits > 0
+	if !waived && float64(ex.Credits) != ev.Credits {
+		return nil
+	}
+	pc := &portalCredit{Explanation: ex, Waived: waived}
 	if book.Published && book.UnitPrice > 0 {
 		pc.UnitPrice, pc.Currency = book.UnitPrice, book.Currency
 	}

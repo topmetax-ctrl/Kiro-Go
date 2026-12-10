@@ -53,7 +53,8 @@ const (
 	// overviewLowSuccessRate and overviewLowSuccessMinSample: the status is
 	// degraded with reason low_success when, over the last hour, fewer than
 	// overviewLowSuccessRate percent of at least overviewLowSuccessMinSample
-	// decided (successful or failed) logical requests succeeded.
+	// decided logical requests were served. A refusal counts as served: the
+	// rule watches the gateway's health, not one client's prompts.
 	overviewLowSuccessRate      = 90.0
 	overviewLowSuccessMinSample = 20
 
@@ -388,9 +389,14 @@ type overviewCreditsKPI struct {
 	UnpricedModels   []overviewModelCount `json:"unpricedModels"`
 }
 
+// overviewSuccessKPI is the share of decided requests that succeeded for the
+// client. Refused requests are decided (the model answered with a refusal), so
+// they are in the denominator and not the numerator; cancelled and rejected
+// requests are not decided and are reported beside it.
 type overviewSuccessKPI struct {
 	Value     *float64 `json:"value"`
 	Success   *int64   `json:"success"`
+	Refused   *int64   `json:"refused"`
 	Failed    *int64   `json:"failed"`
 	Cancelled *int64   `json:"cancelled"`
 	Rejected  *int64   `json:"rejected"`
@@ -425,6 +431,7 @@ type overviewPoint struct {
 	T        int64    `json:"t"`
 	Requests *int64   `json:"requests"`
 	Success  *int64   `json:"success"`
+	Refused  *int64   `json:"refused"`
 	Failed   *int64   `json:"failed"`
 	Tokens   *int64   `json:"tokens"`
 	Credits  *float64 `json:"credits"`
@@ -1188,11 +1195,32 @@ func (b *overviewBuilder) prevCovered() bool {
 }
 
 func overviewSuccessRate(t apikey.UsageTotals) *float64 {
-	decided := t.Success + t.Failed
+	decided := t.Success + t.Refused + t.Failed
 	if decided == 0 {
 		return nil
 	}
 	v := float64(t.Success) * 100 / float64(decided)
+	return &v
+}
+
+// overviewServedRate is the routing view of the success KPI's requests: the
+// share of decided requests the gateway got an answer for after every retry
+// and fallback. A model refusal is an answer no retry or fallback can change,
+// so it counts as served here although the success KPI does not count it as
+// a success for the client.
+func overviewServedRate(k overviewSuccessKPI) *float64 {
+	if k.Success == nil || k.Failed == nil {
+		return nil
+	}
+	served := *k.Success
+	if k.Refused != nil {
+		served += *k.Refused
+	}
+	decided := served + *k.Failed
+	if decided == 0 {
+		return nil
+	}
+	v := float64(served) * 100 / float64(decided)
 	return &v
 }
 
@@ -1216,6 +1244,7 @@ func (b *overviewBuilder) kpis() {
 		k.Tokens.Value, k.Tokens.Input, k.Tokens.Output = overviewPtr(cur.TotalTokens), overviewPtr(cur.InputTokens), overviewPtr(cur.OutputTokens)
 		k.SuccessRate.Value = overviewSuccessRate(cur)
 		k.SuccessRate.Success, k.SuccessRate.Failed = overviewPtr(cur.Success), overviewPtr(cur.Failed)
+		k.SuccessRate.Refused = overviewPtr(cur.Refused)
 		k.SuccessRate.Cancelled, k.SuccessRate.Rejected = overviewPtr(cur.Cancelled), overviewPtr(cur.Rejected)
 		k.CacheRead.Value, k.CacheRead.Read, k.CacheRead.Input = overviewCacheReadRate(cur), overviewPtr(cur.CacheReadTokens), overviewPtr(cur.CacheInputTokens)
 		if credits, amount, ok := b.windowCredits(b.win, b.rawCurBy); ok {
@@ -1408,6 +1437,7 @@ func (b *overviewBuilder) series() {
 		p := overviewPoint{T: bk.t * 1000}
 		if bk.recorded || bk.covered {
 			p.Requests, p.Success, p.Failed = overviewPtr(bk.totals.Requests), overviewPtr(bk.totals.Success), overviewPtr(bk.totals.Failed)
+			p.Refused = overviewPtr(bk.totals.Refused)
 			p.Tokens = overviewPtr(bk.totals.TotalTokens)
 			if bk.priced {
 				p.Credits, p.Amount = overviewPtr(bk.credits), b.pricing.amount(bk.amount)
@@ -1458,7 +1488,7 @@ func (b *overviewBuilder) tokens() {
 // gap test cannot see because the hour is not empty.
 func (b *overviewBuilder) performance() {
 	p := &b.resp.Performance
-	p.FinalSuccessRate = b.resp.KPIs.SuccessRate.Value
+	p.FinalSuccessRate = overviewServedRate(b.resp.KPIs.SuccessRate)
 	if b.checkedFrom <= 0 {
 		return
 	}
@@ -1800,11 +1830,14 @@ func overviewKeyExpiring(rec apikey.Record, now time.Time) bool {
 		rec.Key.ExpiresAt.Sub(now) <= overviewKeyExpiringWithin
 }
 
-// lastHourLowSuccess applies the low_success rule to the last 60 minutes.
+// lastHourLowSuccess applies the low_success rule to the last 60 minutes. The
+// rule watches the system's health, so a refused request counts as served: a
+// burst of one client's refused prompts must not degrade the gateway status.
 func (b *overviewBuilder) lastHourLowSuccess() bool {
-	decided := b.lastHour.Success + b.lastHour.Failed
+	served := b.lastHour.Success + b.lastHour.Refused
+	decided := served + b.lastHour.Failed
 	return decided >= overviewLowSuccessMinSample &&
-		float64(b.lastHour.Success)*100 < overviewLowSuccessRate*float64(decided)
+		float64(served)*100 < overviewLowSuccessRate*float64(decided)
 }
 
 // attention lists what an operator can act on, most severe first.

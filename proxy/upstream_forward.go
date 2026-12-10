@@ -505,6 +505,7 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 			Stream:             stream,
 			ErrorCode:          code,
 			SanitizedError:     msg,
+			Finish:             usage.Finish,
 		})
 	}
 
@@ -568,6 +569,7 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 				Protocol:                 usageProtocol(usage, subPath),
 			}
 		}
+		setEventFinish(&ev, usage.Finish)
 		metrics.Record(ev)
 		if status == 499 {
 			return
@@ -888,6 +890,7 @@ func (h *Handler) forwardOneConnection(r *http.Request, w http.ResponseWriter, p
 			CacheReadTokens:    usage.CacheReadInputTokens,
 			CacheWriteTokens:   usage.CacheCreationInputTokens,
 			CacheWrite1hTokens: usage.CacheCreation1hTokens,
+			Finish:             usage.Finish,
 		})
 	}
 

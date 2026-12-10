@@ -51,8 +51,18 @@
     LIVE: 'portal.scope.1h', '1H': 'portal.scope.1h', '6H': 'portal.scope.6h', '24H': 'portal.scope.24h',
     '7D': 'portal.scope.7d', '30D': 'portal.scope.30d', CUSTOM: 'portal.scope.custom'
   };
+  // Keys are the server's request results (PublicEvent.result): the stored
+  // outcome, or "incomplete" for an answer a limit cut short. The order is the
+  // filter's order.
   const STATUS_LABEL = {
-    success: 'portal.success', failed: 'portal.failed', cancelled: 'portal.cancelled', rejected: 'portal.rejected'
+    success: 'portal.success', incomplete: 'portal.incomplete', refused: 'portal.refused',
+    failed: 'portal.failed', cancelled: 'portal.cancelled', rejected: 'portal.rejected'
+  };
+  // Refusal categories the provider names (Anthropic stop_details.category).
+  // An unknown category is shown as sent.
+  const REFUSAL_LABEL = {
+    cyber: 'portal.refusal.cyber', bio: 'portal.refusal.bio', frontier_llm: 'portal.refusal.frontier_llm',
+    reasoning_extraction: 'portal.refusal.reasoning_extraction', general_harms: 'portal.refusal.general_harms'
   };
   const KEY_STATUS_LABEL = {
     active: 'portal.status.active', disabled: 'portal.status.disabled',
@@ -508,7 +518,7 @@
   // the requests themselves.
   function rangeTotals() {
     const a = {
-      attempted: 0, quota: 0, ok: 0, failed: 0, cancelled: 0, rejected: 0, input: 0, output: 0, total: 0, credits: 0,
+      attempted: 0, quota: 0, ok: 0, refused: 0, failed: 0, cancelled: 0, rejected: 0, input: 0, output: 0, total: 0, credits: 0,
       latSum: 0, latN: 0, ttfbSum: 0, ttfbN: 0, read: 0, write: 0, cacheIn: 0
     };
     ((state.series && state.series.points) || []).forEach((p) => {
@@ -516,6 +526,7 @@
       a.attempted += p.requestsAttempted || 0;
       a.quota += quota;
       a.ok += p.requestsSuccess || 0;
+      a.refused += p.requestsRefused || 0;
       a.failed += p.requestsFailed || 0;
       a.cancelled += p.requestsCancelled || 0;
       a.rejected += p.requestsRejected || 0;
@@ -566,10 +577,12 @@
     const tiles = [];
 
     // Requests, with the outcome split; success rate is over requests that
-    // reached a provider (rejected ones never did).
-    const settled = a.ok + a.failed + a.cancelled;
-    const outcomes = [['c-ok', a.ok], ['c-fail', a.failed], ['c-cancel', a.cancelled], ['c-rej', a.rejected]];
+    // reached a provider (rejected ones never did). A refused request reached
+    // one and did not succeed.
+    const settled = a.ok + a.refused + a.failed + a.cancelled;
+    const outcomes = [['c-ok', a.ok], ['c-refused', a.refused], ['c-fail', a.failed], ['c-cancel', a.cancelled], ['c-rej', a.rejected]];
     const reqChips = [chip('c-ok', t('portal.success'), fmtCompact(a.ok))];
+    if (a.refused) reqChips.push(chip('c-refused', t('portal.refused'), fmtCompact(a.refused)));
     if (a.failed) reqChips.push(chip('c-fail', t('portal.failed'), fmtCompact(a.failed)));
     if (a.cancelled) reqChips.push(chip('c-cancel', t('portal.cancelled'), fmtCompact(a.cancelled)));
     if (a.rejected) reqChips.push(chip('c-rej', t('portal.rejected'), fmtCompact(a.rejected)));
@@ -739,6 +752,7 @@
       case 'requests':
         return [
           { cls: 'c-ok', label: t('portal.success'), value: (p) => n(p.requestsSuccess) },
+          { cls: 'c-refused', label: t('portal.refused'), value: (p) => n(p.requestsRefused) },
           { cls: 'c-fail', label: t('portal.failed'), value: (p) => n(p.requestsFailed) },
           { cls: 'c-cancel', label: t('portal.cancelled'), value: (p) => n(p.requestsCancelled) },
           { cls: 'c-rej', label: t('portal.rejected'), value: (p) => n(p.requestsRejected) }
@@ -761,7 +775,7 @@
       case 'success_rate':
         return [{
           cls: 'c-ok', label: t('portal.metric.success_rate'), value: (p) => {
-            const settled = n(p.requestsSuccess) + n(p.requestsFailed) + n(p.requestsCancelled);
+            const settled = n(p.requestsSuccess) + n(p.requestsRefused) + n(p.requestsFailed) + n(p.requestsCancelled);
             return settled ? n(p.requestsSuccess) * 100 / settled : null;
           }
         }];
@@ -995,9 +1009,8 @@
       : escapeHtml(t('portal.na'));
     const model = ev.model || ev.effectiveModel || ev.clientModel || '';
     const route = [ENDPOINTS[ev.endpoint] || ev.endpoint || '', ev.streaming ? t('portal.streaming.yes') : t('portal.streaming.no')].filter(Boolean).join(' · ');
-    const st = ev.status || '';
-    const err = ev.errorCode ? (ERROR_LABEL[ev.errorCode] ? t(ERROR_LABEL[ev.errorCode]) : ev.errorCode) : '';
-    const errSub = err || (st !== 'success' && ev.statusCode ? 'HTTP ' + ev.statusCode : '');
+    const st = resultOf(ev);
+    const errSub = resultSub(ev);
     const ttfb = ev.ttfbMs != null ? '<span class="cell-sub">' + escapeHtml(t('portal.kpi.ttfb')) + ' ' + escapeHtml(fmtMs(ev.ttfbMs)) + '</span>' : '';
     return '<tr class="ev-row' + (fresh ? ' fresh' : '') + '" data-ev="' + escapeHtml(eventKey(ev)) + '">' +
       '<td>' + time + '</td>' +
@@ -1010,6 +1023,25 @@
       '<td class="num col-credits">' + creditCell(ev) + '</td>' +
       '<td class="num">' + escapeHtml(fmtMs(ev.latencyMs)) + ttfb + '</td>' +
       '</tr>';
+  }
+
+  // resultOf is the request's result as the server classified it; rows from
+  // before results were recorded fall back to the stored outcome.
+  function resultOf(ev) {
+    return ev.result || ev.status || '';
+  }
+
+  // resultSub is the line under a result: why a refusal or a cut-short answer
+  // ended, else the error or the HTTP status of a request that did not succeed.
+  function resultSub(ev) {
+    const st = resultOf(ev);
+    if (st === 'refused') {
+      const cat = ev.refusalCategory || '';
+      return cat ? (REFUSAL_LABEL[cat] ? t(REFUSAL_LABEL[cat]) : cat) : t('portal.refusal.unspecified');
+    }
+    if (st === 'incomplete') return t('portal.incompleteSub');
+    const err = ev.errorCode ? (ERROR_LABEL[ev.errorCode] ? t(ERROR_LABEL[ev.errorCode]) : ev.errorCode) : '';
+    return err || (st !== 'success' && ev.statusCode ? 'HTTP ' + ev.statusCode : '');
   }
 
   function emptyRow() {
@@ -1084,6 +1116,12 @@
 
   function creditCell(ev) {
     const n = escapeHtml(fmtNum(ev.credits || 0));
+    if (ev.creditsWaived) {
+      const spared = ev.credit && ev.credit.waived ? Number(ev.credit.credits) || 0 : 0;
+      const tip = t('portal.waivedHint') + (spared ? '\n' + t('portal.waivedAmount', fmtNum(spared)) : '');
+      return '<span class="cr-cell" title="' + escapeHtml(tip) + '"><span class="cr-num">' + n + '</span>' +
+        '<span class="cr-waived">' + (spared ? '<s>' + escapeHtml(fmtCompact(spared)) + '</s> ' : '') + escapeHtml(t('portal.waived')) + '</span></span>';
+    }
     const parts = ev.credit && ev.credits > 0 ? creditMix(ev.credit) : [];
     if (!parts.length) return '<span class="cr-num">' + n + '</span>';
     const tip = parts.map((p) => t('portal.mix.' + p.group) + ': ' + fmtShare(p.share) + ' (' + fmtDec(p.credits, 0) + ')').join('\n');
@@ -1152,8 +1190,8 @@
 
   function detailHtml(ev) {
     const id = ev.requestId || '';
-    const st = ev.status || '';
-    const err = ev.errorCode ? (ERROR_LABEL[ev.errorCode] ? t(ERROR_LABEL[ev.errorCode]) : ev.errorCode) : '';
+    const st = resultOf(ev);
+    const sub = resultSub(ev);
     const model = ev.model || ev.effectiveModel || ev.clientModel || t('portal.na');
     let modelVal = '<span class="model">' + escapeHtml(model) + '</span>';
     if (ev.clientModel && ev.clientModel !== model) {
@@ -1168,12 +1206,13 @@
         : escapeHtml(t('portal.na'))) +
       dlRow(t('portal.col.model'), modelVal + (route ? '<span class="cell-sub">' + escapeHtml(route) + '</span>' : '')) +
       dlRow(t('portal.col.status'), '<span class="st st-' + escapeHtml(st) + '">' + escapeHtml(STATUS_LABEL[st] ? t(STATUS_LABEL[st]) : st) + '</span>' +
-        (err ? '<span class="cell-sub">' + escapeHtml(err) + '</span>' : (st !== 'success' && ev.statusCode ? '<span class="cell-sub">HTTP ' + ev.statusCode + '</span>' : ''))) +
+        (sub ? '<span class="cell-sub">' + escapeHtml(sub) + '</span>' : '') +
+        (ev.stopReason ? '<span class="cell-sub">' + escapeHtml(t('portal.req.stopReason', ev.stopReason)) + '</span>' : '')) +
       dlRow(t('portal.col.latency'), escapeHtml(fmtMs(ev.latencyMs)) +
         (ev.ttfbMs != null ? '<span class="cell-sub">' + escapeHtml(t('portal.kpi.ttfb')) + ' ' + escapeHtml(fmtMs(ev.ttfbMs)) + '</span>' : '')) +
       '</dl>';
     html += tokensHtml(ev);
-    if (hasCredits() || ev.credits > 0) html += creditDetailHtml(ev);
+    if (hasCredits() || ev.credits > 0 || ev.creditsWaived) html += creditDetailHtml(ev);
     return html;
   }
 
@@ -1202,7 +1241,7 @@
     let html = '<section class="req-sec"><h3>' + escapeHtml(t('portal.req.credits')) +
       (c ? '<span class="req-ver">' + escapeHtml(t('portal.req.version', c.version)) + '</span>' : '') + '</h3>';
     if (!c) {
-      const msg = ev.credits > 0 ? t('portal.req.noBreakdown') : t('portal.req.free');
+      const msg = ev.creditsWaived ? t('portal.req.waivedNote') : ev.credits > 0 ? t('portal.req.noBreakdown') : t('portal.req.free');
       return html + '<p class="req-total"><span>' + escapeHtml(t('portal.req.charged')) + '</span><b>' + escapeHtml(fmtNum(ev.credits || 0)) + '</b></p>' +
         '<p class="req-note">' + escapeHtml(msg) + '</p></section>';
     }
@@ -1225,8 +1264,14 @@
       '<tr><th scope="row" colspan="2">' + escapeHtml(t('portal.req.multiplier', c.model)) + '</th><td class="num muted">× ' + escapeHtml(fmtDec(c.multiplier, 4)) +
         '</td><td class="num">' + escapeHtml(fmtDec(c.raw)) + '</td></tr>' +
       (rounding > 0.005 ? '<tr><th scope="row" colspan="3">' + escapeHtml(t('portal.req.rounding')) + '</th><td class="num">+' + escapeHtml(fmtDec(rounding)) + '</td></tr>' : '') +
-      '</tbody></table>' +
-      '<p class="req-total"><span>' + escapeHtml(t('portal.req.charged')) + '</span><b>' + escapeHtml(fmtNum(c.credits)) + '</b></p>';
+      '</tbody></table>';
+    if (c.waived) {
+      // The usage priced as it would have been charged, then waived.
+      return html + '<p class="req-total"><span>' + escapeHtml(t('portal.req.priced')) + '</span><b class="struck">' + escapeHtml(fmtNum(c.credits)) + '</b></p>' +
+        '<p class="req-total"><span>' + escapeHtml(t('portal.req.charged')) + '</span><b>' + escapeHtml(fmtNum(ev.credits || 0)) + '</b></p>' +
+        '<p class="req-note">' + escapeHtml(t('portal.req.waivedNote')) + '</p></section>';
+    }
+    html += '<p class="req-total"><span>' + escapeHtml(t('portal.req.charged')) + '</span><b>' + escapeHtml(fmtNum(c.credits)) + '</b></p>';
     if (c.unitPrice > 0) {
       html += '<p class="req-money">' + escapeHtml(t('portal.req.money', fmtMoney(c.credits * c.unitPrice / 1e6, c.currency),
         fmtMoney(c.unitPrice, c.currency), c.version)) + '</p>';
@@ -1290,7 +1335,7 @@
 
   function emptyPoint(t0) {
     return {
-      t: t0, requestsAttempted: 0, requestsQuotaConsumed: 0, requestsSuccess: 0, requestsFailed: 0,
+      t: t0, requestsAttempted: 0, requestsQuotaConsumed: 0, requestsSuccess: 0, requestsRefused: 0, requestsFailed: 0,
       requestsCancelled: 0, requestsRejected: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, credits: 0,
       successRate: null, avgLatencyMs: null, avgTtfbMs: null, ttfbSamples: 0,
       cacheReadTokens: 0, cacheWriteTokens: 0, cacheInputTokens: 0
@@ -1325,6 +1370,7 @@
       if (ev.latencyMs != null) p.avgLatencyMs = ((p.avgLatencyMs || 0) * quotaBefore + Number(ev.latencyMs)) / (quotaBefore + 1);
     }
     if (ev.status === 'success') p.requestsSuccess = (p.requestsSuccess || 0) + 1;
+    if (ev.status === 'refused') p.requestsRefused = (p.requestsRefused || 0) + 1;
     if (ev.status === 'failed') p.requestsFailed = (p.requestsFailed || 0) + 1;
     if (ev.status === 'cancelled') p.requestsCancelled = (p.requestsCancelled || 0) + 1;
     if (rejected) p.requestsRejected = (p.requestsRejected || 0) + 1;
@@ -1375,6 +1421,7 @@
       s.requestsUsed = s.requestsQuotaConsumed;
     }
     if (ev.status === 'success') s.requestsSuccess = (s.requestsSuccess || 0) + 1;
+    if (ev.status === 'refused') s.requestsRefused = (s.requestsRefused || 0) + 1;
     if (ev.status === 'failed') s.requestsFailed = (s.requestsFailed || 0) + 1;
     if (ev.status === 'cancelled') s.requestsCancelled = (s.requestsCancelled || 0) + 1;
     if (ev.status === 'rejected') s.requestsRejected = (s.requestsRejected || 0) + 1;
@@ -1383,7 +1430,9 @@
     // A replayed event can be older than the last use already shown.
     const ts = Date.parse(ev.timestamp);
     s.lastUsedAt = Math.max(Number(s.lastUsedAt) || 0, Math.floor((Number.isNaN(ts) ? Date.now() : ts) / 1000));
-    const consumed = (s.requestsSuccess || 0) + (s.requestsFailed || 0) + (s.requestsCancelled || 0);
+    // Same rule as the server's summary: every request that consumed quota,
+    // refused ones included, is in the denominator.
+    const consumed = (s.requestsSuccess || 0) + (s.requestsRefused || 0) + (s.requestsFailed || 0) + (s.requestsCancelled || 0);
     s.successRate = consumed ? (s.requestsSuccess || 0) / consumed : 0;
   }
 
