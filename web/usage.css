@@ -27,6 +27,7 @@
   --destructive-text: #b91c1c;
   --warning: #d97706;
   --warning-strong: #b45309;
+  --refused: #c2410c;
   --info: #2d62ef;
   --purple: #9148ff;
   --radius: 0.75rem;
@@ -56,6 +57,7 @@
   --destructive-text: #f87171;
   --warning: #fbbf24;
   --warning-strong: #fbbf24;
+  --refused: #fb923c;
   --info: #6b9bff;
   --purple: #b48cff;
   color-scheme: dark;
@@ -486,6 +488,7 @@ button.primary:hover:not(:disabled) { background: var(--brand-strong); border-co
 .c-fail { --c: var(--destructive); }
 .c-cancel { --c: var(--muted-foreground); }
 .c-rej { --c: var(--warning); }
+.c-refused { --c: var(--refused); }
 .c-read { --c: var(--success); }
 .c-write { --c: var(--info); }
 .c-unc { --c: var(--border-focus); }
@@ -671,6 +674,12 @@ table.no-credits .col-credits { display: none; }
 .st-failed { --c: var(--destructive); color: var(--destructive); }
 .st-cancelled { --c: var(--muted-foreground); color: var(--muted-foreground); }
 .st-rejected { --c: var(--warning); color: color-mix(in srgb, var(--warning) 70%, var(--foreground)); }
+.st-refused { --c: var(--refused); color: var(--refused); }
+.st-incomplete { --c: var(--info); color: var(--info); }
+/* A refusal whose credits were waived: 0 charged, the spared charge struck. */
+.cr-waived { font-size: 0.72rem; color: var(--success); white-space: nowrap; }
+.cr-waived s { color: var(--muted-foreground); }
+.req-total b.struck { text-decoration: line-through; color: var(--muted-foreground); font-weight: 550; }
 .empty { text-align: center; color: var(--muted-foreground); padding: 2rem 1rem; white-space: normal; }
 .est { color: var(--warning); margin-right: 0.15rem; cursor: help; }
 

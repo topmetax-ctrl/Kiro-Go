@@ -21,6 +21,7 @@ package proxy
 import (
 	"strings"
 
+	"kiro-go/apikey"
 	"kiro-go/config"
 	"kiro-go/metrics"
 )
@@ -54,6 +55,10 @@ type kiroMetric struct {
 	// Reasoning is the effort level the request ran with, from the request
 	// context (see event_reasoning.go). Nil when thinking was off.
 	Reasoning *metrics.EventReasoning
+
+	// Finish is how the model ended the turn (see kiroFinish); zero on
+	// failures and when Kiro reported no stop reason.
+	Finish apikey.Finish
 }
 
 // kiroStatusFor maps a pool outcome onto an HTTP-ish status code so the pool
@@ -127,5 +132,6 @@ func recordKiroMetric(m kiroMetric) {
 		ErrorMsg:     m.ErrorMsg,
 		Reasoning:    m.Reasoning,
 	}
+	setEventFinish(&ev, m.Finish)
 	metrics.Record(ev)
 }

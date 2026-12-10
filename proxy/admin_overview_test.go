@@ -915,3 +915,50 @@ func TestOverviewWarmUpFillsCaches(t *testing.T) {
 		t.Fatalf("no key store: err = %v", err)
 	}
 }
+
+// A refusal is decided but not a client success: the success KPI counts it in
+// the denominator only. The routing views (final success, low_success) count
+// it as served, since no retry or fallback could have changed it.
+func TestOverviewRefusedIsDecidedButServed(t *testing.T) {
+	h, svc, clock := overviewTestHandler(t)
+	now := time.Now()
+	id, _ := overviewNewKey(t, svc, apikey.CreateInput{Name: "k", Enabled: true})
+	at := now.Add(-10 * time.Minute)
+	overviewCommit(t, svc, clock, at, id, apikey.CommitInput{Outcome: apikey.OutcomeSuccess, InputTokens: 10})
+	for i := 0; i < 24; i++ {
+		overviewCommit(t, svc, clock, at, id, apikey.CommitInput{
+			Outcome: apikey.OutcomeRefused, InputTokens: 10,
+			Finish: apikey.Finish{Protocol: "anthropic", StopReason: "refusal", Category: "cyber", Refused: true},
+		})
+	}
+	*clock = now
+	resp := overviewAt(t, h, "hours=24", now)
+	sr := resp.KPIs.SuccessRate
+	if sr.Value == nil || *sr.Value != 4 || *sr.Success != 1 || *sr.Refused != 24 || *sr.Failed != 0 {
+		t.Fatalf("success KPI = %+v", sr)
+	}
+	if fs := resp.Performance.FinalSuccessRate; fs == nil || *fs != 100 {
+		t.Fatalf("final success = %v, want 100 (refusals are served)", fs)
+	}
+	for _, r := range resp.Status.Reasons {
+		if r == overviewReasonLowSuccess {
+			t.Fatalf("refusals must not degrade the gateway: %v", resp.Status.Reasons)
+		}
+	}
+
+	for i := 0; i < 25; i++ {
+		overviewCommit(t, svc, clock, at, id, apikey.CommitInput{Outcome: apikey.OutcomeFailed, ErrorCode: apikey.ErrorProviderError})
+	}
+	*clock = now
+	resp = overviewAt(t, h, "hours=24", now)
+	low := false
+	for _, r := range resp.Status.Reasons {
+		low = low || r == overviewReasonLowSuccess
+	}
+	if !low {
+		t.Fatalf("25 of 50 failed must still be low_success: %v", resp.Status.Reasons)
+	}
+	if fs := resp.Performance.FinalSuccessRate; fs == nil || *fs != 50 {
+		t.Fatalf("final success = %v, want 50", fs)
+	}
+}

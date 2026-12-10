@@ -15,7 +15,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 7
+const schemaVersion = 8
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS api_key_usage (
   last_used_at INTEGER,
   credits_reserved REAL NOT NULL DEFAULT 0,
   tokens_reserved INTEGER NOT NULL DEFAULT 0,
+  requests_refused INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (key_id, period)
 );
 
@@ -99,7 +100,9 @@ CREATE TABLE IF NOT EXISTS request_events (
   cache_read_tokens INTEGER,
   cache_write_tokens INTEGER,
   price_version INTEGER,
-  cache_write_1h_tokens INTEGER
+  cache_write_1h_tokens INTEGER,
+  stop_reason TEXT NOT NULL DEFAULT '',
+  refusal_category TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_key_ts ON request_events(key_id, ts DESC);
@@ -125,6 +128,7 @@ CREATE TABLE IF NOT EXISTS usage_hourly (
   cache_read_tokens INTEGER NOT NULL DEFAULT 0,
   cache_write_tokens INTEGER NOT NULL DEFAULT 0,
   cache_input_tokens INTEGER NOT NULL DEFAULT 0,
+  requests_refused INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (key_id, hour_utc)
 );
 
@@ -411,6 +415,43 @@ func ensureSchemaVersion(db *sql.DB) error {
 		}
 		if _, err := db.Exec(`INSERT INTO schema_migrations(version) VALUES (7)`); err != nil {
 			return fmt.Errorf("record schema version 7: %w", err)
+		}
+		v = 7
+	}
+	if v < 8 {
+		if err := migrateV8(db); err != nil {
+			return fmt.Errorf("migrate v8: %w", err)
+		}
+		if _, err := db.Exec(`INSERT INTO schema_migrations(version) VALUES (8)`); err != nil {
+			return fmt.Errorf("record schema version 8: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV8 adds the model result next to the transport result: a refused
+// counter on the ledger and the hourly rollup, and the provider's stop reason
+// and refusal category on each event. Every column is defaulted, so the change
+// is schema-only (no table rewrite) and an older binary keeps running on a V8
+// file. Rows written before V8 read as "not reported" (empty strings) and keep
+// the status they were stored with; history is not reclassified.
+func migrateV8(db *sql.DB) error {
+	cols := []struct{ table, column, ddl string }{
+		{"api_key_usage", "requests_refused", `ALTER TABLE api_key_usage ADD COLUMN requests_refused INTEGER NOT NULL DEFAULT 0`},
+		{"usage_hourly", "requests_refused", `ALTER TABLE usage_hourly ADD COLUMN requests_refused INTEGER NOT NULL DEFAULT 0`},
+		{"request_events", "stop_reason", `ALTER TABLE request_events ADD COLUMN stop_reason TEXT NOT NULL DEFAULT ''`},
+		{"request_events", "refusal_category", `ALTER TABLE request_events ADD COLUMN refusal_category TEXT NOT NULL DEFAULT ''`},
+	}
+	for _, c := range cols {
+		has, err := columnExists(db, c.table, c.column)
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		if _, err := db.Exec(c.ddl); err != nil {
+			return err
 		}
 	}
 	return nil

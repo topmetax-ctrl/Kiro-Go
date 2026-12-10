@@ -34,7 +34,7 @@ func TestMigrateV7FromV6Shape(t *testing.T) {
 		`ALTER TABLE api_key_usage DROP COLUMN tokens_reserved`,
 		`ALTER TABLE request_events DROP COLUMN price_version`,
 		`ALTER TABLE request_events DROP COLUMN cache_write_1h_tokens`,
-		`DELETE FROM schema_migrations WHERE version=7`,
+		`DELETE FROM schema_migrations WHERE version>=7`,
 	} {
 		if _, err := s.db.Exec(q); err != nil {
 			t.Fatalf("downgrade %q: %v", q, err)
@@ -63,7 +63,7 @@ func TestMigrateV7FromV6Shape(t *testing.T) {
 			t.Fatalf("open round %d: %v", round, err)
 		}
 		var v int
-		if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != 7 {
+		if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != schemaVersion {
 			t.Fatalf("round %d: schema version %d err=%v", round, v, err)
 		}
 		for _, col := range []struct{ table, column string }{

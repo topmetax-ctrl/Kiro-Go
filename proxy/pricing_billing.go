@@ -8,6 +8,7 @@ import (
 	"kiro-go/apikey"
 	"kiro-go/billing"
 	"kiro-go/logger"
+	"kiro-go/metrics"
 )
 
 // defaultMaxOutputEstimate is the output budget a strict reservation assumes
@@ -85,6 +86,54 @@ func (h *Handler) priceBook() *billing.Book {
 	return h.pricing.Book()
 }
 
+// settleCommit decides what a finished request is stored as and what it is
+// charged, in that order. It is the one step every commit path runs (the
+// lease settle and both direct commits), so the result and the charge are
+// decided the same way whatever the protocol or endpoint.
+func settleCommit(book *billing.Book, in *apikey.CommitInput) {
+	finalizeOutcome(in)
+	applyPricing(book, in)
+}
+
+// finalizeOutcome turns a delivered answer whose turn the model ended with a
+// refusal into OutcomeRefused. A cancel after the refusal arrived counts too:
+// the end-of-turn signal reached the gateway before the client left, so the
+// model's answer is known. Failed and rejected requests keep their outcome;
+// a refusal is not an error, so the stored error fields are cleared.
+func finalizeOutcome(in *apikey.CommitInput) {
+	if !in.Finish.Refused {
+		return
+	}
+	switch in.Outcome {
+	case apikey.OutcomeSuccess, apikey.OutcomeCancelled, "":
+		in.Outcome = apikey.OutcomeRefused
+		in.ErrorCode = ""
+		in.SanitizedError = ""
+	}
+}
+
+// eventResult is the model result an Activity event shows for an attempt:
+// empty when the attempt failed (Ok false), else the result the key history
+// stores for the same finish (refused, incomplete or success).
+func eventResult(ok bool, f apikey.Finish) string {
+	if !ok {
+		return ""
+	}
+	if f.Refused {
+		return apikey.OutcomeRefused
+	}
+	return apikey.ResultFor(apikey.OutcomeSuccess, apikey.SanitizeFinishToken(f.StopReason))
+}
+
+// setEventFinish copies an attempt's end of turn onto its Activity event.
+func setEventFinish(ev *metrics.Event, f apikey.Finish) {
+	ev.Result = eventResult(ev.Ok, f)
+	ev.StopReason = apikey.SanitizeFinishToken(f.StopReason)
+	if f.Refused {
+		ev.RefusalCategory = apikey.SanitizeFinishToken(f.Category)
+	}
+}
+
 // applyPricing is the single point where a key's charge is decided. It prices
 // the request's usage from the book by the model the client asked for (the
 // name routes and allowlists match), so a fallback target is billed at the
@@ -97,6 +146,11 @@ func (h *Handler) priceBook() *billing.Book {
 // everything when there is no book. Kiro metering credits that the handler
 // noted are replaced here, so a key is always charged in price-book credits
 // while pool and global stats keep the metering figure.
+//
+// A refusal the provider's own policy does not bill (billing.RefusalWaived)
+// is charged 0 credits. Its usage stays as received and PriceVersion stays
+// set, so the waiver is visible and the waived amount can be explained. The
+// request still counts against request, token and rate limits.
 func applyPricing(book *billing.Book, in *apikey.CommitInput) {
 	if book == nil || in == nil || in.Outcome == apikey.OutcomeRejected {
 		return
@@ -110,6 +164,10 @@ func applyPricing(book *billing.Book, in *apikey.CommitInput) {
 	}
 	in.Credits = float64(charge.Credits)
 	in.PriceVersion = charge.Version
+	if in.Outcome == apikey.OutcomeRefused &&
+		billing.RefusalWaived(in.Finish.Protocol, apikey.SanitizeFinishToken(in.Finish.Category), in.OutputTokens) {
+		in.Credits = 0
+	}
 }
 
 // admitBilling applies the price book at admission, right after the model

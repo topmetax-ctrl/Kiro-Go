@@ -1,6 +1,9 @@
 package apikey
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 const (
 	StatusActive    = "active"
@@ -22,6 +25,15 @@ const (
 	OutcomeFailed    = "failed"
 	OutcomeCancelled = "cancelled"
 	OutcomeRejected  = "rejected"
+	// OutcomeRefused is a request the provider answered (the transport and the
+	// provider worked) but whose model declined it under a content policy. It
+	// consumes the request like a success; it is not a success for the client.
+	OutcomeRefused = "refused"
+
+	// ResultIncomplete is a display result, never a stored outcome: a success
+	// whose turn ended at a limit (max tokens, context window). It counts as a
+	// success everywhere rates are computed.
+	ResultIncomplete = "incomplete"
 
 	// UsageSource identifies how token counts were obtained. Credits, when
 	// present, always come from an upstream metering event.
@@ -81,6 +93,7 @@ type Usage struct {
 	RequestsFailed    int64
 	RequestsCancelled int64
 	RequestsRejected  int64
+	RequestsRefused   int64
 	RequestsReserved  int64
 	InputTokens       int64
 	OutputTokens      int64
@@ -96,11 +109,12 @@ type Usage struct {
 // RequestsAttempted is every terminal classification, including admissions
 // that never executed (rejected). Distinct from RequestsTotal.
 func (u Usage) RequestsAttempted() int64 {
-	return u.RequestsSuccess + u.RequestsFailed + u.RequestsCancelled + u.RequestsRejected
+	return u.RequestsSuccess + u.RequestsRefused + u.RequestsFailed + u.RequestsCancelled + u.RequestsRejected
 }
 
-// RequestsQuotaConsumed is the request-limit counter: success + failed +
-// cancelled. Rejected admissions are not consumed. Equal to RequestsTotal.
+// RequestsQuotaConsumed is the request-limit counter: success + refused +
+// failed + cancelled. Rejected admissions are not consumed. Equal to
+// RequestsTotal.
 func (u Usage) RequestsQuotaConsumed() int64 {
 	return u.RequestsTotal
 }
@@ -358,6 +372,66 @@ type CommitInput struct {
 	// PriceVersion is the price book version that priced Credits; 0 means the
 	// request was not priced (stored as NULL).
 	PriceVersion int64
+	// Finish is how the model ended its turn, as the provider reported it.
+	// Settlement turns a delivered answer with a refusal finish into
+	// OutcomeRefused, and billing may waive its credits.
+	Finish Finish
+}
+
+// Finish is the provider's own end-of-turn signal, normalized by the parser of
+// the protocol it arrived in. The zero value means "not reported".
+type Finish struct {
+	// Protocol is the dialect the signal came in ("anthropic", "openai",
+	// "responses", "gemini", "kiro"). Billing policy is per protocol.
+	Protocol string
+	// StopReason is the provider's raw stop / finish reason ("end_turn",
+	// "max_tokens", "refusal", "content_filter", ...), sanitized and short.
+	StopReason string
+	// Category is the refusal category when the provider names one
+	// (Anthropic stop_details.category: "cyber", "bio", ...). Empty otherwise.
+	Category string
+	// Refused is set when the signal is a content-policy refusal.
+	Refused bool
+}
+
+// Known reports whether the provider said anything about how the turn ended.
+func (f Finish) Known() bool { return f.StopReason != "" || f.Refused }
+
+// limitStopReasons are stop reasons that end a delivered answer at a limit the
+// caller or the model's context set. Such a success displays as incomplete.
+var limitStopReasons = map[string]bool{
+	"max_tokens": true, "length": true, "max_output_tokens": true,
+	"model_context_window_exceeded": true, "context_window_exceeded": true,
+}
+
+// ResultFor is the one display rule for a stored request: the outcome, except
+// a success that stopped at a limit reads as incomplete. Every page uses it
+// through PublicEvent.Result instead of interpreting stop reasons itself.
+func ResultFor(status, stopReason string) string {
+	if status == OutcomeSuccess && limitStopReasons[stopReason] {
+		return ResultIncomplete
+	}
+	return status
+}
+
+// SanitizeFinishToken keeps a provider-reported reason or category to a short
+// lowercase token of [a-z0-9_.-], so nothing a provider writes there can carry
+// free text into storage or the UI.
+func SanitizeFinishToken(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '_', r == '.', r == '-':
+			b.WriteRune(r)
+		case r == ' ':
+			b.WriteRune('_')
+		}
+		if b.Len() >= 48 {
+			break
+		}
+	}
+	return b.String()
 }
 
 type EventQuery struct {
@@ -397,6 +471,16 @@ type PublicEvent struct {
 	ErrorCode      string    `json:"errorCode,omitempty"`
 	UsageSource    string    `json:"usageSource,omitempty"`
 	UsageEstimated bool      `json:"usageEstimated,omitempty"`
+	// Result is Status as the pages show it (see ResultFor): the stored
+	// outcome, or "incomplete" for a success that stopped at a limit.
+	Result string `json:"result"`
+	// StopReason and RefusalCategory are the provider's own end-of-turn
+	// signal; empty when it was not reported (every row before schema v8).
+	StopReason      string `json:"stopReason,omitempty"`
+	RefusalCategory string `json:"refusalCategory,omitempty"`
+	// CreditsWaived marks a refusal whose credits the billing policy waived:
+	// Credits is 0 although the usage was priced (PriceVersion is set).
+	CreditsWaived bool `json:"creditsWaived,omitempty"`
 	// Cache figures are part of inputTokens. Absent = not reported upstream.
 	CacheReadTokens  *int64 `json:"cacheReadTokens,omitempty"`
 	CacheWriteTokens *int64 `json:"cacheWriteTokens,omitempty"`
@@ -478,6 +562,7 @@ type SeriesPoint struct {
 	RequestsFailed        int64    `json:"requestsFailed"`
 	RequestsCancelled     int64    `json:"requestsCancelled"`
 	RequestsRejected      int64    `json:"requestsRejected"`
+	RequestsRefused       int64    `json:"requestsRefused"`
 	InputTokens           int64    `json:"inputTokens"`
 	OutputTokens          int64    `json:"outputTokens"`
 	TotalTokens           int64    `json:"totalTokens"`

@@ -106,6 +106,21 @@ Kiro pool, chat completions, responses and the local web-search loop.
   loop that failed after a round had already run.
 - **Rejected** requests (refused at admission, never executed) are never
   charged.
+- **Refused** requests are those the model answered with a refusal instead of
+  an answer: Anthropic `stop_reason: "refusal"`, OpenAI chat
+  `finish_reason: "content_filter"` or a `refusal` delta (on every choice),
+  Responses refusal parts, Gemini safety finishes or a blocked prompt, and
+  Kiro refusal stop reasons. They are stored with status `refused`, the
+  provider's stop reason and the refusal category. They are charged like a
+  success, with one exception taken from Anthropic's own billing of refusals:
+  an Anthropic-dialect refusal before any output (`output_tokens` 0) whose
+  category is `cyber`, `general_harms` or absent is charged 0 credits.
+  `bio`, `frontier_llm`, `reasoning_extraction` and refusals after some
+  output are charged as usual, and other providers' refusals are charged
+  normally (`billing.RefusalWaived` holds the policy). A waived event keeps
+  its usage as received and its book version, so its would-be charge can be
+  explained. A refused request still counts against request, token and rate
+  limits, and never triggers a retry, a fallback or a provider cooldown.
 - A forwarded chat completions stream reports usage only when the client
   sets `stream_options.include_usage`. When the request has no top-level
   `stream_options` key at all, the proxy adds
@@ -419,8 +434,9 @@ The usage portal shows a key's own credit spending.
   model over the same range and filters as the series: `[{"model",
   "requests", "credits", "inputTokens", "outputTokens", "totalTokens"}]`,
   sorted by credits and then requests (both descending), at most 20 rows.
-  `requests` counts the requests that consumed quota (success, failed and
-  cancelled); rejected requests are never charged and are left out. The
+  `requests` counts the requests that consumed quota (success, refused,
+  failed and cancelled); rejected requests are never charged and are left
+  out. The
   breakdown is read from raw request events only, because the hourly rollup
   has no model dimension. `byModelFrom` is the unix second it starts at:
   the range start, or the oldest raw event still kept (30 days by default)
@@ -455,10 +471,19 @@ The usage portal shows a key's own credit spending.
   formula as the charge (`Book.Explain` shares it with `Book.Quote`), and
   sends `credit` only when that gives exactly the stored `credits`. Requests
   that were never priced (before credit billing, unpriced models, rejected)
-  have no `credit`. `unitPrice` and `currency` are present only when that
+  have no `credit`. A waived refusal (`creditsWaived: true`, `credits` 0)
+  carries the `credit` its usage would have cost, with `"waived": true`.
+  `unitPrice` and `currency` are present only when that
   version was published. Old versions are read once per process and kept in
   memory; the active one never needs a read. Nothing on the request path
   changes.
+- Each event also carries `result`, the status as the pages show it:
+  `success`, `incomplete` (a success that stopped at a limit such as
+  `max_tokens` or `length`; counted as success in every rollup), `refused`,
+  `failed`, `cancelled` or `rejected`, plus `stopReason` and
+  `refusalCategory` when the provider reported them (empty on rows written
+  before schema v8). The success rate counts refused requests in the
+  denominator and not the numerator.
 - The page shows the full credit number with a thin bar of where it came
   from (uncached input, cache read, cache write, output, in the Input cell's
   colours) and one legend for the table. Clicking a row opens the request:

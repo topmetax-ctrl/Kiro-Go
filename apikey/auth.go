@@ -417,10 +417,15 @@ func (s *Service) commit(keyID string, in CommitInput) error {
 		priceVersion = in.PriceVersion
 	}
 
-	var succ, fail, cancel, rej, totalInc int64
+	var succ, fail, cancel, rej, refused, totalInc int64
 	switch outcome {
 	case OutcomeSuccess:
 		succ = 1
+		totalInc = 1
+	case OutcomeRefused:
+		// The provider served the request; it consumes request quota like a
+		// success. Credits were already decided by pricing (possibly waived).
+		refused = 1
 		totalInc = 1
 	case OutcomeFailed:
 		fail = 1
@@ -450,13 +455,14 @@ func (s *Service) commit(keyID string, in CommitInput) error {
 			requests_failed = requests_failed + ?,
 			requests_cancelled = requests_cancelled + ?,
 			requests_rejected = requests_rejected + ?,
+			requests_refused = requests_refused + ?,
 			input_tokens = input_tokens + ?,
 			output_tokens = output_tokens + ?,
 			total_tokens = total_tokens + ?,
 			credits = credits + ?,
 			last_used_at = ?
 			WHERE key_id=? AND period=?`,
-				totalInc, succ, fail, cancel, rej, addIn, addOut, addTokens, addCredits, now.Unix(), keyID, p)
+				totalInc, succ, fail, cancel, rej, refused, addIn, addOut, addTokens, addCredits, now.Unix(), keyID, p)
 			return err
 		}
 		if err := bump(period); err != nil {
@@ -512,16 +518,24 @@ func (s *Service) commit(keyID string, in CommitInput) error {
 	} else {
 		ttfbVal = 0
 	}
+	// The provider's end-of-turn signal is kept as reported, whatever the
+	// outcome, so a cancelled or failed row still says how far the model got.
+	stopReason := SanitizeFinishToken(in.Finish.StopReason)
+	refusalCategory := ""
+	if in.Finish.Refused {
+		refusalCategory = SanitizeFinishToken(in.Finish.Category)
+	}
 	insertEvent := func(ex sqlExecer) (int64, error) {
 		res, err := ex.Exec(`INSERT INTO request_events(
 		request_id,key_id,ts,endpoint,client_model,effective_model,status_code,status,
 		input_tokens,output_tokens,total_tokens,credits,latency_ms,ttfb_ms,ttfb_known,stream,cancelled,error_code,sanitized_error,
-		usage_source,usage_estimated,cache_read_tokens,cache_write_tokens,price_version,cache_write_1h_tokens)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		usage_source,usage_estimated,cache_read_tokens,cache_write_tokens,price_version,cache_write_1h_tokens,
+		stop_reason,refusal_category)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			in.RequestID, keyID, now.Unix(), in.Endpoint, in.ClientModel, in.EffectiveModel, in.StatusCode, outcome,
 			addIn, addOut, addTokens, addCredits, in.LatencyMs, ttfbVal, ttfbKnown, boolInt(in.Stream), boolInt(outcome == OutcomeCancelled),
 			in.ErrorCode, sanitizeError(in.SanitizedError), source, boolInt(in.UsageEstimated), cacheRead, cacheWrite,
-			priceVersion, cacheWrite1h)
+			priceVersion, cacheWrite1h, stopReason, refusalCategory)
 		if err != nil {
 			return 0, err
 		}
@@ -530,10 +544,13 @@ func (s *Service) commit(keyID string, in CommitInput) error {
 	}
 
 	hour := now.Truncate(time.Hour).Unix()
-	var hs, hf, hc, hr, hourReq int64
+	var hs, hf, hc, hr, href, hourReq int64
 	switch outcome {
 	case OutcomeSuccess:
 		hs = 1
+		hourReq = 1
+	case OutcomeRefused:
+		href = 1
 		hourReq = 1
 	case OutcomeFailed:
 		hf = 1
@@ -554,14 +571,15 @@ func (s *Service) commit(keyID string, in CommitInput) error {
 	upsertHour := func(ex sqlExecer) error {
 		_, err := ex.Exec(`INSERT INTO usage_hourly(key_id,hour_utc,requests,requests_success,requests_failed,requests_cancelled,requests_rejected,
 		input_tokens,output_tokens,total_tokens,credits,latency_ms_sum,ttfb_ms_sum,ttfb_count,
-		cache_read_tokens,cache_write_tokens,cache_input_tokens)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		cache_read_tokens,cache_write_tokens,cache_input_tokens,requests_refused)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(key_id,hour_utc) DO UPDATE SET
 			requests = requests + excluded.requests,
 			requests_success = requests_success + excluded.requests_success,
 			requests_failed = requests_failed + excluded.requests_failed,
 			requests_cancelled = requests_cancelled + excluded.requests_cancelled,
 			requests_rejected = requests_rejected + excluded.requests_rejected,
+			requests_refused = requests_refused + excluded.requests_refused,
 			input_tokens = input_tokens + excluded.input_tokens,
 			output_tokens = output_tokens + excluded.output_tokens,
 			total_tokens = total_tokens + excluded.total_tokens,
@@ -573,7 +591,7 @@ func (s *Service) commit(keyID string, in CommitInput) error {
 			cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
 			cache_input_tokens = cache_input_tokens + excluded.cache_input_tokens`,
 			keyID, hour, hourReq, hs, hf, hc, hr, addIn, addOut, addTokens, addCredits, in.LatencyMs, ttfbInc, ttfbN,
-			hourCacheRead, hourCacheWrite, hourCacheInput)
+			hourCacheRead, hourCacheWrite, hourCacheInput, href)
 		return err
 	}
 

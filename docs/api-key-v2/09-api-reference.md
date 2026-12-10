@@ -49,7 +49,7 @@ All endpoints below answer `501` without the SQLite key store. Errors are `{erro
   - `create`: every field above with `from: null`.
   - `update`: only the fields whose value changed; nothing changed records no event. A toggle is an `update` with `enabled`. Bulk model-group assignment records one `update` per key whose selection changed.
   - `grant`: the raised limit, for example `tokenLimit: {from: 1000, to: 1500}`.
-  - `reset`: the counters cleared, each `{from: <before>, to: 0}`: `requestsCount`, `requestsSuccess`, `requestsFailed`, `requestsCancelled`, `requestsRejected`, `inputTokens`, `outputTokens`, `tokensUsed`, `creditsUsed`.
+  - `reset`: the counters cleared, each `{from: <before>, to: 0}`: `requestsCount`, `requestsSuccess`, `requestsRefused`, `requestsFailed`, `requestsCancelled`, `requestsRejected`, `inputTokens`, `outputTokens`, `tokensUsed`, `creditsUsed`.
   - `rotate`: `{}`. `delete`: `name: {from: <name>, to: null}`.
 
 Storage: table `api_key_admin_events` (`id`, `key_id`, `ts`, `action`, `changes` JSON, `limit_kind`, `amount`, `reason`, `actor`, `ip`, `op_id` unique when set), created with the base schema. It has no foreign key, so history outlives the key. Every admin write and its event commit in one transaction. It never stores a secret, digest or key prefix, and the request path never reads or writes it.

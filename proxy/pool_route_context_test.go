@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"kiro-go/apikey"
 	"kiro-go/metrics"
 )
 
@@ -100,7 +101,7 @@ func TestPoolSuccessIsCreditedToRoute(t *testing.T) {
 	h := &Handler{}
 
 	r := withPoolRouteContext(httptest.NewRequest("POST", "/v1/messages", nil), "claude-pool-only")
-	h.recordSuccessLogSplit(r.Context(), "claude", "claude-pool-only", "acct-1", 1200, 340, 2.5, 1500)
+	h.recordSuccessLogSplit(r.Context(), "claude", "claude-pool-only", "acct-1", 1200, 340, 2.5, 1500, apikey.Finish{})
 
 	rs, ok := routeStatFor(t, "route-1")
 	if !ok {
@@ -147,7 +148,7 @@ func TestUntaggedPoolTrafficLeavesRouteStatsEmpty(t *testing.T) {
 	// Same model, but no route context attached — this is what an internal
 	// caller with no request scope looks like. metrics.Record gates on a
 	// non-empty RouteID, so nothing should be aggregated per-route.
-	h.recordSuccessLogSplit(context.Background(), "claude", "claude-pool-only", "acct-1", 10, 5, 0, 100)
+	h.recordSuccessLogSplit(context.Background(), "claude", "claude-pool-only", "acct-1", 10, 5, 0, 100, apikey.Finish{})
 
 	if stats := metrics.RouteStats(); len(stats) != 0 {
 		t.Fatalf("untagged pool traffic produced route stats: %+v", stats)
