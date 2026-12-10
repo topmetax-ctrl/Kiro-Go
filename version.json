@@ -1,5 +1,5 @@
 {
-  "version": "1.2.9",
-  "changelog": "Forwarding: accept aggregator-resolved session tokens (not only UUIDs) in metadata.user_id — a real 9router request still hit MissingSessionID when its fallback resolver minted a UUID+timestamp id.\nChuyển tiếp: chấp nhận session token do aggregator tự sinh (không chỉ UUID) trong metadata.user_id — một request 9router thật vẫn dính MissingSessionID khi resolver dự phòng của nó sinh id dạng UUID+timestamp.",
+  "version": "1.3.0",
+  "changelog": "Overview dashboard as the admin home page (traffic, credits, success rate, latency, cache, top models and keys, provider health); per-model credit pricing with a versioned price book, a public pricing page and model groups; API key quota grants and history; pages open in the browser's language, or English.\nTrang Tổng quan làm trang chủ admin (lưu lượng, credit, tỉ lệ thành công, độ trễ, cache, model và key dùng nhiều nhất, sức khỏe nhà cung cấp); tính credit theo từng model với bảng giá có phiên bản, trang bảng giá công khai và nhóm model; cấp thêm hạn mức và lịch sử cho API key; các trang mở theo ngôn ngữ của trình duyệt, nếu không có thì tiếng Anh.",
   "download": "https://github.com/Quorinex/Kiro-Go"
 }
